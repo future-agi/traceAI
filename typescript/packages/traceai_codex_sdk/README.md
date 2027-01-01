@@ -84,7 +84,7 @@ codex.turn                     AGENT   one per run() / runStreamed()
 
 | Field | Attributes | Source |
 |---|---|---|
-| Session | `session.id`, `gen_ai.conversation.id`, `codex.thread.id`; `codex.thread.resumed` | `thread.started.thread_id`, or the id of a resumed thread. Every child span carries `session.id` too |
+| Session | `session.id`, `gen_ai.conversation.id`, `codex.thread.id`; `codex.thread.resumed` | `thread.started.thread_id`, or the id of a resumed thread. Every child span carries `session.id` and `gen_ai.conversation.id` too |
 | Model | `gen_ai.request.model` on the turn and on agent messages | `ThreadOptions.model`, when set. The SDK does not report which model the binary used, so a model chosen in `config.toml` is not recorded |
 | Provider | `gen_ai.provider.name` = `openai`, always | Codex speaks the OpenAI Responses API. The SDK does not expose which `model_provider` the binary used, so a custom provider, Azure or `--oss` setup is still labelled `openai` |
 | Tokens | `gen_ai.usage.input_tokens`, `output_tokens`, `total_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens.reasoning` | `turn.completed.usage`, on the turn span only. See "Token usage" |
@@ -99,7 +99,7 @@ codex.turn                     AGENT   one per run() / runStreamed()
 
 Timing comes from when each event reaches your process. `agent_message` and `reasoning` items arrive only as `item.completed`; their spans start at the previous event (`codex.item.started_event=false`). The binary reports a command's `item.started` and `item.completed` close together, so command spans are short.
 
-A fi-core `session.id` the app set (fi-core context helpers) is kept; the thread id still goes to `codex.thread.id`.
+A fi-core `session.id` the app set (fi-core context helpers) is kept; the thread id still goes to `codex.thread.id`, and to `gen_ai.conversation.id` on the turn and every child span.
 
 ## Token usage
 

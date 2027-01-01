@@ -75,7 +75,10 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
 
     expect(startSpan).toHaveBeenCalledTimes(1);
     expect(startSpan).toHaveBeenCalledWith("child", {
-      attributes: { "session.id": "session-demo", "user.id": "user-demo" },
+      attributes: {
+        "session.id": "session-demo",
+        "user.id": "user-demo",
+      },
     }, ctx);
     expect(trace.getSpan(startSpan.mock.calls[0][2]!)).toBe(parent);
     expect(isSessionIdentity(span.spanContext(), "session-demo")).toBe(true);
@@ -90,7 +93,10 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
       span.end();
     });
     expect(startSpan).toHaveBeenCalledWith("control", {
-      attributes: { "session.id": "session-demo", "user.id": "user-demo" },
+      attributes: {
+        "session.id": "session-demo",
+        "user.id": "user-demo",
+      },
     }, ctx);
   });
 
@@ -113,7 +119,10 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
 
     expect(startSpan).toHaveBeenCalledWith("override", {
       ...options,
-      attributes: { "context.only": true, ...attributes },
+      attributes: {
+        "context.only": true,
+        ...attributes,
+      },
     }, ctx);
     expect(getAttributesFromContext(ctx)).toEqual(before);
     expect(options.attributes).toBe(attributes);
@@ -145,22 +154,25 @@ describe.each(["standalone", "auto"] as const)("startSpan context (%s)", (mode) 
     }, ROOT_CONTEXT);
   });
 
-  it("applies privacy before native creation and does not bind a changed session", () => {
+  it.each([
+    ["person@example.com", "<EMAIL_ADDRESS>"],
+    [["ghp", "A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8"].join("_"), "<API_KEY>"],
+  ])("applies privacy before native creation and does not bind a changed session (%#)", (id, mark) => {
     const { tracer, startSpan } = fixture({ hideInputs: true, piiRedaction: true });
     const ctx = setAttributes(
-      setUser(setSession(ROOT_CONTEXT, { sessionId: "person@example.com" }), { userId: "person@example.com" }),
+      setUser(setSession(ROOT_CONTEXT, { sessionId: id }), { userId: id }),
       { "input.value": "private fixture input" },
     );
     const span = tracer.startSpan("private", {}, ctx);
     expect(startSpan).toHaveBeenCalledWith("private", {
       attributes: {
-        "session.id": "<EMAIL_ADDRESS>",
-        "user.id": "<EMAIL_ADDRESS>",
+        "session.id": mark,
+        "user.id": mark,
         "input.value": REDACTED_VALUE,
       },
     }, ctx);
-    expect(isSessionIdentity(span.spanContext(), "person@example.com")).toBe(false);
-    expect(isSessionIdentity(span.spanContext(), "<EMAIL_ADDRESS>")).toBe(false);
+    expect(isSessionIdentity(span.spanContext(), id)).toBe(false);
+    expect(isSessionIdentity(span.spanContext(), mark)).toBe(false);
     span.end();
   });
 });

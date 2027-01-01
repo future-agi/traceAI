@@ -20,6 +20,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   compatibility:
     name: CrewAI (${{ matrix.crewai }}, Python ${{ matrix.python }})
@@ -52,10 +56,10 @@ jobs:
           if [ "$CREWAI_VERSION" = latest ]; then
             requirement='crewai>=0.41.1'
           fi
-          # Keep the core dependency at its declared minimum. The general Python
-          # workflow separately exercises the repository's locked dependencies.
-          .venv/bin/pip install -e python/frameworks/crewai "$requirement" \
-            'fi-instrumentation-otel==1.2.2' 'traceAI-openai==0.1.12' \
+          # The declared minimum of the core is the one of this commit, which can be newer
+          # than PyPI. The general Python workflow exercises the locked dependencies.
+          .venv/bin/pip install ./python -e python/frameworks/crewai "$requirement" \
+            'traceAI-openai==0.1.12' \
             'pytest==8.4.2' 'pytest-asyncio==0.24.0' 'pytest-mock==3.14.0'
           .venv/bin/pip check
           # Legacy CrewAI estimates its roll-up using tiktoken; fetch the

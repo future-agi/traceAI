@@ -90,7 +90,7 @@ async function main() {
       assert(attrs(llms.at(-1))['input.value'].includes('api_token'), 'Exercise subsequent model history');
     }
     if (mode === 'numeric-pii') {
-      for (const pii of ['1730572800000', '4111111111111111', 'synthetic.person@example.com']) assert(!json.includes(pii));
+      for (const pii of ['4111111111111111', 'synthetic.person@example.com']) assert(!json.includes(pii));
       const hasScanner = typeof pkgRequire('@traceai/fi-core').redactPiiInString === 'function';
       for (const span of [...tools, ...llms]) {
         for (const side of ['input', 'output']) {

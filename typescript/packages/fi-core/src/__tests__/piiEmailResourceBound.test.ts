@@ -124,6 +124,13 @@ const RESOURCE_SHAPES: Array<[string, (n: number) => [string, string]]> = [
   ["unbounded valid local part", (n) => ["a.".repeat(n) + "z@example.test", EMAIL]],
   ["late valid domain suffix", (n) => ["a@" + "b.".repeat(n) + "test", EMAIL]],
   ["many accepted addresses", (n) => ["a@b.co!".repeat(n), "<EMAIL_ADDRESS>!".repeat(n)]],
+  // The email scan runs before the card step, so a card token in the text is
+  // ordinary text to it: '>' ends every local run, no address starts at an
+  // at-sign after it, and the text comes back unchanged.
+  ["card tokens before at-signs", (n) => {
+    const value = "<CREDIT_CARD>@".repeat(n - 1) + "<CREDIT_CARD>@b.co";
+    return [value, value];
+  }],
   ["failed prefix, real PII and retained suffix", (n) => {
     const prefix = "a.".repeat(n) + "@ | ";
     const suffix = " | ordinary " + "z.".repeat(n) + "@";
@@ -206,12 +213,13 @@ describe("email matching has bounded candidate work", () => {
     );
   });
 
-  it("preserves shallow array and non-string value behavior without mutation", () => {
+  it("redacts nested plain objects and arrays recursively without mutating inputs", () => {
     const object = { email: "a@b.co" };
     const values = Object.freeze(["a.@", "a@b.co", "ordinary", 42, true, object]);
-    expect(redactPiiInValue(values)).toEqual(["a.@", EMAIL, "ordinary", 42, true, object]);
+    expect(redactPiiInValue(values)).toEqual(["a.@", EMAIL, "ordinary", 42, true, { email: EMAIL }]);
     expect(values).toEqual(["a.@", "a@b.co", "ordinary", 42, true, object]);
-    expect(redactPiiInValue(object)).toBe(object);
+    expect(object).toEqual({ email: "a@b.co" });
+    expect(redactPiiInValue(object)).toEqual({ email: EMAIL });
     expect(redactPiiInValue(42)).toBe(42);
     expect(redactPiiInValue(null)).toBeNull();
     expect(redactPiiInValue(undefined)).toBeUndefined();

@@ -43,7 +43,7 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@opentelemetry/api": "^1.4.0",
-    "@opentelemetry/core": "^1.30.0",
+    "@opentelemetry/core": "^2.12.1",
     "@opentelemetry/instrumentation": "^0.57.0",
     "@traceai/fi-core": "workspace:^",
     "@traceai/fi-semantic-conventions": "workspace:^"
@@ -58,7 +58,7 @@
     "typescript": "^5.0.0"
   },
   "peerDependencies": {
-    "together-ai": ">=0.5.0"
+    "together-ai": ">=0.5.0 <2"
   },
   "engines": {
     "node": ">=18.0.0"

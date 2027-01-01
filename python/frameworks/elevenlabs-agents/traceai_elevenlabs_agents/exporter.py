@@ -14,6 +14,8 @@ import urllib.request
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+from ._http import describe_status, open_url
+
 
 class ExportError(Exception):
     """The collector did not accept the batch. ``detail`` never contains credentials or content."""
@@ -48,11 +50,12 @@ class OTLPJsonExporter:
         body = json.dumps(export_request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         request = urllib.request.Request(self.endpoint, data=body, headers=self._headers, method="POST")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with open_url(request, timeout=self.timeout) as response:
                 raw = response.read()
                 status = response.status
         except urllib.error.HTTPError as error:
-            raise ExportError("collector returned HTTP {0}".format(error.code), error.code) from None
+            detail = describe_status(error.code, "FI_BASE_URL")
+            raise ExportError("collector returned {0}".format(detail), error.code) from None
         except (urllib.error.URLError, OSError) as error:
             reason = getattr(error, "reason", error)
             raise ExportError("collector unreachable ({0})".format(type(reason).__name__)) from None

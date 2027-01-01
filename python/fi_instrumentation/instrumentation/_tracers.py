@@ -1,6 +1,7 @@
 import asyncio
 import collections
 import inspect
+import logging
 import sys
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -64,7 +65,7 @@ from ._attributes import (
     get_tool_attributes,
 )
 from ._spans import FiSpan
-from .config import TraceConfig
+from .config import TraceConfig, without_key_step
 from .context_attributes import get_attributes_from_context
 
 if TYPE_CHECKING:
@@ -163,19 +164,53 @@ class _PrivacySampler(Sampler):
         return self._delegate.get_description()
 
 
+# What a proxy class around a tracer can define to answer the two reads of _agent_replaces_keys itself.
+_ANSWERS = ("_tracer", "span_processor", "__getattr__", "__getattribute__")
+
+
+def _behind_proxies(tracer: Any) -> Any:
+    """The tracer inside wrapt proxies, or the first proxy whose class answers for itself; None for proxies that lead back
+    to one another. A proxy asks the next one twice for a name that is missing, so many of them are not asked in turn."""
+    seen = set()
+    while isinstance(tracer, wrapt.ObjectProxy):
+        own = (vars(cls) for cls in type(tracer).__mro__ if cls not in wrapt.ObjectProxy.__mro__)
+        if any(name in names for names in own for name in _ANSWERS):
+            break
+        if id(tracer) in seen:
+            return None
+        seen.add(id(tracer))
+        tracer = tracer.__wrapped__
+    return tracer
+
+
+def _agent_replaces_keys(tracer: Tracer) -> bool:
+    """Whether the zero-code agent sends the spans of ``tracer`` on and replaces the keys in them itself."""
+    tracer = _behind_proxies(tracer)
+    # The API's tracer from before a provider was set holds the SDK's tracer.
+    sdk_tracer = getattr(tracer, "_tracer", tracer)
+    active = getattr(sdk_tracer, "span_processor", None)
+    route = getattr(active, "_traceai_key_route", None)
+    return route is not None and route.replaces_keys(getattr(active, "_span_processors", ()))
+
+
 class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
-    def __init__(self, wrapped: Tracer, config: TraceConfig = TraceConfig()) -> None:
+    def __init__(self, wrapped: Tracer, config: Optional[TraceConfig] = None) -> None:
         super().__init__(wrapped)
-        self._self_config = config
+        self._self_config = config if config is not None else TraceConfig()
         self._self_id_generator = _IdGenerator()
         self._self_active_sampler: ContextVar[Optional[_PrivacySampler]] = ContextVar(
             "fi_active_sampler", default=None
         )
 
+    def _span_config(self) -> TraceConfig:
+        """The settings for a span that starts now."""
+        config = self._self_config
+        return without_key_step(config) if _agent_replaces_keys(self.__wrapped__) else config
+
     @property
     def sampler(self) -> Sampler:
         active = self._self_active_sampler.get()
-        return active if active is not None else _PrivacySampler(self.__wrapped__.sampler, self._self_config)
+        return active if active is not None else _PrivacySampler(self.__wrapped__.sampler, self._span_config())
 
     @property
     def id_generator(self) -> IdGenerator:
@@ -240,13 +275,14 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
 
         # A sampler runs inside start_span, so it must see the creation
         # attributes. Apply privacy policy before passing anything to OTel.
+        config = self._span_config()
         creation_attributes = dict(attributes or {})
         if fi_span_kind is not None:
             creation_attributes.update(get_span_kind_attributes(fi_span_kind))
         creation_attributes.update(dict(get_attributes_from_context()))
         masked_attributes = {}
         for key, value in creation_attributes.items():
-            masked = self._self_config.mask(key, value)
+            masked = config.mask(key, value)
             if masked is not None:
                 masked_attributes[key] = masked
 
@@ -256,7 +292,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
             Link(link.context, {
                 key: masked
                 for key, value in (link.attributes or {}).items()
-                if (masked := self._self_config.mask(key, value)) is not None
+                if (masked := config.mask(key, value)) is not None
             } if link.attributes is not None else None)
             for link in links
         ]
@@ -264,7 +300,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         tracer = cast(Tracer, self.__wrapped__)
         delegate_sampler = getattr(tracer, "sampler", None)
         privacy_sampler = (
-            _PrivacySampler(delegate_sampler, self._self_config)
+            _PrivacySampler(delegate_sampler, config)
             if delegate_sampler is not None else None
         )
         token = self._self_active_sampler.set(privacy_sampler)
@@ -284,7 +320,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
             self._self_active_sampler.reset(token)
         fi_span = FiSpan(
             otel_span,
-            config=self._self_config,
+            config=config,
             span_kind=masked_attributes.get(SpanAttributes.GEN_AI_SPAN_KIND),
         )
         # Remember only the kind actually selected by the sampler. Reapplying
@@ -454,6 +490,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         name: None = None,
         description: Optional[str] = None,
         parameters: Optional[Union[str, Dict[str, Any]]] = None,
+        tool_call_id_arg: Optional[str] = None,
     ) -> Callable[ParametersType, ReturnType]: ...
 
     @overload  # for @tracer.tool(name="name") usage (with parameters)
@@ -465,6 +502,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         name: Optional[str] = None,
         description: Optional[str] = None,
         parameters: Optional[Union[str, Dict[str, Any]]] = None,
+        tool_call_id_arg: Optional[str] = None,
     ) -> Callable[
         [Callable[ParametersType, ReturnType]], Callable[ParametersType, ReturnType]
     ]: ...
@@ -477,6 +515,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         name: Optional[str] = None,
         description: Optional[str] = None,
         parameters: Optional[Union[str, Dict[str, Any]]] = None,
+        tool_call_id_arg: Optional[str] = None,
     ) -> Union[
         Callable[ParametersType, ReturnType],
         Callable[
@@ -496,6 +535,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 description=description,
                 parameters=parameters,
+                tool_call_id_arg=tool_call_id_arg,
                 wrapped=wrapped,
                 instance=instance,
                 args=args,
@@ -528,6 +568,7 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 description=description,
                 parameters=parameters,
+                tool_call_id_arg=tool_call_id_arg,
                 wrapped=wrapped,
                 instance=instance,
                 args=args,
@@ -545,15 +586,21 @@ class FITracer(wrapt.ObjectProxy):  # type: ignore[misc]
         )
 
 
+_logger = logging.getLogger(__name__)
+
+
 class _ChainContext:
     def __init__(self, span: "FiSpan") -> None:
         self._span = span
 
     def process_output(self, output: ReturnType) -> ReturnType:
-        attributes = getattr(self._span, "attributes", {})
-        has_output = OUTPUT_VALUE in attributes
-        if not has_output:
-            self._span.set_output(value=output)
+        try:
+            attributes = getattr(self._span, "attributes", {})
+            has_output = OUTPUT_VALUE in attributes
+            if not has_output:
+                self._span.set_output(value=output)
+        except Exception:
+            _logger.debug("Failed to record chain output on span", exc_info=True)
         return output
 
 
@@ -570,15 +617,19 @@ def _chain_context(
     streaming: bool = False,
 ) -> Iterator[_ChainContext]:
     span_name = name or _infer_span_name(instance=instance, callable=wrapped)
-    bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
-    bound_args.apply_defaults()
-    arguments = bound_args.arguments
+    input_attributes: Dict[str, Any] = {}
+    try:
+        bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
+        bound_args.apply_defaults()
+        arguments = bound_args.arguments
 
-    if len(arguments) == 1:
-        argument = next(iter(arguments.values()))
-        input_attributes = get_input_attributes(argument)
-    else:
-        input_attributes = get_input_attributes(arguments)
+        if len(arguments) == 1:
+            argument = next(iter(arguments.values()))
+            input_attributes = get_input_attributes(argument)
+        else:
+            input_attributes = get_input_attributes(arguments)
+    except Exception:
+        _logger.debug("Failed to serialize chain input attributes", exc_info=True)
 
     start_span = partial(_stream_span, tracer) if streaming else tracer.start_as_current_span
     with start_span(
@@ -595,10 +646,13 @@ class _ToolContext:
         self._span = span
 
     def process_output(self, output: ReturnType) -> ReturnType:
-        attributes = getattr(self._span, "attributes", {})
-        has_output = OUTPUT_VALUE in attributes
-        if not has_output:
-            self._span.set_output(value=output)
+        try:
+            attributes = getattr(self._span, "attributes", {})
+            has_output = OUTPUT_VALUE in attributes
+            if not has_output:
+                self._span.set_output(value=output)
+        except Exception:
+            _logger.debug("Failed to record tool output on span", exc_info=True)
         return output
 
 
@@ -614,23 +668,39 @@ def _tool_context(
     args: Tuple[Any, ...],
     kwargs: Dict[str, Any],
     streaming: bool = False,
+    tool_call_id_arg: Optional[str] = None,
 ) -> Iterator[_ToolContext]:
     tool_name = name or _infer_span_name(instance=instance, callable=wrapped)
-    bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
-    bound_args.apply_defaults()
-    arguments = bound_args.arguments
-    input_attributes = get_input_attributes(arguments)
-    tool_description = description or _infer_tool_description(wrapped)
-    tool_parameters = parameters or _infer_tool_parameters(
-        callable=wrapped,
-        tool_name=tool_name,
-        tool_description=tool_description,
-    )
-    tool_attributes = get_tool_attributes(
-        name=tool_name,
-        description=tool_description,
-        parameters=tool_parameters,
-    )
+    input_attributes: Dict[str, Any] = {}
+    tool_attributes: Dict[str, Any] = {}
+    bound_args: Optional[inspect.BoundArguments] = None
+    try:
+        bound_args = inspect.signature(wrapped).bind(*args, **kwargs)
+        bound_args.apply_defaults()
+        arguments = bound_args.arguments
+        input_attributes = get_input_attributes(arguments)
+    except Exception:
+        _logger.debug("Failed to serialize tool input attributes", exc_info=True)
+    try:
+        tool_description = description or _infer_tool_description(wrapped)
+        tool_parameters = parameters or _infer_tool_parameters(
+            callable=wrapped,
+            tool_name=tool_name,
+            tool_description=tool_description,
+        )
+        tool_call_id = (
+            _find_tool_call_id(bound_args, tool_call_id_arg)
+            if bound_args is not None
+            else None
+        )
+        tool_attributes = get_tool_attributes(
+            name=tool_name,
+            description=tool_description,
+            parameters=tool_parameters,
+            tool_call_id=tool_call_id,
+        )
+    except Exception:
+        _logger.debug("Failed to serialize tool metadata attributes", exc_info=True)
     start_span = partial(_stream_span, tracer) if streaming else tracer.start_as_current_span
     with start_span(
         tool_name,
@@ -642,6 +712,24 @@ def _tool_context(
     ) as span:
         context = _ToolContext(span=span)
         yield context
+
+
+def _find_tool_call_id(
+    bound_args: inspect.BoundArguments, tool_call_id_arg: Optional[str]
+) -> Optional[str]:
+    """Read the tool call id from the named argument, or from **kwargs when the name lands there."""
+    if not tool_call_id_arg:
+        return None
+    arguments = bound_args.arguments
+    if tool_call_id_arg in arguments:
+        value = arguments[tool_call_id_arg]
+    else:
+        value = None
+        for parameter in bound_args.signature.parameters.values():
+            if parameter.kind is inspect.Parameter.VAR_KEYWORD:
+                value = arguments.get(parameter.name, {}).get(tool_call_id_arg)
+                break
+    return value if isinstance(value, str) and value else None
 
 
 @contextmanager
@@ -656,8 +744,12 @@ def _stream_span(tracer: FITracer, name: str, **kwargs: Any) -> Iterator[FiSpan]
     except BaseException as exception:
         if span.is_recording():
             span.record_exception(exception, escaped=True)
+            try:
+                exc_text = str(exception)
+            except Exception:
+                exc_text = f"<unprintable {type(exception).__name__}>"
             span.set_status(
-                Status(StatusCode.ERROR, f"{type(exception).__name__}: {exception}")
+                Status(StatusCode.ERROR, f"{type(exception).__name__}: {exc_text}")
             )
         raise
     finally:
@@ -673,9 +765,11 @@ class _Stream:
     Only the last yielded value is retained, so infinite streams are not buffered.
     """
 
-    def __init__(self, generator: Any, span: FiSpan) -> None:
+    def __init__(self, generator: Any, span: FiSpan | None = None) -> None:
         self.generator = generator
-        self.context = set_span_in_context(cast(Span, span))
+        self.context = (
+            set_span_in_context(cast(Span, span)) if span is not None else get_current()
+        )
         self.output: Any = None
 
     @contextmanager
@@ -726,15 +820,28 @@ def _trace_generator(
             span_context.process_output(stream.output)
 
 
+def _first_anext(generator: AsyncGenerator[Any, Any]) -> Awaitable[Any]:
+    # The loop already tracks the wrapper. Registering the inner generator too
+    # lets shutdown_asyncgens() close it concurrently with the wrapper.
+    # Restore the hooks before awaiting so nested generators keep theirs.
+    hooks = sys.get_asyncgen_hooks()
+    try:
+        sys.set_asyncgen_hooks(firstiter=None, finalizer=None)
+        return generator.__anext__()
+    finally:
+        sys.set_asyncgen_hooks(*hooks)
+
+
 async def _trace_async_generator(
     generator: Any,
     context: ContextManager[Union[_ChainContext, _ToolContext]],
 ) -> AsyncGenerator[Any, Any]:
     with context as span_context:
         stream = _Stream(generator, span_context._span)
+        first = _first_anext(generator)
         try:
             try:
-                output = await stream.step(generator.__anext__)
+                output = await stream.step(lambda: first)
                 while True:
                     try:
                         value = yield output

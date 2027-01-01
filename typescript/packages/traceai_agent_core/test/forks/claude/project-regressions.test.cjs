@@ -173,7 +173,7 @@ test("environment credentials do not authorize repository transport or an unrela
 });
 test("unsafe external-volume project config is ignored with a diagnostic, not a lost user trace", async (t) => {
   const f = await fixture(t);
-  await fs.chmod(f.repo, 0o775);
+  await fs.chmod(f.repo, 0o777);
   const config = await core.resolveConfig({
     ...f.opts,
     projectDir: path.join(f.repo, "src"),

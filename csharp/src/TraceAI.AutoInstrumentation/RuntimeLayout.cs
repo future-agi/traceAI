@@ -4,6 +4,7 @@ using System.Reflection;
 using FIInstrumentation.Context;
 using OpenTelemetry;
 using OpenTelemetry.Exporter;
+using OpenTelemetry.Resources;
 
 namespace TraceAI.AutoInstrumentation;
 
@@ -26,6 +27,18 @@ internal static class RuntimeLayout
     internal static readonly FieldInfo? OtlpLimits=typeof(OtlpTraceExporter).GetField("sdkLimitOptions",Instance);
     internal static readonly PropertyInfo? OtlpSpanAttributeLimit=OtlpLimits?.FieldType.GetProperty("SpanAttributeCountLimit",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
     internal static readonly PropertyInfo? ExporterProvider=typeof(BaseExporter<Activity>).GetProperty(nameof(BaseExporter<Activity>.ParentProvider));
+    /// <summary>The SDK tracer provider's resource, which an exporter reads through ParentProvider.GetResource(): the one non-public
+    /// instance field of type Resource on the SDK's tracer provider, or null when there is not exactly one.</summary>
+    internal static readonly FieldInfo? ProviderResource=ResolveProviderResource();
+    private static FieldInfo? ResolveProviderResource()
+    {
+        try
+        {
+            var fields=typeof(Sdk).Assembly.GetType("OpenTelemetry.Trace.TracerProviderSdk")?.GetFields(Instance).Where(field=>field.FieldType==typeof(Resource)).ToArray();
+            return fields is { Length:1 }?fields[0]:null;
+        }
+        catch { return null; }
+    }
     // The HTTP client's own response stream and buffered request content.
     internal static readonly Type? ResponseContent=typeof(HttpClient).Assembly.GetType("System.Net.Http.HttpConnectionResponseContent");
     internal static readonly FieldInfo? ResponseStream=ResponseContent?.GetField("_stream",Instance);
@@ -52,6 +65,7 @@ internal static class RuntimeLayout
         Need(OtlpResource?.GetSetMethod(true)!=null,"OtlpTraceExporter.Resource setter");
         Need(OtlpSpanAttributeLimit?.GetGetMethod(true)!=null,"OtlpTraceExporter.sdkLimitOptions.SpanAttributeCountLimit");
         Need(ExporterProvider?.GetSetMethod(true)!=null,"BaseExporter.ParentProvider setter");
+        Need(ProviderResource!=null,"TracerProviderSdk resource field");
         Need(ResponseStream!=null && typeof(Stream).IsAssignableFrom(ResponseStream.FieldType),"HttpConnectionResponseContent._stream");
         Need(ByteArrayBuffer?.FieldType==typeof(byte[]) && ByteArrayOffset?.FieldType==typeof(int) && ByteArrayCount?.FieldType==typeof(int),"ByteArrayContent buffer fields");
         Need(MemoryBuffer?.FieldType==typeof(ReadOnlyMemory<byte>),"ReadOnlyMemoryContent._content");

@@ -6,6 +6,7 @@ import {
   readJson,
   updateJson,
   contentHash,
+  compatiblePlugin,
   type CoreAdapter,
   type AdapterContext,
   type AdapterInspection,
@@ -15,10 +16,10 @@ export const HOST_VERSION = "18.17.0";
 export const PACKAGE_NAME = "@traceai/oh-my-pi-plugin";
 export const PACKAGE_SOURCE = `npm:${PACKAGE_NAME}@${VERSION}`;
 const exec = promisify(execFile);
-/** Qualify the 18.x extension contract, not one auto-updating patch release. */
+/** Qualify the 18.x and 19.x extension contract, not one auto-updating patch release. */
 export function supportedHostVersion(version: string): boolean {
-  const match = /^18\.(\d+)\.(\d+)$/.exec(version);
-  return !!match && Number(match[1]) >= 17;
+  const match = /^(18|19)\.(\d+)\.(\d+)$/.exec(version);
+  return !!match && (match[1] === "19" || Number(match[2]) >= 17);
 }
 interface NativePlugin {
   name: string;
@@ -88,9 +89,10 @@ async function inspect(c: AdapterContext): Promise<AdapterInspection> {
       plugins.length === 1 &&
       legacy.length === 0 &&
       !disabled &&
-      p.version === VERSION &&
+      compatiblePlugin(p.version, VERSION) &&
       p.manifest?.extensions?.includes("./extension.mjs") === true,
     duplicate: plugins.length > 1 || legacy.length > 0,
+    pluginVersion: p?.version,
     hostVersion: (await command(c, ["--version"])).trim().replace(/^omp\//, ""),
     trust: "confirmed", // OMP 18.17.0 does not gate extension loading on project trust.
     detail: legacy.length
@@ -104,6 +106,9 @@ export const ohMyPiAdapter: CoreAdapter = {
   id: "oh-my-pi",
   version: VERSION,
   requiresWorker: false,
+  diagnostics: {
+    OMP_VERSION_NOT_QUALIFIED: "Use Oh My Pi 18.17 or later, or 19.x.",
+  },
   async detect(c) {
     try {
       const version = (await command(c, ["--version"]))
@@ -122,8 +127,14 @@ export const ohMyPiAdapter: CoreAdapter = {
   },
   inspect,
   async install(c) {
+    // Setup keeps an installed plugin that still works; only an update replaces it.
     const before = await inspect(c);
-    if (before.registered || before.duplicate) return before;
+    return before.registered ? before : ohMyPiAdapter.update!(c);
+  },
+  async update(c) {
+    const before = await inspect(c);
+    if (before.registered && before.pluginVersion === VERSION) return before;
+    if (before.duplicate) return before;
     // Upgrade only an unchanged enabled registration we installed. A manual,
     // disabled, or edited plugin remains the user's decision, including on update.
     const current = await installed(c);

@@ -13,7 +13,8 @@ from test_sdk_cap_pii_class_fix import sdk as sdk, surfaces
 
 TOKEN = "<EMAIL_ADDRESS>"
 LEGACY_EMAIL = re.compile(
-    r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"
+    # An ASCII address starts and ends beside a letter of another script too.
+    r"(?:\b|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}(?![A-Za-z0-9_])"
 )
 SIZES = (1, 16, 256, 4096, 65536)
 RESOURCE_KINDS = (
@@ -32,6 +33,7 @@ RESOURCE_KINDS = (
     "positive-after-failures",
     "retained-prefix",
     "many-positives",
+    "card-tokens-before-at-signs",
 )
 EMAIL_CASES = (
     ("plain", "alice@example.com", "<EMAIL_ADDRESS>"),
@@ -41,11 +43,11 @@ EMAIL_CASES = (
     ("underscore", "user_name@sub-domain.example", "<EMAIL_ADDRESS>"),
     ("leading-dot", ".alice@example.com", ".<EMAIL_ADDRESS>"),
     ("unicode-punctuation-start", "é.alice@example.com", "é<EMAIL_ADDRESS>"),
-    ("unicode-word-start", "éabc@example.com", "éabc@example.com"),
-    ("unicode-later-boundary", "éabc.def@example.com", "éabc<EMAIL_ADDRESS>"),
-    ("unicode-underscore", "é_abc@example.com", "é_abc@example.com"),
+    ("unicode-word-start", "éabc@example.com", "é<EMAIL_ADDRESS>"),
+    ("unicode-later-boundary", "éabc.def@example.com", "é<EMAIL_ADDRESS>"),
+    ("unicode-underscore", "é_abc@example.com", "é<EMAIL_ADDRESS>"),
     ("leading-hyphen", "-a@example.com", "-<EMAIL_ADDRESS>"),
-    ("unicode-word-end", "a@example.comé", "a@example.comé"),
+    ("unicode-word-end", "a@example.comé", "<EMAIL_ADDRESS>é"),
     ("underscore-end", "a@example.com_", "a@example.com_"),
     ("combining-end", "a@example.coḿ", "<EMAIL_ADDRESS>́"),
     ("hyphen-tail", "a@example.co-zzz", "<EMAIL_ADDRESS>-zzz"),
@@ -66,7 +68,7 @@ EMAIL_CASES = (
     ("later-valid-tld", "x@foo.a1.zz", "<EMAIL_ADDRESS>"),
     ("all-tld-boundaries-invalid", "x@foo.ab9.cd_", "x@foo.ab9.cd_"),
     ("fallback-before-underscore", "x@foo.ab.cd_", "<EMAIL_ADDRESS>.cd_"),
-    ("fallback-before-unicode", "x@foo.ab.cd中", "<EMAIL_ADDRESS>.cd中"),
+    ("fallback-before-unicode", "x@foo.ab.cd中", "<EMAIL_ADDRESS>中"),
     ("non-bmp-word", "𐐀.a@b.co", "𐐀<EMAIL_ADDRESS>"),
     ("unicode-numeric-word", "².a@b.co", "²<EMAIL_ADDRESS>"),
     ("newline", "a@b.co\nnext", "<EMAIL_ADDRESS>\nnext"),
@@ -155,6 +157,11 @@ def _resource_case(kind, n):
         return prefix + "alice@example.com", prefix + TOKEN
     elif kind == "many-positives":
         return "a@b.co;" * n, (TOKEN + ";") * n
+    elif kind == "card-tokens-before-at-signs":
+        # The email scan runs before the card step, so a card token in the text
+        # is ordinary text to it: '>' ends every local run, no address starts
+        # at an at-sign after it, and the text comes back unchanged.
+        text = "<CREDIT_CARD>@" * (n - 1) + "<CREDIT_CARD>@b.co"
     else:
         raise AssertionError(f"unknown resource kind: {kind}")
     return text, text
@@ -215,7 +222,7 @@ def test_other_pii_patterns_keep_order_and_complete_output(pii_module):
     assert pii_module.redact_pii_in_string(MIXED_INPUT) == MIXED_EXPECTED
     assert pii_module.redact_pii_in_string(MIXED_INPUT.split(" | ", 1)[1]) == MIXED_EXPECTED.split(" | ", 1)[1]
     assert [token for _, token in pii_module._PII_PATTERNS] == [
-        "<SSN>", "<CREDIT_CARD>", "<API_KEY>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
+        "<API_KEY>", "<SSN>", "<CREDIT_CARD>", "<IP_ADDRESS>", "<PHONE_NUMBER>"
     ]
 
 
@@ -233,8 +240,10 @@ def test_value_container_preservation(pii_module, container):
 
 
 def test_non_string_values_stay_identical(pii_module):
-    mapping = {"email": "alice@example.com"}
-    assert pii_module.redact_pii_in_value(mapping) is mapping
+    clean_mapping = {"note": "ordinary"}
+    assert pii_module.redact_pii_in_value(clean_mapping) is clean_mapping
+    pii_mapping = {"email": "alice@example.com"}
+    assert pii_module.redact_pii_in_value(pii_mapping) == {"email": TOKEN}
     assert pii_module.redact_pii_in_value(None) is None
     assert pii_module.redact_pii_in_value(7) == 7
 
@@ -292,7 +301,7 @@ def test_complete_exported_values(sdk, pii_module, monkeypatch, case_id, text, o
 
     monkeypatch.setattr(InMemorySpanExporter, "export", capture_export)
     expected = on_expected if enabled else text
-    surfaces(sdk, text, expected, pii_redaction=enabled)
+    surfaces(sdk, text, expected, pii_redaction=enabled, secret_redaction=enabled)
     assert captured, "full-path helper must actually export spans"
 
     def strings(values):

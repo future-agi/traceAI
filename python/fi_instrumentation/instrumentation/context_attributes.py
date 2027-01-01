@@ -1,7 +1,8 @@
+from collections.abc import Generator
 from contextlib import ContextDecorator
 from contextvars import Token
 from functools import wraps
-from inspect import isasyncgenfunction, iscoroutinefunction
+from inspect import isasyncgenfunction, iscoroutinefunction, isgeneratorfunction
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from fi_instrumentation.fi_types import SimulatorAttributes, SpanAttributes
@@ -65,7 +66,24 @@ class _UsingAttributesContextManager(ContextDecorator):
 
             return async_wrapper
 
+        if isgeneratorfunction(func):
+            from ._tracers import _Stream
+
+            @wraps(func)
+            def generator_wrapper(*args: Any, **kwargs: Any) -> Generator[Any, Any, Any]:
+                token = self._attach_context()
+                try:
+                    stream = _Stream(func(*args, **kwargs))
+                finally:
+                    detach(token)
+                # Only resume the producer under the captured context.
+                return (yield from stream)
+
+            return generator_wrapper
+
         if isasyncgenfunction(func):
+            from ._tracers import _first_anext
+
             @wraps(func)
             async def async_generator_wrapper(*args: Any, **kwargs: Any):
                 token = self._attach_context()
@@ -74,7 +92,7 @@ class _UsingAttributesContextManager(ContextDecorator):
                 finally:
                     detach(token)
                 generator = func(*args, **kwargs)
-                operation = generator.__anext__()
+                operation = _first_anext(generator)
                 try:
                     while True:
                         token = attach(generator_context)

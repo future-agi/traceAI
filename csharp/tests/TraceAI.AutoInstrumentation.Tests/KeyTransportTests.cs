@@ -37,11 +37,11 @@ public class KeyTransportAutoTests : InitIsolation
     {
         private readonly HttpListener _listener = new();
         public readonly int Port;
-        public int Count; public string? FirstApiKey;
-        public Sink(string? redirectTo = null)
+        public int Count; public string? FirstApiKey; public string? FirstSecretKey;
+        public Sink(string? redirectTo = null, int redirectStatus = 302, string hostPrefix = "127.0.0.1")
         {
             using var probe = new TcpListener(IPAddress.Loopback, 0); probe.Start(); Port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
-            _listener.Prefixes.Add($"http://127.0.0.1:{Port}/"); _listener.Start();
+            _listener.Prefixes.Add($"http://{hostPrefix}:{Port}/"); _listener.Start();
             _ = Task.Run(async () =>
             {
                 while (_listener.IsListening)
@@ -49,8 +49,8 @@ public class KeyTransportAutoTests : InitIsolation
                     HttpListenerContext c;
                     try { c = await _listener.GetContextAsync(); } catch { return; }
                     using (var drain = new MemoryStream()) await c.Request.InputStream.CopyToAsync(drain);
-                    if (Interlocked.Increment(ref Count) == 1) FirstApiKey = c.Request.Headers["X-Api-Key"];
-                    if (redirectTo != null) { c.Response.StatusCode = 302; c.Response.Headers["Location"] = redirectTo; } else c.Response.StatusCode = 200;
+                    if (Interlocked.Increment(ref Count) == 1) { FirstApiKey = c.Request.Headers["X-Api-Key"]; FirstSecretKey = c.Request.Headers["X-Secret-Key"]; }
+                    if (redirectTo != null) { c.Response.StatusCode = redirectStatus; c.Response.Headers["Location"] = redirectTo; } else c.Response.StatusCode = 200;
                     c.Response.Close();
                 }
             });
@@ -83,13 +83,15 @@ public class KeyTransportAutoTests : InitIsolation
     }
 
     /// <summary>One span through the route the agent builds, on the transport the agent selects (the native SDK or the compatibility encoder).</summary>
-    private static void Send(AutoConfig config, bool compatibility)
+    private static string Send(AutoConfig config, bool compatibility)
     {
         var privacy = new AutoProcessor(config);
         var options = Agent.FiRouteOptions(config);
+        var exporter = new TrackingOtlpExporter(options, privacy, new ExportCompletion(), compatibility);
         using var provider = Sdk.CreateTracerProviderBuilder().AddSource(TraceAIAuto.Source.Name).AddProcessor(privacy)
-            .AddProcessor(new SimpleActivityExportProcessor(new TrackingOtlpExporter(options, privacy, new ExportCompletion(), compatibility))).Build();
+            .AddProcessor(new SimpleActivityExportProcessor(exporter)).Build();
         using (TraceAIAuto.Source.StartActivity("one", ActivityKind.Client, default(ActivityContext), new ActivityTagsCollection { ["traceai.capture.layer"] = "wire" })) { }
+        return exporter.LastResult;
     }
 
     [Theory]
@@ -200,18 +202,32 @@ public class KeyTransportAutoTests : InitIsolation
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public void ARedirectIsNotFollowedAndNothingGoesToItsTarget(bool compatibility, bool plaintextOptIn)
+    [InlineData(false, false, 302, "127.0.0.1")]
+    [InlineData(true, false, 302, "127.0.0.1")]
+    [InlineData(false, true, 302, "127.0.0.1")]
+    [InlineData(true, true, 302, "127.0.0.1")]
+    [InlineData(false, false, 307, "localhost")]
+    [InlineData(true, false, 307, "localhost")]
+    [InlineData(false, true, 307, "localhost")]
+    [InlineData(true, true, 307, "localhost")]
+    [InlineData(false, false, 308, "localhost")]
+    [InlineData(true, false, 308, "localhost")]
+    [InlineData(false, true, 308, "localhost")]
+    [InlineData(true, true, 308, "localhost")]
+    public void ARedirectIsNotFollowedAndNothingGoesToItsTarget(bool compatibility, bool plaintextOptIn, int redirectStatus, string targetHost)
     {
         try
         {
-            using var target = new Sink();
-            using var first = new Sink(redirectTo: $"http://127.0.0.1:{target.Port}/redirected");
-            Send(plaintextOptIn ? Config($"http://127.1:{first.Port}", allow: true) : Config($"http://127.0.0.1:{first.Port}"), compatibility);
-            Assert.Equal(1, first.Count); Assert.Equal(0, target.Count);
+            using var target = new Sink(hostPrefix: targetHost);
+            using var first = new Sink(redirectTo: $"http://{targetHost}:{target.Port}/redirected", redirectStatus: redirectStatus);
+            var outcome = Send(plaintextOptIn ? Config($"http://127.1:{first.Port}", allow: true) : Config($"http://127.0.0.1:{first.Port}"), compatibility);
+            Assert.Equal("failed", outcome);
+            Assert.Equal(1, first.Count);
+            Assert.Equal("synthetic-fi-key-0001", first.FirstApiKey);
+            Assert.Equal("synthetic-fi-secret-0001", first.FirstSecretKey);
+            Assert.Equal(0, target.Count);
+            Assert.Null(target.FirstApiKey);
+            Assert.Null(target.FirstSecretKey);
         }
         finally { Restore(); }
     }

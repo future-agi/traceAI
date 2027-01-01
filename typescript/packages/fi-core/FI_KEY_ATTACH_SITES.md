@@ -57,9 +57,9 @@ TypeScript compiler API to assert the exact set of functions that mention the ke
 
 - `assertDirectFetch` (`fi-request-policy.ts`) runs right before each fetch that carries keys (the deprecated
   `HTTPSpanExporter.export`, `checkCustomEvalConfigExists`, `checkCustomEvalTemplateExists`): a plaintext request to a host
-  that is not loopback is refused when the dispatcher in use (the caller's, else the global one, read at send time) would proxy it.
+  that is not loopback is refused when the dispatcher in use (the caller's, else the global one, read at send time) would proxy it; this includes a private host allowed by default.
   Those fetches use `redirect: "manual"` and treat a 3xx answer as an error.
-- `connectGrpcDirect` (`otlp-header-isolation.ts`) builds the gRPC channel of an exporter that sends keys in plaintext under the opt-in
+- `connectGrpcDirect` (`otlp-header-isolation.ts`) builds the gRPC channel of an exporter that sends keys in plaintext (to a private host by default, or under the opt-in)
   with `grpc.enable_http_proxy: 0`.
 - `assertNoKeysInAmbientHeaders` (`fi-request-policy.ts`) runs in the constructors of the exporters for another collector, where
   the OTLP exporter reads `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS`: it refuses a key header name or a known

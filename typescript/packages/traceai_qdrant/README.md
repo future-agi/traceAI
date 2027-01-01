@@ -9,57 +9,46 @@ This package provides automatic tracing for Qdrant operations in Node.js applica
 ## Installation
 
 ```bash
-npm install @traceai/qdrant
+npm install @traceai/qdrant @traceai/fi-core @qdrant/js-client-rest
 # or
-yarn add @traceai/qdrant
+yarn add @traceai/qdrant @traceai/fi-core @qdrant/js-client-rest
 # or
-pnpm add @traceai/qdrant
+pnpm add @traceai/qdrant @traceai/fi-core @qdrant/js-client-rest
 ```
+
+Set `FI_API_KEY` and `FI_SECRET_KEY` in the environment. `register()` reads both.
 
 ## Quick Start
 
 ### Basic Setup
 
 ```typescript
+import { register, ProjectType } from "@traceai/fi-core";
 import { QdrantInstrumentation } from "@traceai/qdrant";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
-import { registerInstrumentations } from "@opentelemetry/instrumentation";
+import * as qdrant from "@qdrant/js-client-rest";
 
-// Set up OpenTelemetry
-const provider = new NodeTracerProvider();
-provider.addSpanProcessor(
-  new SimpleSpanProcessor(
-    new OTLPTraceExporter({
-      url: "https://api.futureagi.com/v1/traces",
-      headers: {
-        "Authorization": `Bearer ${process.env.FI_API_KEY}`,
-        "FI-Project-Name": process.env.FI_PROJECT_NAME,
-      },
-    })
-  )
-);
-provider.register();
-
-// Register Qdrant instrumentation
-registerInstrumentations({
-  instrumentations: [
-    new QdrantInstrumentation(),
-  ],
+// Set up the export to Future AGI
+const tracerProvider = register({
+  projectName: "my-qdrant-app",
+  projectType: ProjectType.OBSERVE,
 });
 
+// Instrument the loaded Qdrant module before you create a client
+const instrumentation = new QdrantInstrumentation();
+instrumentation.setTracerProvider(tracerProvider);
+instrumentation.manuallyInstrument(qdrant);
+
 // Now use Qdrant as normal - all operations are traced
-import { QdrantClient } from "@qdrant/js-client-rest";
+const client = new qdrant.QdrantClient({ url: "http://localhost:6333" });
 
-const client = new QdrantClient({ url: "http://localhost:6333" });
-
-// This operation will be automatically traced
-const results = await client.search("my_collection", {
-  vector: [0.1, 0.2, 0.3, /* ... */],
+// client.search() works too in versions of the Qdrant client that still have it
+const results = await client.query("my_collection", {
+  query: [0.1, 0.2, 0.3, /* ... */],
   limit: 10,
   with_payload: true,
 });
+
+await tracerProvider.shutdown(); // Sends the last spans before a short script ends
 ```
 
 ### Manual Instrumentation
@@ -690,7 +679,7 @@ volumes:
 | `QDRANT_URL` | Qdrant server URL (e.g., `http://localhost:6333`) |
 | `QDRANT_API_KEY` | API key for Qdrant Cloud |
 | `FI_API_KEY` | Your Future AGI API key |
-| `FI_PROJECT_NAME` | Your project name |
+| `FI_SECRET_KEY` | Your Future AGI secret key |
 
 ## Troubleshooting
 

@@ -8,6 +8,9 @@ import { EvalName, EvalSpanKind, EvalTagType, ModelChoices } from "../fi_types";
  * The plaintext rule for every request that carries FI keys:
  *   loopback                      plaintext allowed, no opt-in
  *   a Future AGI host             always TLS (gRPC) or https (HTTP); the opt-in never applies
+ *   a private host                plaintext allowed by default (10/8, 172.16/12, 192.168/16, fc00::/7, a single-label
+ *                                 name, .svc.cluster.local, .internal, .home.arpa, service.namespace.svc); refused under
+ *                                 FI_ALLOW_INSECURE_HTTP=0 unless allowInsecureHttp: true (see fiKeysPrivateHosts.test.ts)
  *   any other host, plaintext     refused unless FI_ALLOW_INSECURE_HTTP=1 or allowInsecureHttp: true,
  *                                 and then never through an HTTP(S) proxy; one warning per process
  */
@@ -85,7 +88,7 @@ describe("a Future AGI host is never used in plaintext, and the opt-in does not 
 });
 
 describe("another host in plaintext with FI keys is refused by default", () => {
-  test.each(["http://collector.example:4318", "http://203.0.113.7:4318/v1/traces", "http://host.docker.internal:4318", "http://0.0.0.0:4318"])("HTTP %s", endpoint => {
+  test.each(["http://collector.example:4318", "http://203.0.113.7:4318/v1/traces", "http://host.docker.internal.example:4318", "http://0.0.0.0:4318"])("HTTP %s", endpoint => {
     const message = refused(() => http(endpoint));
     expect(message).toMatch(/FI_ALLOW_INSECURE_HTTP/);
     expect(message).not.toMatch(/synthetic|collector\.example|203\.0|docker/);
@@ -96,6 +99,13 @@ describe("another host in plaintext with FI keys is refused by default", () => {
   });
   test("HTTP: the deprecated exporter", () => {
     expect(refused(() => new HTTPSpanExporter({ endpoint: "http://collector.example:4318/tracer/v1/traces", headers: { ...KEYS } } as any))).toMatch(/FI_ALLOW_INSECURE_HTTP/);
+  });
+  test("a private host (host.docker.internal) is allowed by default, and refused under FI_ALLOW_INSECURE_HTTP=0", async () => {
+    await http("http://host.docker.internal:4318").shutdown();
+    process.env.FI_ALLOW_INSECURE_HTTP = "0";
+    const message = refused(() => http("http://host.docker.internal:4318"));
+    expect(message).toMatch(/FI_ALLOW_INSECURE_HTTP=0 allows loopback only/);
+    expect(message).not.toMatch(/synthetic|docker/);
   });
   test("HTTP without FI keys is a plain collector", async () => {
     await createSpanExporter({ endpoint: "http://collector.example:4318" }).shutdown();

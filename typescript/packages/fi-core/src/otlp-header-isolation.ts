@@ -15,6 +15,7 @@ import * as grpc from "@grpc/grpc-js";
 import { parseKeyPairsIntoRecord } from "@opentelemetry/core";
 import { convertLegacyHttpOptions, createOtlpHttpExportDelegate } from "@opentelemetry/otlp-exporter-base/node-http";
 import { convertLegacyOtlpGrpcOptions, createOtlpGrpcExportDelegate } from "@opentelemetry/otlp-grpc-exporter-base";
+import * as otlpTransformer from "@opentelemetry/otlp-transformer";
 import { JsonTraceSerializer, ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 
 /** Headers the OTLP HTTP exporter always sets itself, other than its User-Agent (taken from the exporter, see ownUserAgent). */
@@ -71,7 +72,18 @@ export function isolateHttpExporterHeaders(exporter: unknown, config: { url?: st
     const accounted = new Set([...Object.keys(own), ...Object.keys(HTTP_REQUIRED), ...envHeaderNames()]);
     for (const name of Object.keys(probe)) if (!accounted.has(name)) refuse();
     // The exporter's own headers win over the caller's, as in the exporter's merge.
-    (exporter as any)._delegate = createOtlpHttpExportDelegate({ ...resolved, headers: () => ({ ...own, ...HTTP_REQUIRED }) }, JsonTraceSerializer);
+    const httpDelegateOpts = { ...resolved, headers: () => ({ ...own, ...HTTP_REQUIRED }) };
+    const httpDelegateFn = createOtlpHttpExportDelegate as (...args: any[]) => unknown;
+    (exporter as any)._delegate =
+      httpDelegateFn.length >= 5
+        ? httpDelegateFn(
+            httpDelegateOpts,
+            JsonTraceSerializer,
+            "otlp_http_span_exporter",
+            (otlpTransformer as any).TraceExporterMetricsHelper,
+            (config as any).selfObsMeterProvider,
+          )
+        : httpDelegateFn(httpDelegateOpts, JsonTraceSerializer);
   } catch (error) {
     if (error instanceof Error && error.message === UNSUPPORTED_EXPORTER_LAYOUT) throw error;
     refuse();
@@ -100,7 +112,25 @@ export function isolateGrpcExporterHeaders(exporter: unknown, config: { metadata
       else if (kept.has(name)) { for (const value of probe.get(name)) clean.add(name, value); }
       else if (!env.has(name)) refuse(); // not ours, not from the environment: unknown layout
     }
-    (exporter as any)._delegate = createOtlpGrpcExportDelegate({ ...(resolved as any), metadata: () => clean.clone() } as any, ProtobufTraceSerializer, "TraceExportService", "/opentelemetry.proto.collector.trace.v1.TraceService/Export");
+    const grpcDelegateOpts = { ...(resolved as any), metadata: () => clean.clone() };
+    const grpcDelegateFn = createOtlpGrpcExportDelegate as (...args: any[]) => unknown;
+    (exporter as any)._delegate =
+      grpcDelegateFn.length >= 7
+        ? grpcDelegateFn(
+            grpcDelegateOpts,
+            ProtobufTraceSerializer,
+            "otlp_grpc_span_exporter",
+            (otlpTransformer as any).TraceExporterMetricsHelper,
+            (config as any).selfObsMeterProvider,
+            "TraceExportService",
+            "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+          )
+        : grpcDelegateFn(
+            grpcDelegateOpts,
+            ProtobufTraceSerializer,
+            "TraceExportService",
+            "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+          );
   } catch (error) {
     if (error instanceof Error && error.message === UNSUPPORTED_EXPORTER_LAYOUT) throw error;
     refuse();

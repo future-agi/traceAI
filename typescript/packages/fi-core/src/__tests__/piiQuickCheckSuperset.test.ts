@@ -40,9 +40,10 @@ describe("PII admission is a conservative superset", () => {
   it("maps arrays independently without mutating caller values", () => {
     const object = { phone: "5551234567" };
     const input = Object.freeze(["5551234567", "15551234567", "(555)1234567", "123456789", "ordinary", 42, true, object, null]);
-    expect(redactPiiInValue(input)).toEqual(["<PHONE_NUMBER>", "<PHONE_NUMBER>", "<PHONE_NUMBER>", "123456789", "ordinary", 42, true, object, null]);
+    expect(redactPiiInValue(input)).toEqual(["<PHONE_NUMBER>", "<PHONE_NUMBER>", "<PHONE_NUMBER>", "123456789", "ordinary", 42, true, { phone: "<PHONE_NUMBER>" }, null]);
     expect(input).toEqual(["5551234567", "15551234567", "(555)1234567", "123456789", "ordinary", 42, true, object, null]);
-    expect(redactPiiInValue(object)).toBe(object);
+    expect(object).toEqual({ phone: "5551234567" });
+    expect(redactPiiInValue(object)).toEqual({ phone: "<PHONE_NUMBER>" });
     expect(redactPiiInValue(5551234567)).toBe(5551234567);
     expect(redactPiiInValue(undefined)).toBeUndefined();
     expect(redactPiiInValue(null)).toBeNull();

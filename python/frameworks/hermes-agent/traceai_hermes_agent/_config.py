@@ -16,13 +16,44 @@ from urllib.parse import urlsplit
 
 MAX_BYTES = 65536
 DEFAULT_ENDPOINT = "https://api.futureagi.com/tracer/v1/traces"
+GROUPS, ACCOUNTS = "/etc/group", "/etc/passwd"
+
+
+def shared_writable(st: os.stat_result) -> bool:
+    """Whether an account other than the owner can write to this path.
+
+    Linux logins with a user-private group (gid equals uid, no other member)
+    default to umask 002, so group-writable alone does not mean shared.
+    """
+    if st.st_mode & 0o002:
+        return True
+    if not st.st_mode & 0o020:
+        return False
+    uid = os.getuid()
+    if not uid or st.st_gid != uid or os.getgid() != uid:
+        return True
+    try:
+        import pwd  # exists on Unix only; the package is imported on Windows too
+        user = pwd.getpwuid(uid).pw_name
+        # As in @traceai/agent-core: the files of this machine, not grp and pwd, which also answer
+        # from a network directory and then need not name every account in the group.
+        members = [row[3] for row in _rows(GROUPS) if row[2] == str(uid)]
+        others = [row[0] for row in _rows(ACCOUNTS) if row[3] == str(uid) and row[0] != user]
+    except (ImportError, KeyError, OSError):
+        return True
+    return not members or any(names not in ("", user) for names in members) or bool(others)
+
+
+def _rows(path: str) -> list:
+    with open(path, encoding="utf-8", errors="replace") as file:
+        return [row for row in (line.rstrip("\n").split(":") for line in file) if len(row) > 3]
 
 
 def read_json(path: Path, private: bool = True) -> dict:
     try:
         for parent in reversed(path.absolute().parents):
             st = parent.lstat()
-            if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+            if not stat.S_ISDIR(st.st_mode) or (shared_writable(st) and not st.st_mode & stat.S_ISVTX):
                 raise ValueError("UNSAFE_DIRECTORY")
         # O_NOFOLLOW alone does not protect against an unwritten FIFO: open
         # must return before fstat can reject special files.
@@ -46,7 +77,9 @@ def read_json(path: Path, private: bool = True) -> dict:
 
 
 def boolean(value: Any, default: bool = False) -> bool:
-    if value is None:
+    if isinstance(value, str):
+        value = value.strip().lower()
+    if value is None or value == "":
         return default
     if isinstance(value, bool):
         return value
@@ -55,6 +88,14 @@ def boolean(value: Any, default: bool = False) -> bool:
     if value in ("false", "0", "no", "off"):
         return False
     raise ValueError("INVALID_BOOLEAN")
+
+
+def hide_switch(value: Any, default: bool = False) -> bool:
+    """A hide switch with an unknown value hides."""
+    try:
+        return boolean(value, default)
+    except ValueError:
+        return True
 
 
 def endpoint(value: str) -> str:
@@ -105,6 +146,11 @@ def header_value(value: Any) -> str:
             or any(ord(c) < 32 or ord(c) == 127 or ord(c) > 255 for c in value)):
         raise ValueError("INVALID_HEADER_VALUE")
     return value
+
+
+def project_header(name: str) -> str:
+    """The project name as UTF-8 bytes; http.client writes one byte per character."""
+    return header_value(name.encode().decode("latin-1"))
 
 
 def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
@@ -174,8 +220,10 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
     trusted_project = get("FI_PROJECT_NAME") or user.get("projectName") or trusted_saved.get("projectName", "hermes-agent")
     approved = (bool(saved_approval and project_approved)
                 or (profile_id == trusted_profile_id and url == trusted_url and project_name == trusted_project)) if api and secret else saved_approval
-    capture_env = get("FI_AGENT_CAPTURE_CONTENT")
-    legacy_capture = get("FI_HERMES_CAPTURE_CONTENT")
+    # An empty variable counts as unset, so it cannot override a repository opt-out.
+    capture_env, legacy_capture = (
+        value if value and value.strip() else None
+        for value in (get("FI_AGENT_CAPTURE_CONTENT"), get("FI_HERMES_CAPTURE_CONTENT")))
     # Privacy consent comes only from the host, an approved protected profile or
     # explicit environment settings, never from the repository's mere existence.
     ceiling = boolean(capture_env, boolean(legacy_capture, (user.get("captureContent", saved.get("captureContent", False)) and saved.get("captureContent", True))))
@@ -185,13 +233,13 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
     manifest = read_json(config_dir / "installation.json")
     enabled = boolean(get("FI_AGENT_ENABLED"), merged.get("enabled", False)) and approved
     enabled = enabled and not manifest.get("disabled", {}).get("hermes", False)
-    hide_inputs = not capture or any(boolean(get(k)) for k in ("FI_HIDE_INPUTS", "FI_HIDE_INPUT_TEXT", "FI_HIDE_INPUT_MESSAGES", "FI_HIDE_INPUT_IMAGES"))
-    hide_outputs = not capture or any(boolean(get(k)) for k in ("FI_HIDE_OUTPUTS", "FI_HIDE_OUTPUT_TEXT", "FI_HIDE_OUTPUT_MESSAGES"))
+    hide_inputs = not capture or any(hide_switch(get(k)) for k in ("FI_HIDE_INPUTS", "FI_HIDE_INPUT_TEXT", "FI_HIDE_INPUT_MESSAGES", "FI_HIDE_INPUT_IMAGES"))
+    hide_outputs = not capture or any(hide_switch(get(k)) for k in ("FI_HIDE_OUTPUTS", "FI_HIDE_OUTPUT_TEXT", "FI_HIDE_OUTPUT_MESSAGES"))
     api, secret = api or saved.get("apiKey"), secret or saved.get("secretKey")
     for value in (api, secret):
         if value is not None:
             header_value(value)
-    header_value(project_name)
+    project_header(project_name)
     generation = manifest.get("generations", {}).get("hermes", 0)
     # Cross-language v1 tuple. Only its digest is persisted: no credentials or
     # private paths in diagnostics. Account rotation also invalidates acceptance.
@@ -203,7 +251,7 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
                 endpoint=url, project_name=project_name, capture_content=capture,
                 max_chars=max(256, min(20000, int(get("FI_HERMES_MAX_CHARS") or 20000))),
                 hide_inputs=hide_inputs, hide_outputs=hide_outputs,
-                hide_errors=not capture or boolean(get("FI_HIDE_ERROR_DETAILS"), hide_inputs or hide_outputs),
+                hide_errors=not capture or hide_switch(get("FI_HIDE_ERROR_DETAILS"), hide_inputs or hide_outputs),
                 user_id=get("FI_USER_ID") or merged.get("userId") or saved.get("userId"),
                 manifest=config_dir / "installation.json", state=state_dir / ("hermes-" + diagnostic_binding + ".json"),
                 diagnostic_binding=diagnostic_binding,
@@ -213,7 +261,7 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
 def permitted(config: dict) -> bool:
     """Fence pending batches too. Never re-resolve their destination/credentials."""
     try:
-        if os.environ.get("FI_AGENT_ENABLED") in {"false", "0"}:
+        if not boolean(os.environ.get("FI_AGENT_ENABLED"), True):
             return False
         manifest = read_json(config["manifest"])
         user = read_json(config["user_file"], private=False)

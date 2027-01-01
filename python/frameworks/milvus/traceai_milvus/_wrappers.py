@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from fi_instrumentation import FITracer, TraceConfig
+from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, get_value
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from wrapt import ObjectProxy
@@ -53,6 +54,7 @@ class OperationWrapper:
         if not isinstance(collection, str):
             collection = "unknown"
         attributes = {
+            SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
             "db.system": "milvus",
             "db.operation.name": self._operation,
             "db.namespace": collection,

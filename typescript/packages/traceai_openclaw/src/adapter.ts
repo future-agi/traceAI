@@ -2,13 +2,14 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { readFile, unlink } from 'node:fs/promises';
 import * as json5 from 'jju';
 import { withBootstrap } from './node-options';
 import { createLauncherDelivery } from './launcher-delivery';
 import {
-  readProtected, writeProtected, contentHash, readJson, updateJson, collectionEnabled, sessionId,
+  readProtected, writeProtected, contentHash, readJson, updateJson, collectionEnabled, sessionId, compatiblePlugin,
   type CoreAdapter, type AdapterContext, type AdapterInspection,
 } from '@traceai/agent-core';
 
@@ -23,17 +24,9 @@ export function supportedHostVersion(version: unknown): version is string {
   return (year - minYear || month - minMonth || patch - minPatch) >= 0;
 }
 const VERSION = '0.1.1'; // x-release-please-version
-/** True for our own plugin inside OpenClaw when it has the version of this package, or an older
- * one of the same release line, which npm's caret range also accepts. */
-export function fitsThisRelease(installed: unknown, current: string = VERSION): boolean {
-  if (installed === current) return true;
-  const [older, newer] = [String(installed), current].map((version) =>
-    /^(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number));
-  if (!older || !newer || older[0] !== newer[0] || (newer[0] === 0 && older[1] !== newer[1])) return false;
-  return (older[1] - newer[1] || older[2] - newer[2]) <= 0;
-}
 const EXPORTER_CONFLICT = 'EXISTING_OPENCLAW_EXPORTER: diagnostics.otel.enabled is true. Keep your existing direct exporter instead of this launcher, or deliberately disable that route in OpenClaw before running setup again.';
 const PLUGIN = 'futureagi-openclaw';
+const BUSY_ATTEMPTS = 5;
 const exec = promisify(execFile);
 type HostConfig = Record<string, any>;
 interface Ownership { path: string; before?: unknown; installed: unknown }
@@ -88,10 +81,22 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
     try {
       const result = await exec('openclaw', args, { env, timeout: 180000, maxBuffer: 1024 * 1024 });
       return result.stdout;
-    } catch { throw new Error('OPENCLAW_COMMAND_FAILED'); }
+    } catch (error) {
+      const { code, stdout, stderr } = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+      throw Object.assign(new Error(code === 'ENOENT' ? 'OPENCLAW_NOT_FOUND' : 'OPENCLAW_COMMAND_FAILED'),
+        { busy: /retry when it finishes/.test(`${stdout}${stderr}`) });
+    }
   });
   async function plugin(id: string): Promise<any | undefined> {
-    try { return JSON.parse(await call(['plugins', 'inspect', id, '--json'])).plugin; } catch { return undefined; }
+    for (let attempt = 1; ; attempt++) {
+      try { return JSON.parse(await call(['plugins', 'inspect', id, '--json'])).plugin; }
+      catch (error) {
+        // OpenClaw locks its state for moments, also between two of our own calls,
+        // and asks the other command to retry. That says nothing about the plugin.
+        if (!(error as { busy?: boolean }).busy || attempt === BUSY_ATTEMPTS) return undefined;
+        await delay(1000);
+      }
+    }
   }
   async function inspect(context: AdapterContext): Promise<AdapterInspection> {
     const [official, lifecycle, record, hostOutput] = await Promise.all([
@@ -102,9 +107,9 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
     const current = parseHost(await readProtected(nativePath(context), false));
     const registered = supportedHostVersion(hostVersion) && !!official?.enabled && official?.status === 'loaded' && supportedHostVersion(official?.version) &&
       official?.trustedOfficialInstall === true && !!lifecycle?.enabled && lifecycle?.status === 'loaded' &&
-      lifecycle?.packageName === '@traceai/futureagi-openclaw' && fitsThisRelease(lifecycle?.version) && !!record && record.path === nativePath(context) && same(current.diagnostics, record.installed);
+      lifecycle?.packageName === '@traceai/futureagi-openclaw' && compatiblePlugin(lifecycle?.version, VERSION) && !!record && record.path === nativePath(context) && same(current.diagnostics, record.installed);
     return {
-      registered, activated: false, hostVersion,
+      registered, activated: false, hostVersion, pluginVersion: lifecycle?.version,
       trust: official?.enabled && lifecycle?.enabled ? 'confirmed' : 'unknown',
       duplicate: hasOtherExporter(current),
       detail: hasOtherExporter(current) ? 'EXISTING_OPENCLAW_EXPORTER' : registered ? undefined : 'OPENCLAW_SETUP_REQUIRED',
@@ -126,6 +131,11 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       OPENCLAW_VERSION_NOT_QUALIFIED: 'This OpenClaw version is too old for tracing. Update to OpenClaw 2026.10.5 or later, then run setup again.',
       OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION: 'The futureagi-openclaw plugin ID belongs to another package. Review it in OpenClaw; setup will not replace it.',
     },
+    reasons: {
+      OPENCLAW_NOT_FOUND: 'Install OpenClaw and make sure the openclaw command is on PATH, then run setup again.',
+      OPENCLAW_COMMAND_FAILED: 'OpenClaw did not answer. Run openclaw --version to see the cause, then run setup again.',
+      OPENCLAW_PLUGIN_INSTALL_FAILED: 'OpenClaw could not install its official diagnostics-otel plugin from ClawHub. Check the network, run openclaw plugins install clawhub:@openclaw/diagnostics-otel to see the cause, then run setup again.',
+    },
     async detect() {
       const version = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
       return { supported: supportedHostVersion(version), version, reason: supportedHostVersion(version) ? undefined : 'OPENCLAW_VERSION_NOT_QUALIFIED' };
@@ -143,13 +153,14 @@ export function createOpenClawAdapter(command?: Command): CoreAdapter {
       if (!official) {
         const hostVersion = /\b(\d{4}\.\d+\.\d+)\b/.exec(await call(['--version']))?.[1];
         if (!supportedHostVersion(hostVersion)) throw new Error('OPENCLAW_PLUGIN_REQUIRES_ATTENTION');
-        await call(['plugins', 'install', `clawhub:@openclaw/diagnostics-otel@${hostVersion}`]);
+        await call(['plugins', 'install', `clawhub:@openclaw/diagnostics-otel@${hostVersion}`])
+          .catch(() => { throw new Error('OPENCLAW_PLUGIN_INSTALL_FAILED'); });
       } else if (!supportedHostVersion(official.version) || !official.enabled || official.trustedOfficialInstall !== true)
         throw new Error('OPENCLAW_PLUGIN_REQUIRES_ATTENTION');
       const lifecycle = await plugin(PLUGIN);
       if (lifecycle && lifecycle.packageName !== '@traceai/futureagi-openclaw')
         throw new Error('OPENCLAW_LIFECYCLE_REQUIRES_ATTENTION');
-      if (!lifecycle || (replace ? lifecycle.version !== VERSION : !fitsThisRelease(lifecycle.version))) {
+      if (!lifecycle || (replace ? lifecycle.version !== VERSION : !compatiblePlugin(lifecycle.version, VERSION))) {
         const distribution = join(context.config.paths.configDir, 'openclaw-lifecycle', VERSION);
         for (const name of ['package.json', 'openclaw.plugin.json', 'index.cjs']) {
           const asset = await readFile(join(__dirname, '..', 'native', name), 'utf8');

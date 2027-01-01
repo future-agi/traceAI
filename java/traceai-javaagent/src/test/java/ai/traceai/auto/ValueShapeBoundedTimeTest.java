@@ -15,19 +15,32 @@ class ValueShapeBoundedTimeTest {
 
     static String scrub(String text) { return PrivacyCatalog.INSTANCE.scrubValueShapes(text); }
 
-    /** Warms the scrubber once, then asserts the fastest of three scrubs of the input finishes inside the budget. */
+    /** The fastest of three scrubs, so one slow run does not decide. */
+    static long fastestNanos(String input) {
+        long fastest = Long.MAX_VALUE;
+        for (int run = 0; run < 3; run++) {
+            long begin = System.nanoTime();
+            assertNotNull(scrub(input));
+            fastest = Math.min(fastest, System.nanoTime() - begin);
+        }
+        return fastest;
+    }
+
+    /**
+     * Passes inside the budget. A slow machine can miss it with a linear scan, so past the budget the growth decides:
+     * four times the text costs a linear scan about 4 times as long and a quadratic one about 16 times. Both sizes are
+     * timed after the compiler has seen the input, because the first runs are several times slower.
+     */
     static void bounded(String label, String input) {
         scrub("warm-up eyJ-eyJ-sk-AKIA Bearer -----BEGIN PRIVATE KEY----- x".repeat(50));
-        String out = null;
-        long ms = Long.MAX_VALUE;
-        for (int run = 0; run < 3; run++) { // the fastest of three, so one slow run does not decide
-            long begin = System.nanoTime();
-            out = scrub(input);
-            ms = Math.min(ms, (System.nanoTime() - begin) / 1_000_000);
-        }
+        long ms = fastestNanos(input) / 1_000_000;
         System.out.println("TIMING " + label + " length=" + input.length() + " ms=" + ms);
-        assertNotNull(out);
-        assertTrue(ms < BUDGET_MS, label + " took " + ms + " ms (budget " + BUDGET_MS + " ms) for " + input.length() + " chars");
+        if (ms < BUDGET_MS) return;
+        String quarter = input.substring(0, input.length() / 4);
+        for (int run = 0; run < 20; run++) scrub(quarter);
+        double growth = (double) fastestNanos(input) / fastestNanos(quarter);
+        assertTrue(growth < 8, label + " took " + ms + " ms (budget " + BUDGET_MS + " ms) for " + input.length()
+            + " chars, " + growth + " times as long as a quarter of the text");
     }
 
     @Test void jwtDotFreeRepeatedStartIsBounded() { bounded("jwt eyJ-*N", "eyJ-".repeat(N)); }

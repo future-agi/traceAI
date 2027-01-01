@@ -170,7 +170,7 @@ test("unsafe external-volume project layer falls back to user and surfaces a dia
       transport: { endpoint: "https://unapproved.invalid/traces" },
     }),
   );
-  await fs.chmod(f.projectDir, 0o775);
+  await fs.chmod(f.projectDir, 0o777);
   const config = await c.resolveConfig(f.options);
   assert.equal(config.enabled, true);
   assert.equal(config.credentials.apiKey, "account-A");

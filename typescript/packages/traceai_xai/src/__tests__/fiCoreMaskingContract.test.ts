@@ -135,12 +135,14 @@ async function exercise(traceConfig: object, provider: NodeTracerProvider) {
   jest.isolateModules(() => { Inst = require("../instrumentation").XAIInstrumentation; });
   const inst = new Inst({ traceConfig });
   inst.setTracerProvider(provider);
-  class OpenAI {}
-  (OpenAI.prototype as any).chat = { completions: { baseURL: "https://api.x.ai/v1", create: jest.fn(async () => chatReply) } };
-  (OpenAI.prototype as any).embeddings = { create: jest.fn(async () => ({ data: [], usage: {} })) };
-  inst.manuallyInstrument({ OpenAI });
+  // As in the SDK: a resource class whose prototype has `create`, and which holds its client.
+  class Completions {
+    _client = { baseURL: "https://api.x.ai/v1" };
+    async create(_body: object) { return chatReply; }
+  }
+  inst.manuallyInstrument({ OpenAI: { Chat: { Completions } } });
   try {
-    await (OpenAI.prototype as any).chat.completions.create(chatBody);
+    await new Completions().create(chatBody);
   } finally {
     inst.disable();
   }

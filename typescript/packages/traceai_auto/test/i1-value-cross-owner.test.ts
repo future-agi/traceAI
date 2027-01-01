@@ -100,6 +100,9 @@ test("I1-CROSS URL syntax is not bare media and original URL secrets precede rew
 });
 
 test("I1-CROSS shared budgets still bound source matching", () => {
-  expect(() => wire.scrubValue('401 abc[12345678] retry', ['abc[12345678]'], '', 0, false, { nodes: 1, text: 1000, seen: new WeakSet() })).toThrow();
+  // The reference charges a prose string one node (nodes: 1 is enough for '401 abc[12345678] retry'); a JSON object inside the prose is
+  // read by the walk that shares the budget, so that is what a budget of one node still bounds.
+  expect(() => wire.scrubValue('401 abc[12345678] retry', ['abc[12345678]'], '', 0, false, { nodes: 1, text: 1000, seen: new WeakSet() })).not.toThrow();
+  expect(() => wire.scrubValue('401 {"k":"abc[12345678]"} retry', ['abc[12345678]'], '', 0, false, { nodes: 1, text: 1000, seen: new WeakSet() })).toThrow();
   expect(() => wire.scrubValue('{"n":"31415926","n":7}', ['31415926'], '', 0, false, { nodes: 100, text: 2, seen: new WeakSet() })).toThrow();
 });

@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** What the agent's exporter sends, and what it never sends, for each key-transport rule. */
 class KeyTransportAgentTest {
     final List<HttpServer> servers = new CopyOnWriteArrayList<>();
-    final List<String> keys = new CopyOnWriteArrayList<>();
+    final List<String> keys = new CopyOnWriteArrayList<>(), headers = new CopyOnWriteArrayList<>();
     String oldHost, oldPort, oldNonProxy;
     PrintStream originalErr; ByteArrayOutputStream err;
 
@@ -44,6 +44,7 @@ class KeyTransportAgentTest {
                 hits.incrementAndGet();
                 String key = exchange.getRequestHeaders().getFirst("X-Api-Key");
                 if (key != null) keys.add(key);
+                headers.add(exchange.getProtocol() + " " + exchange.getRequestHeaders().keySet().toString().toLowerCase(Locale.ROOT));
                 exchange.getRequestBody().readAllBytes();
                 if (location != null) exchange.getResponseHeaders().set("Location", location);
                 exchange.sendResponseHeaders(status, -1);
@@ -66,8 +67,26 @@ class KeyTransportAgentTest {
         return new OtlpJsonExporter(AutoConfig.resolve(options, env));
     }
 
+    @Test void theTracesUrlMayHoldTheFullAddressAndIsNamedWhenItIsRefused() throws Exception {
+        List<String> paths = new CopyOnWriteArrayList<>();
+        HttpServer collector = HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        collector.createContext("/", exchange -> { try (exchange) { paths.add(exchange.getRequestURI().toString()); exchange.getRequestBody().readAllBytes(); exchange.sendResponseHeaders(200, -1); } });
+        collector.start(); servers.add(collector);
+        Map<String, Object> keys = Map.of("api_key", "agent-api-key", "secret_key", "agent-secret-key");
+        for (String path : List.of("", "/tracer/v1/traces", "/v1/traces/", "/otel/v1/traces?tenant=a"))
+            assertTrue(new OtlpJsonExporter(AutoConfig.resolve(keys, Map.of("FI_TRACES_URL", url(collector) + path))).export(spans()).isSuccess(), path);
+        assertEquals(List.of("/tracer/v1/traces", "/tracer/v1/traces", "/tracer/v1/traces", "/otel/tracer/v1/traces?tenant=a"), paths);
+        for (String address : List.of("collector:4318", "ftp://collector")) {
+            var refused = assertThrows(ai.traceai.KeyTransport.Refused.class, () -> AutoConfig.resolve(keys, Map.of("FI_TRACES_URL", address)).checkKeyTransport());
+            assertTrue(refused.getMessage().startsWith("FI_TRACES_URL: ") && !refused.getMessage().contains("collector"), refused.getMessage());
+            var other = new LinkedHashMap<>(keys); other.put("base_url", address);
+            refused = assertThrows(ai.traceai.KeyTransport.Refused.class, () -> AutoConfig.resolve(other, Map.of("FI_TRACES_URL", "http://localhost:1")).checkKeyTransport());
+            assertFalse(refused.getMessage().contains("FI_TRACES_URL"), refused.getMessage());
+        }
+    }
+
     @Test void futureAgiOverPlaintextIsRefusedWithAndWithoutOptIn() {
-        for (String base : List.of("http://api.futureagi.com", "http://api.futureagi.com.", "http://eu.api.futureagi.com:80")) {
+        for (String base : List.of("http://api.futureagi.com:8080", "http://api.futureagi.com.:4318", "http://eu.api.futureagi.com:443")) {
             OtlpJsonExporter plain = exporter(base, Map.of(), Map.of());
             assertFalse(plain.export(spans()).isSuccess());
             assertTrue(plain.lastExport.startsWith("refused"), plain.lastExport);
@@ -85,35 +104,84 @@ class KeyTransportAgentTest {
         }
     }
 
-    @Test void selfHostedPlaintextIsRefusedByDefaultAndSendsNothing() throws Exception {
+    @Test void selfHostedPlaintextCanBeRefusedAndThenSendsNothing() throws Exception {
         AtomicInteger hits = new AtomicInteger();
         HttpServer target = server("127.0.0.2", 200, null, hits);
-        for (Map<String, String> env : List.of(Map.<String, String>of(), Map.of("FI_ALLOW_INSECURE_HTTP", "true"), Map.of("FI_ALLOW_INSECURE_HTTP", "0"))) {
-            OtlpJsonExporter exporter = exporter(url(target), Map.of(), env);
+        for (OtlpJsonExporter exporter : List.of(exporter(url(target), Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", "0")), exporter(url(target), Map.of("allow_insecure_http", false), Map.of()))) {
             assertFalse(exporter.export(spans()).isSuccess());
             assertTrue(exporter.lastExport.startsWith("refused"), exporter.lastExport);
         }
         assertEquals(0, hits.get());
     }
 
-    @Test void selfHostedPlaintextWithTheOptInGoesDirectAndWarnsOnce() throws Exception {
-        AtomicInteger hits = new AtomicInteger(), proxied = new AtomicInteger();
+    @Test void selfHostedPlaintextSendsAndWarnsOnce() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
         HttpServer target = server("127.0.0.2", 200, null, hits);
+        OtlpJsonExporter exporter = exporter(url(target), Map.of(), Map.of());
+        assertTrue(exporter.export(spans()).isSuccess());
+        assertTrue(exporter.export(spans()).isSuccess());
+        assertEquals(2, hits.get());
+        assertEquals(1, err.toString().lines().filter(line -> line.contains("without encryption")).count());
+    }
+
+    @Test void plaintextOffersNoProtocolUpgradeAndSendsNoUserInformation() throws Exception {
+        AtomicInteger hits = new AtomicInteger();
+        for (String user : List.of("", "john.doe:pass@", "token@")) {
+            assertTrue(exporter(url(server("127.0.0.2", 200, null, hits)).replace("http://", "http://" + user), Map.of(), Map.of()).export(spans()).isSuccess(), user);
+            String seen = headers.get(headers.size() - 1);
+            assertTrue(seen.startsWith("HTTP/1.1") && !seen.contains("upgrade") && !seen.contains("http2-settings") && !seen.contains("authorization"), seen);
+        }
+        assertEquals(3, hits.get());
+    }
+
+    @Test void aBatchArrivesOnceWhenTheCollectorClosesTheKeptConnection() throws Exception {
+        AtomicInteger answered = new AtomicInteger();
+        try (java.net.ServerSocket server = new java.net.ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            Thread accept = new Thread(() -> {
+                while (!server.isClosed()) {
+                    // One answer for each connection; it is closed without an answer when the next request arrives on it.
+                    try (java.net.Socket socket = server.accept()) {
+                        var in = socket.getInputStream();
+                        StringBuilder head = new StringBuilder();
+                        while (head.indexOf("\r\n\r\n") < 0) head.append((char) in.read());
+                        String text = head.toString().toLowerCase(Locale.ROOT);
+                        int start = text.indexOf("content-length:") + 15;
+                        in.readNBytes(Integer.parseInt(text.substring(start, text.indexOf("\r\n", start)).trim()));
+                        answered.incrementAndGet();
+                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                        in.read();
+                    } catch (IOException closed) { /* the next connection */ }
+                }
+            });
+            accept.setDaemon(true); accept.start();
+            OtlpJsonExporter exporter = exporter("http://127.0.0.1:" + server.getLocalPort(), Map.of(), Map.of());
+            for (int i = 0; i < 5; i++) assertTrue(exporter.export(spans()).isSuccess(), exporter.lastExport);
+            assertEquals(5, answered.get());
+            exporter.shutdown();
+        }
+    }
+
+    @Test void plaintextUsesTheProxyOfTheJvmExceptToLoopback() throws Exception {
+        AtomicInteger hits = new AtomicInteger(), proxied = new AtomicInteger();
+        HttpServer loopback = server("127.0.0.1", 200, null, hits);
         HttpServer proxy = server("127.0.0.1", 200, null, proxied);
         System.setProperty("http.proxyHost", "127.0.0.1"); System.setProperty("http.proxyPort", String.valueOf(proxy.getAddress().getPort()));
         System.setProperty("http.nonProxyHosts", "");
-        OtlpJsonExporter exporter = exporter(url(target), Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", "1"));
-        assertTrue(exporter.export(spans()).isSuccess());
-        assertTrue(exporter.export(spans()).isSuccess());
-        assertEquals(2, hits.get()); assertEquals(0, proxied.get());
-        assertEquals(2, err.toString().split("FI_ALLOW_INSECURE_HTTP", -1).length);
+        // Neither name exists: only the proxy can answer. The JDK client cannot address the second one.
+        for (String base : List.of("http://collector.invalid:4318", "http://otel_collector.invalid:4318"))
+            assertTrue(exporter(base, Map.of(), Map.of("FI_ALLOW_INSECURE_HTTP", "1")).export(spans()).isSuccess(), base);
+        assertEquals(2, proxied.get());
+        assertTrue(exporter(url(loopback), Map.of(), Map.of()).export(spans()).isSuccess());
+        assertEquals(1, hits.get()); assertEquals(2, proxied.get());
+        assertFalse(err.toString().contains("without encryption"));
     }
 
     @Test void theExplicitOptionIsTheSameOptIn() throws Exception {
         AtomicInteger hits = new AtomicInteger();
         HttpServer target = server("127.0.0.2", 200, null, hits);
-        assertTrue(exporter(url(target), Map.of("allow_insecure_http", "1"), Map.of()).export(spans()).isSuccess());
+        assertTrue(exporter(url(target), Map.of("allow_insecure_http", "1"), Map.of("FI_ALLOW_INSECURE_HTTP", "0")).export(spans()).isSuccess());
         assertEquals(1, hits.get());
+        assertFalse(err.toString().contains("without encryption"));
     }
 
     @Test void aRedirectIsRefusedAndNothingReachesTheRedirectTarget() throws Exception {

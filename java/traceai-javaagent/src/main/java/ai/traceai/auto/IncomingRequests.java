@@ -19,7 +19,7 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
 /**
  * Joins the caller's trace on incoming servlet requests.
  *
- * <p>While {@code HttpServlet#service} or a subclass's override of it runs (jakarta.servlet and
+ * <p>While the agent is active and {@code HttpServlet#service} or a subclass's override of it runs (jakarta.servlet and
  * javax.servlet, so Spring MVC, Jersey and CXF on Tomcat, Jetty and Undertow too), the request's W3C {@code traceparent} and {@code tracestate}
  * become the agent's current context on the request thread. AI calls made there take the remote
  * span as their parent, and the agent's parent-based sampler applies the caller's sampled flag and
@@ -67,8 +67,13 @@ public final class IncomingRequests {
             return String.join(",", values);
         }
     };
-    /** Undo record for the outermost service call; scope is null when the request carried no valid parent. */
-    private record Token(Scope scope) {}
+    /**
+     * Undo record for the outermost service call; scope is null when the request carried no valid parent. The advice runs
+     * it as a {@code Runnable}, a type every class loader has, so the end of the call needs no lookup.
+     */
+    private record Token(Scope scope) implements Runnable {
+        @Override public void run() { exit(this); }
+    }
 
     static void install(Instrumentation instrumentation) {
         try {
@@ -104,7 +109,7 @@ public final class IncomingRequests {
     public static Object enter(Object request) {
         try {
             if (INSIDE.get() != null) return null;
-            if (!TraceAIAuto.transportEnabled(INTEGRATION) || TraceAIAuto.besideOtelJavaAgent()) return null;
+            if (TraceAIAuto.currentRuntime() == null || !TraceAIAuto.transportEnabled(INTEGRATION) || TraceAIAuto.besideOtelJavaAgent()) return null;
             Context current = Context.current();
             Context extracted = W3CTraceContextPropagator.getInstance().extract(current, request, GETTER);
             SpanContext remote = Span.fromContext(extracted).getSpanContext();
@@ -113,7 +118,7 @@ public final class IncomingRequests {
             return new Token(scope);
         } catch (Throwable ignored) { return null; }
     }
-    /** Called reflectively when service returns or throws, on the thread that entered it. */
+    /** Called through the token when service returns or throws, on the thread that entered it. */
     public static void exit(Object token) {
         if (!(token instanceof Token undo)) return;
         try { if (undo.scope() != null) undo.scope().close(); }
@@ -133,13 +138,16 @@ public final class IncomingRequests {
     }
 
     public static class ServiceAdvice {
+        // This code is inlined into application classes and looks its target up on each call. The Method is not kept in the
+        // system properties: a value there that is not text breaks Properties.store and list in the application.
+        // Class.forName takes no lock for a loaded class, which ClassLoader.loadClass does.
         @Advice.OnMethodEnter(suppress = Throwable.class)
         public static Object enter(@Advice.Argument(0) Object request) throws Exception {
-            return ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("enter", Object.class).invoke(null, request);
+            return Class.forName("ai.traceai.auto.IncomingRequests", false, ClassLoader.getSystemClassLoader()).getMethod("enter", Object.class).invoke(null, request);
         }
         @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)
-        public static void exit(@Advice.Enter Object token) throws Exception {
-            if (token != null) ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("exit", Object.class).invoke(null, token);
+        public static void exit(@Advice.Enter Object token) {
+            if (token instanceof Runnable) ((Runnable)token).run();
         }
     }
     private IncomingRequests() {}

@@ -10,9 +10,11 @@ pip install traceAI-alephalpha
 ```python
 from aleph_alpha_client import Client, CompletionRequest, Prompt
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_alephalpha import AlephAlphaInstrumentor
 
-AlephAlphaInstrumentor().instrument(tracer_provider=register(project_name="my-project"))
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="my-project")
+AlephAlphaInstrumentor().instrument(tracer_provider=trace_provider)
 
 client = Client(token="...", host="https://inference-api.your.domain")
 client.complete(CompletionRequest(prompt=Prompt.from_text("Hello"), maximum_tokens=16), model="luminous-base")

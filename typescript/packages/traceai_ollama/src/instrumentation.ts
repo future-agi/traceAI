@@ -35,6 +35,7 @@ const MODULE_NAME = "ollama";
 // Identify our exact wrappers, including when inherited by the default singleton.
 // This is not an admission flag: separate CJS/ESM constructors need separate patches.
 const patchedFunctions = new WeakSet<object>();
+const activeStreamsByClient = new WeakMap<object, Set<() => void>>();
 let activePatchCount = 0;
 
 interface MethodPatch {
@@ -271,6 +272,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
       generate: this.createGenerateWrapper(this),
       embed: this.createEmbedWrapper(this),
       embeddings: this.createEmbeddingsWrapper(this),
+      abort: this.createAbortWrapper(),
     };
     for (const owner of [Ollama?.prototype, defaultOllama]) {
       if (!owner) continue;
@@ -294,6 +296,26 @@ export class OllamaInstrumentation extends InstrumentationBase {
   }
 
   /**
+   * Creates a wrapper for the client-wide abort method so SDKs without per-stream
+   * abort() (0.4.9 through 0.5.1) still finalize active streams with UNSET status.
+   */
+  private createAbortWrapper() {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return (original: any): any => {
+      return function patchedAbort(this: unknown, ...args: unknown[]) {
+        const active = this && typeof this === "object" ? activeStreamsByClient.get(this) : undefined;
+        try {
+          return original.apply(this, args);
+        } finally {
+          if (active) {
+            for (const cancel of Array.from(active)) cancel();
+          }
+        }
+      };
+    };
+  }
+
+  /**
    * Creates a wrapper for the chat method
    */
   private createChatWrapper(instrumentation: OllamaInstrumentation) {
@@ -303,7 +325,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
         this: unknown,
         request: OllamaChatRequest,
       ) {
-        if (instrumentation._wrappersDisabled) return original.apply(this, [request]);
+        if (!request || instrumentation._wrappersDisabled) return original.apply(this, [request]);
         const invocationParameters = getInvocationParameters(request);
 
         const span = instrumentation.fiTracer.startSpan(
@@ -319,7 +341,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
                 JSON.stringify(invocationParameters),
               [SemanticConventions.LLM_PROVIDER]: LLMProvider.OLLAMA,
               [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-              ...getChatInputMessagesAttributes(request),
+              ...readAttributes(() => getChatInputMessagesAttributes(request)),
               // Tool definitions stay in INPUT_VALUE/RAW_INPUT, where FITracer
               // applies code and environment input-hiding controls.
               [SemanticConventions.RAW_INPUT]: safelyJSONStringify(request) ?? "",
@@ -349,14 +371,16 @@ export class OllamaInstrumentation extends InstrumentationBase {
               [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
               [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
               [SemanticConventions.LLM_MODEL_NAME]: result.model,
-              ...getChatOutputMessagesAttributes(result),
-              ...getChatUsageAttributes(result),
+              ...readAttributes(() => getChatOutputMessagesAttributes(result)),
+              ...readAttributes(() => getChatUsageAttributes(result)),
               [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
             });
             span.setStatus({ code: SpanStatusCode.OK });
             span.end();
           } else if (isAsyncIterator(result)) {
-            return wrapChatStream(result, span);
+            return wrapChatStream(result, span, this);
+          } else {
+            endWithUnknownAnswer(span, result);
           }
           return result;
         }).catch((error: Error) => {
@@ -381,7 +405,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
         this: unknown,
         request: OllamaGenerateRequest,
       ) {
-        if (instrumentation._wrappersDisabled) return original.apply(this, [request]);
+        if (!request || instrumentation._wrappersDisabled) return original.apply(this, [request]);
         const invocationParameters = getInvocationParameters(request);
 
         const span = instrumentation.fiTracer.startSpan(
@@ -425,13 +449,15 @@ export class OllamaInstrumentation extends InstrumentationBase {
               [SemanticConventions.OUTPUT_VALUE]: result.response,
               [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
               [SemanticConventions.LLM_MODEL_NAME]: result.model,
-              ...getGenerateUsageAttributes(result),
+              ...readAttributes(() => getGenerateUsageAttributes(result)),
               [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
             });
             span.setStatus({ code: SpanStatusCode.OK });
             span.end();
           } else if (isAsyncIterator(result)) {
-            return wrapGenerateStream(result, span);
+            return wrapGenerateStream(result, span, this);
+          } else {
+            endWithUnknownAnswer(span, result);
           }
           return result;
         }).catch((error: Error) => {
@@ -456,7 +482,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
         this: unknown,
         request: OllamaEmbedRequest,
       ) {
-        if (instrumentation._wrappersDisabled) return original.apply(this, [request]);
+        if (!request || instrumentation._wrappersDisabled) return original.apply(this, [request]);
         const inputTexts = Array.isArray(request.input) ? request.input : [request.input];
 
         const span = instrumentation.fiTracer.startSpan(
@@ -496,8 +522,8 @@ export class OllamaInstrumentation extends InstrumentationBase {
           span.setAttributes({
             [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-            [SemanticConventions.EMBEDDING_MODEL_NAME]: result.model,
-            ...getEmbedOutputAttributes(result),
+            [SemanticConventions.EMBEDDING_MODEL_NAME]: result?.model,
+            ...readAttributes(() => getEmbedOutputAttributes(result)),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -525,7 +551,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
         this: unknown,
         request: OllamaEmbeddingsRequest,
       ) {
-        if (instrumentation._wrappersDisabled) return original.apply(this, [request]);
+        if (!request || instrumentation._wrappersDisabled) return original.apply(this, [request]);
         const span = instrumentation.fiTracer.startSpan(
           `Ollama Embeddings`,
           {
@@ -564,7 +590,7 @@ export class OllamaInstrumentation extends InstrumentationBase {
             [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
             [`${SemanticConventions.EMBEDDING_EMBEDDINGS}.0.${SemanticConventions.EMBEDDING_VECTOR}`]:
-              JSON.stringify(result.embedding),
+              JSON.stringify(result?.embedding),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -605,13 +631,36 @@ export class OllamaInstrumentation extends InstrumentationBase {
   }
 }
 
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/ollama: could not record part of a call", error);
+    return {};
+  }
+}
+
+/** Ends the span with the answer as it came. Without a known shape it is neither OK nor an error. */
+function endWithUnknownAnswer(span: Span, answer: unknown): void {
+  span.setAttributes({
+    [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(answer) ?? "",
+    [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+  });
+  span.end();
+}
+
+function isObject(value: unknown): value is object {
+  return value !== null && typeof value === "object";
+}
+
 /**
  * Type guard for chat response (non-streaming)
  */
 function isChatResponse(
   response: OllamaChatResponse | OllamaAbortableAsyncIterator<OllamaChatResponse>,
 ): response is OllamaChatResponse {
-  return "message" in response && "done" in response;
+  return isObject(response) && "message" in response && "done" in response;
 }
 
 /**
@@ -620,7 +669,7 @@ function isChatResponse(
 function isGenerateResponse(
   response: OllamaGenerateResponse | OllamaAbortableAsyncIterator<OllamaGenerateResponse>,
 ): response is OllamaGenerateResponse {
-  return "response" in response && "done" in response;
+  return isObject(response) && "response" in response && "done" in response;
 }
 
 /**
@@ -629,7 +678,7 @@ function isGenerateResponse(
 function isAsyncIterator<T>(
   response: T | OllamaAbortableAsyncIterator<T>,
 ): response is OllamaAbortableAsyncIterator<T> {
-  return typeof (response as OllamaAbortableAsyncIterator<T>)[Symbol.asyncIterator] === "function";
+  return typeof (response as OllamaAbortableAsyncIterator<T> | null)?.[Symbol.asyncIterator] === "function";
 }
 
 /**
@@ -643,6 +692,7 @@ function wrapStream<T>(
   span: Span,
   onChunk: (chunk: T) => void,
   getAttributes: () => Attributes,
+  client?: unknown,
 ): OllamaAbortableAsyncIterator<T> {
   const iterator = stream[Symbol.asyncIterator]();
   let ended = false;
@@ -680,7 +730,12 @@ function wrapStream<T>(
         if (result.done) {
           finish(cancellation ?? { code: SpanStatusCode.OK });
         } else if (!ended) {
-          onChunk(result.value);
+          // The application gets every chunk, also one that cannot be recorded.
+          try {
+            onChunk(result.value);
+          } catch (error) {
+            diag.debug("@traceai/ollama: could not record part of a stream", error);
+          }
         }
         return result;
       } catch (error) {
@@ -717,7 +772,7 @@ function wrapStream<T>(
   // The SDK client keeps the original stream in its active-request list. Observe
   // that object's abort as well, so client.abort() closes even an unread span.
   // Restore it on completion so the SDK cannot retain our captured output.
-  const originalAbort = stream.abort;
+  const originalAbort = typeof stream.abort === "function" ? stream.abort : undefined;
   if (originalAbort) {
     const ownAbort = Object.prototype.hasOwnProperty.call(stream, "abort");
     const abort = () => {
@@ -733,6 +788,21 @@ function wrapStream<T>(
       if (stream.abort !== abort) return;
       if (ownAbort) stream.abort = originalAbort;
       else delete stream.abort;
+    };
+  } else if (client && typeof client === "object") {
+    let active = activeStreamsByClient.get(client);
+    if (!active) {
+      active = new Set();
+      activeStreamsByClient.set(client, active);
+    }
+    const cancel = () => {
+      cancellation ??= { code: SpanStatusCode.UNSET };
+      finish(cancellation);
+    };
+    active.add(cancel);
+    restoreAbort = () => {
+      active.delete(cancel);
+      if (active.size === 0) activeStreamsByClient.delete(client);
     };
   }
 
@@ -753,6 +823,7 @@ function wrapStream<T>(
 function wrapChatStream(
   stream: OllamaAbortableAsyncIterator<OllamaChatResponse>,
   span: Span,
+  client?: unknown,
 ): OllamaAbortableAsyncIterator<OllamaChatResponse> {
   const message: OllamaMessage = { role: "assistant", content: "" };
   let lastResponse: OllamaChatResponse | undefined;
@@ -777,13 +848,14 @@ function wrapChatStream(
       [SemanticConventions.LLM_MODEL_NAME]: lastResponse.model,
       ...getChatUsageAttributes(lastResponse),
     } : {}),
-  }));
+  }), client);
 }
 
 /** Capture generate content and thinking without changing yielded chunks. */
 function wrapGenerateStream(
   stream: OllamaAbortableAsyncIterator<OllamaGenerateResponse>,
   span: Span,
+  client?: unknown,
 ): OllamaAbortableAsyncIterator<OllamaGenerateResponse> {
   const message: OllamaMessage = { role: "assistant", content: "" };
   let lastChunk: OllamaGenerateResponse | undefined;
@@ -805,7 +877,7 @@ function wrapGenerateStream(
       [SemanticConventions.LLM_MODEL_NAME]: lastChunk.model,
       ...getGenerateUsageAttributes(lastChunk),
     } : {}),
-  }));
+  }), client);
 }
 
 /**

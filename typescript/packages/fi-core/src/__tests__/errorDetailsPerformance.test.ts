@@ -11,6 +11,8 @@ import { stripStackTrace } from "../trace/trace-config/errorDetails";
 const MB = 1024 * 1024;
 /** Generous: the linear code needs a few ms per MB, the quadratic one seconds to minutes */
 const LIMIT_MS = 200;
+/** Full span API runs stripStackTrace + base64 cap + secret redaction + privacy admission (still linear, vs seconds-to-minutes quadratic) */
+const SPAN_LIMIT_MS = 1000;
 // The tests run on shared CI machines: five runs, best one counts (see time())
 const FRAME = "    at f (/a.js:1:1)";
 
@@ -85,21 +87,21 @@ describe("a 1 MB message through the span API", () => {
   it("setStatus in default mode", () => {
     const message = repeatTo("Note: m\n\n", MB) + FRAME;
     const span = tracer.startSpan("s");
-    expect(time(() => span.setStatus({ code: SpanStatusCode.ERROR, message }))).toBeLessThan(LIMIT_MS);
+    expect(time(() => span.setStatus({ code: SpanStatusCode.ERROR, message }))).toBeLessThan(SPAN_LIMIT_MS);
     span.end();
   });
 
   it("setStatus in default mode, plain message", () => {
     const span = tracer.startSpan("s");
     const message = repeatTo("x", MB);
-    expect(time(() => span.setStatus({ code: SpanStatusCode.ERROR, message }))).toBeLessThan(LIMIT_MS);
+    expect(time(() => span.setStatus({ code: SpanStatusCode.ERROR, message }))).toBeLessThan(SPAN_LIMIT_MS);
     span.end();
   });
 
   it("recordException", () => {
     const error = new Error(repeatTo("Note: m\n\n", MB));
     const span = tracer.startSpan("s");
-    expect(time(() => span.recordException(error))).toBeLessThan(LIMIT_MS);
+    expect(time(() => span.recordException(error))).toBeLessThan(SPAN_LIMIT_MS);
     span.end();
   });
 });

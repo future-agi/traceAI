@@ -2,10 +2,12 @@ import { Attributes, AttributeValue } from "@opentelemetry/api";
 import { REDACTED_VALUE } from "./constants";
 import { SemanticConventions, SemanticAttributePrefixes, RetrievalAttributePostfixes } from "@traceai/fi-semantic-conventions";
 import { MaskingRule, MaskingRuleArgs, TraceConfig } from "./types";
-import { redactPiiInValue } from "./piiRedaction";
+import { KEY_MARK, mapStrings, redactPersonalInValue, redactPiiInString, redactPiiInValue, redactSecretsInString, redactSecretsInValue } from "./piiRedaction";
 import { isErrorDetailAttribute } from "./errorDetails";
 import { redactMessages } from "./messageRedaction";
 import { capBase64Images } from "./imageCap";
+import { scrubAttribute } from "../../privacy-runtime";
+import { getRegisteredSecrets } from "../../secrets";
 
 // Apply text and image settings together: the masking rule list stops at its
 // first match, so independent rules would let image hiding bypass text hiding.
@@ -85,6 +87,21 @@ const INPUT_CONTENT_PREFIXES: readonly string[] = [
   // aliases
   "tool.parameters",
   "tool.description",
+];
+/**
+ * The user's text in calls that have no chat messages: hidden with every input setting that hides
+ * text, as input.value is (Python: `_INPUT_TEXT_PREFIXES`).
+ */
+const INPUT_TEXT_PREFIXES: readonly string[] = [
+  "gen_ai.prompts",
+  "gen_ai.system_instructions",
+  "gen_ai.retrieval.query",
+  "gen_ai.reranker.query",
+  "gen_ai.reranker.input_documents",
+  "reranker.query",
+  "reranker.input_documents",
+  "gen_ai.image.prompt",
+  "gen_ai.image.negative_prompt",
 ];
 const OUTPUT_CONTENT_PREFIXES: readonly string[] = [
   "gen_ai.tool.call.result",
@@ -166,6 +183,11 @@ const maskingRules: MaskingRule[] = [
     action: () => REDACTED_VALUE as AttributeValue,
   },
   {
+    condition: ({ config, key }) =>
+      (config.hideInputText || config.hideInputMessages) && hasContentPrefix(key, INPUT_TEXT_PREFIXES),
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
+  {
     condition: ({ config, key }) => config.hideOutputs && hasContentPrefix(key, OUTPUT_CONTENT_PREFIXES),
     action: () => REDACTED_VALUE as AttributeValue,
   },
@@ -221,6 +243,12 @@ const maskingRules: MaskingRule[] = [
       key === SemanticConventions.LLM_OUTPUT_MESSAGES,
     action: () => undefined,
   },
+  {
+    // Vector-query filters are opaque input payloads, not operational metadata.
+    condition: ({ config, key }) =>
+      (config.hideInputs || config.hideInputText) && key === "db.vector.query.filter",
+    action: () => REDACTED_VALUE as AttributeValue,
+  },
   maskInputContentRule,
   maskOutputTextRule,
   maskEmbeddingVectorsRule,
@@ -231,13 +259,14 @@ const maskingRules: MaskingRule[] = [
  * @param config The {@link TraceConfig} to use to determine if the value should be masked
  * @param key The key of the attribute to mask
  * @param value The value of the attribute to mask
+ * @param keysLater See {@link redactValue}
  * @returns The redacted value or undefined if the value should be masked, otherwise the original value
  */
 export function mask({
   config,
   key,
   value,
-}: MaskingRuleArgs): AttributeValue | undefined {
+}: MaskingRuleArgs, keysLater = false): AttributeValue | undefined {
   for (const rule of maskingRules) {
     if (rule.condition({ config, key, value })) {
       value = rule.action({ config, key, value });
@@ -248,19 +277,77 @@ export function mask({
     return value;
   }
   // Applied to retained text even when a content rule matched
-  return redactValue(config, value);
+  return redactValue(config, value, keysLater);
 }
 
 /**
  * The value-level redaction every exported value gets, whatever its key: the base64 image cap
  * (`base64ImageMaxLength`, see {@link capBase64Images}), then PII redaction when `piiRedaction`
- * is on. The cap runs first so PII redaction never rewrites part of an oversized image. {@link mask}
- * applies it to span and link attributes; `FISpan` applies it to event attributes, the
- * recorded exception and the ERROR status description.
+ * is on or credential redaction when `secretRedaction` is on. PII redaction covers session, user
+ * and conversation identifiers too: an email address or phone number is often used as one.
+ *
+ * `keysLater`: the credential catalog has not read the value yet. It reads the text as it was written,
+ * and the key markers are written after it (see `redactKeysInString`).
  */
-export function redactValue(config: TraceConfig, value: AttributeValue): AttributeValue {
+export function redactValue(config: TraceConfig, value: AttributeValue, keysLater = false): AttributeValue {
   const capped = capBase64Images(value, config.base64ImageMaxLength);
-  return config.piiRedaction ? redactPiiInValue(capped) : capped;
+  if (config.piiRedaction) {
+    return keysLater ? redactPersonalInValue(capped) : redactPiiInValue(capped);
+  }
+  if (!keysLater && (config.secretRedaction ?? true)) {
+    return redactSecretsInValue(capped);
+  }
+  return capped;
+}
+
+/**
+ * For the masking functions this package exports, whose callers send the result through the export
+ * filter: a text that holds a key is read by the credential catalog before a marker stands in it. Where
+ * the catalog finds only what the key patterns find, the text is left to them.
+ */
+function catalogFirst(text: string): string {
+  const keysOnly = redactSecretsInString(text);
+  if (keysOnly === text) return text;
+  const same = (clean: string) => clean.replace(KEY_MARK, "<redacted>");
+  try {
+    const clean = scrubAttribute(text, getRegisteredSecrets());
+    return same(redactSecretsInString(clean)) === same(keysOnly) ? text : clean;
+  } catch { return REDACTED_VALUE; }
+}
+
+/** `redactPiiInString` with the keys last. */
+export function redactPiiInOrder(text: string): string {
+  return redactPiiInString(catalogFirst(redactPersonalInValue(text)));
+}
+
+/** `redactPiiInValue` with the keys last. */
+export function redactPiiInValueInOrder<T>(value: T): T {
+  return mapStrings(value, redactPiiInOrder);
+}
+
+/** {@link maskAttributes} with the keys last. */
+export function maskAttributesInOrder({ config, attributes }: { config: TraceConfig; attributes: Attributes }): Attributes {
+  if (!config.piiRedaction && !(config.secretRedaction ?? true)) return maskAttributes({ config, attributes });
+  return maskEach(attributes, (key, value) => mask({
+    config, key,
+    value: value == null ? value : mapStrings(config.piiRedaction ? redactPersonalInValue(value) : value, catalogFirst),
+  }));
+}
+
+/** {@link maskAttributes} for values that the credential catalog reads right after it (see `keysLater` in {@link redactValue}). */
+export function maskBeforeCatalog({ config, attributes }: { config: TraceConfig; attributes: Attributes }): Attributes {
+  return maskEach(attributes, (key, value) => mask({ config, key, value }, true));
+}
+
+function maskEach(attributes: Attributes, rule: (key: string, value?: AttributeValue) => AttributeValue | undefined): Attributes {
+  const masked: Attributes = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    const maskedValue = rule(key, value);
+    if (maskedValue != null) {
+      masked[key] = maskedValue;
+    }
+  }
+  return masked;
 }
 
 /**
@@ -278,12 +365,5 @@ export function maskAttributes({
   config: TraceConfig;
   attributes: Attributes;
 }): Attributes {
-  const masked: Attributes = {};
-  for (const [key, value] of Object.entries(attributes)) {
-    const maskedValue = mask({ config, key, value });
-    if (maskedValue != null) {
-      masked[key] = maskedValue;
-    }
-  }
-  return masked;
+  return maskEach(attributes, (key, value) => mask({ config, key, value }));
 }

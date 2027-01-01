@@ -68,7 +68,8 @@ const scm = {
   const SDK = 'csharp/src/FIInstrumentation', HOOK = 'csharp/src/TraceAI.AutoInstrumentation';
   assert.equal(next[HOOK], next[SDK], 'an SDK feature releases the hook at the same version');
   assert(updates.get(`${HOOK}/TraceAI.AutoInstrumentation.csproj`).includes(`<Version>${next[HOOK]}</Version>`));
-  assert(updates.has(`${HOOK}/CHANGELOG.md`) && updates.has(`${SDK}/CHANGELOG.md`), 'both csharp changelogs are written');
+  // skip-changelog: release PRs bump versions only; no CHANGELOG.md anywhere is written.
+  assert(![...updates.keys()].some(p => p.endsWith('CHANGELOG.md')), 'no changelog is written');
   assert(!next.java.includes('SNAPSHOT'), 'one release PR, no Maven snapshot PR');
   assert(updates.get('go/bedrock/client.go').includes(`Version   = "${next['go/bedrock']}"`), 'Bedrock runtime instrumentation version follows release');
   assert.match(updates.get('java/pom.xml'), new RegExp(`<version>${next.java.replaceAll('.', '\\.')}</version>`));
@@ -91,6 +92,13 @@ const scm = {
   const {TagName} = require('release-please/build/src/util/tag-name.js');
   const {Version} = require('release-please/build/src/version.js');
   assert.equal(new TagName(Version.parse('0.1.0'), 'go/openai', '/', true).toString(), 'go/openai/v0.1.0');
+  // A package may last have changed long before a promotion: read past bootstrap-sha, not only the default 500 commits.
+  const longHistory = {...scm, async *mergeCommitIterator(branch, {maxResults = Infinity} = {}) {
+    for (let i = 0; i < maxResults && i < 2900; i++) yield {sha: String(i).padStart(40, '0'), message: 'test: filler', files: ['README.md']};
+    if (maxResults > 2900) yield {sha: 'd'.repeat(40), message: 'fix: older change', files: ['go/openai/example.go']};
+  }};
+  const longPrs = await (await Manifest.fromManifest(longHistory, 'main')).buildPullRequests();
+  assert.equal(longPrs.length, 1, 'a change 2900 commits back still reaches the release PR');
   // A core dependency-only fix must release without touching any source file.
   // Conversely a sibling-only fix must never bump core or rewrite other SDKs.
   const scenarios = [];
@@ -129,7 +137,7 @@ const scm = {
       assert.equal(versions[SDK], `${major}.${minor}.${patch + 1}`, `${files}: a fix is a patch`);
       for (const [dir, project, tag] of [[SDK, 'FIInstrumentation.csproj', 'nuget-fi-instrumentation-otel'], [HOOK, 'TraceAI.AutoInstrumentation.csproj', 'nuget-TraceAI.AutoInstrumentation']]) {
         assert(contents.get(`${dir}/${project}`).includes(`<Version>${versions[dir]}</Version>`), `${dir}: project version follows the release`);
-        assert(contents.has(`${dir}/CHANGELOG.md`), `${dir}: changelog is written`);
+        assert(!contents.has(`${dir}/CHANGELOG.md`), `${dir}: no changelog is written`);
         assert.equal(config.packages[dir].component, tag);
         assert.equal(new Tag(Ver.parse(versions[dir]), config.packages[dir].component, config['tag-separator'], true).toString(), `${tag}-v${versions[dir]}`);
       }
@@ -139,7 +147,7 @@ const scm = {
       assert.equal(versions.python, `${major}.${minor}.${patch + 1}`);
       assert(contents.get('python/pyproject.toml').includes(`version = "${versions.python}"`));
       assert(contents.get('python/fi_instrumentation/instrumentation/version.py').includes(`__version__ = "${versions.python}"`));
-      assert(contents.has('python/CHANGELOG.md'));
+      assert(!contents.has('python/CHANGELOG.md'), 'python: no changelog is written');
       assert(![...contents.keys()].some(p => p.startsWith('python/frameworks/')), 'no sibling updates, not even unchanged version writes');
     }
     scenarios.push({files, bumped: expected, pullRequests: pulls.length});

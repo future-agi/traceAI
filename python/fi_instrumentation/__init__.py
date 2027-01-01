@@ -33,6 +33,15 @@ from .otel import (
     Transport,
     register,
 )
+from .sampling import (
+    SAMPLE_BUCKET_ATTRIBUTE,
+    SAMPLE_BUCKET_MODULUS,
+    ContactFilteringSpanProcessor,
+    ContactSampler,
+    SampleBucketSpanProcessor,
+    contact_sample_bucket,
+    parent_based_contact_sampler,
+)
 
 # fi_instrumentation.init and fi_instrumentation.auto_instrument are not listed: they load on first
 # use (see __getattr__ below), and a star import must not load the zero-code agent.
@@ -69,6 +78,14 @@ __all__ = [
     "Transport",
     "SemanticConvention",
     "register",
+    # Contact-consistent sampling
+    "SAMPLE_BUCKET_ATTRIBUTE",
+    "SAMPLE_BUCKET_MODULUS",
+    "contact_sample_bucket",
+    "ContactSampler",
+    "parent_based_contact_sampler",
+    "SampleBucketSpanProcessor",
+    "ContactFilteringSpanProcessor",
 ]
 
 

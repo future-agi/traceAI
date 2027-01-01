@@ -3,11 +3,11 @@
 import logging
 import sys
 from abc import ABC
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from fi_instrumentation import safe_json_dumps
+from fi_instrumentation import TraceConfig, safe_json_dumps
 from fi_instrumentation.fi_types import (
     FiSpanKindValues,
     ImageAttributes,
@@ -44,11 +44,16 @@ class _WithTracer(ABC):
         tracer: trace_api.Tracer,
         vllm_base_urls: List[str],
         *args: Any,
+        config: Optional[TraceConfig] = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self._tracer = tracer
         self._vllm_base_urls = vllm_base_urls
+        if config is None:
+            tracer_config = getattr(tracer, "_self_config", None)
+            config = tracer_config if isinstance(tracer_config, TraceConfig) else TraceConfig()
+        self._config = config
 
     def _is_vllm_client(self, instance: Any) -> bool:
         """Check if the client instance is configured for vLLM."""
@@ -107,6 +112,8 @@ def _get_usage_attributes(usage: Any) -> Dict[str, AttributeValue]:
 def _get_input_attributes(
     model: str,
     messages: list,
+    *,
+    hide_invocation_parameters: bool = False,
     **kwargs: Any,
 ) -> Dict[str, AttributeValue]:
     """Extract input attributes from request parameters."""
@@ -169,10 +176,12 @@ def _get_input_attributes(
     # Project semantic fields only. Transport options (headers, query, body,
     # timeout and future SDK kwargs) must never enter telemetry. The original
     # kwargs are still passed unchanged to the SDK.
-    raw_input = {"model": model, "messages": messages, **invocation_params}
-    for key in ("tools", "tool_choice", "response_format", "max_completion_tokens", "n", "seed"):
-        if key in kwargs and kwargs[key] is not None:
-            raw_input[key] = kwargs[key]
+    raw_input: Dict[str, Any] = {"model": model, "messages": messages}
+    if not hide_invocation_parameters:
+        raw_input.update(invocation_params)
+        for key in ("tools", "tool_choice", "response_format", "max_completion_tokens", "n", "seed"):
+            if key in kwargs and kwargs[key] is not None:
+                raw_input[key] = kwargs[key]
     attributes[SpanAttributes.INPUT_VALUE] = safe_json_dumps(raw_input)
 
     return attributes
@@ -237,13 +246,11 @@ def _get_output_attributes(response: Any, hide_input: bool = False) -> Dict[str,
     # Get usage metrics
     attributes.update(_get_usage_attributes(_get_field(response, "usage")))
 
-    # Add raw output
+    # Add raw output. Only serialize response models: other objects, such as
+    # with_raw_response wrappers, hold the client and its request headers.
     try:
         if hasattr(response, "model_dump"):
             dumped = response.model_dump()
-            attributes[SpanAttributes.OUTPUT_VALUE] = safe_json_dumps(_response_side(dumped) if hide_input else dumped)
-        elif hasattr(response, "__dict__"):
-            dumped = response.__dict__
             attributes[SpanAttributes.OUTPUT_VALUE] = safe_json_dumps(_response_side(dumped) if hide_input else dumped)
     except Exception:
         pass
@@ -300,17 +307,30 @@ class _CompletionsWrapper(_WithTracer):
         # Extract parameters
         model = kwargs.get("model", args[0] if args else "unknown")
         messages = kwargs.get("messages", args[1] if len(args) > 1 else [])
+        if isinstance(messages, Iterable) and not isinstance(
+            messages, (list, tuple, str, bytes)
+        ):
+            messages = list(messages)
+            if "messages" in kwargs:
+                kwargs = {**kwargs, "messages": messages}
+            elif len(args) > 1:
+                args = (args[0], messages, *args[2:])
         stream = kwargs.get("stream", False)
 
         # Get input attributes - exclude model, messages, stream from kwargs
         extra_kwargs = {k: v for k, v in kwargs.items() if k not in ("model", "messages", "stream")}
-        input_attrs = _get_input_attributes(model, messages, **extra_kwargs)
+        input_attrs = _get_input_attributes(
+            model,
+            messages,
+            hide_invocation_parameters=self._config.hide_llm_invocation_parameters,
+            **extra_kwargs,
+        )
 
         with self._start_span("vLLM Chat Completions", input_attrs) as span:
             try:
                 response = wrapped(*args, **kwargs)
 
-                if stream:
+                if stream and hasattr(response, "__next__"):
                     return _Stream(response, span)
 
                 # Non-streaming response
@@ -344,17 +364,30 @@ class _AsyncCompletionsWrapper(_WithTracer):
         # Extract parameters
         model = kwargs.get("model", args[0] if args else "unknown")
         messages = kwargs.get("messages", args[1] if len(args) > 1 else [])
+        if isinstance(messages, Iterable) and not isinstance(
+            messages, (list, tuple, str, bytes)
+        ):
+            messages = list(messages)
+            if "messages" in kwargs:
+                kwargs = {**kwargs, "messages": messages}
+            elif len(args) > 1:
+                args = (args[0], messages, *args[2:])
         stream = kwargs.get("stream", False)
 
         # Get input attributes - exclude model, messages, stream from kwargs
         extra_kwargs = {k: v for k, v in kwargs.items() if k not in ("model", "messages", "stream")}
-        input_attrs = _get_input_attributes(model, messages, **extra_kwargs)
+        input_attrs = _get_input_attributes(
+            model,
+            messages,
+            hide_invocation_parameters=self._config.hide_llm_invocation_parameters,
+            **extra_kwargs,
+        )
 
         with self._start_span("vLLM Chat Completions", input_attrs) as span:
             try:
                 response = await wrapped(*args, **kwargs)
 
-                if stream:
+                if stream and hasattr(response, "__anext__"):
                     return _AsyncStream(response, span)
 
                 # Non-streaming response
@@ -381,6 +414,12 @@ class _StreamState(ObjectProxy):
         self._self_chunks = []
         self._self_content = []
         self._self_iterator = None
+
+    def __del__(self) -> None:
+        try:
+            self._finish()
+        except Exception:
+            pass
 
     def _observe(self, chunk: Any) -> Any:
         if not self._self_finished:
@@ -510,11 +549,16 @@ class _AsyncStream(_StreamState):
             self._finish(exc_value)
 
     async def close(self) -> Any:
+        error: Optional[BaseException] = sys.exc_info()[1]
         try:
             close = getattr(self.__wrapped__, "close", None) or self.__wrapped__.response.aclose
             return await close()
-        except BaseException as error:
-            self._finish(error)
+        except BaseException as exc:
+            error = exc
             raise
         finally:
-            self._finish()
+            self._finish(error)
+
+    async def aclose(self) -> Any:
+        # ObjectProxy otherwise delegates the bound SDK alias past our close().
+        return await self.close()

@@ -258,7 +258,7 @@ eval_tags = [
         value=EvalSpanKind.LLM,
         eval_name=EvalName.TOXICITY,
         custom_eval_name="claude_toxicity",
-        mapping={"output": "raw.output"},
+        mapping={"input": "raw.output"},  # The text to check
         model=ModelChoices.PROTECT_FLASH
     ),
     EvalTag(
@@ -266,7 +266,7 @@ eval_tags = [
         value=EvalSpanKind.LLM,
         eval_name=EvalName.IS_HELPFUL,
         custom_eval_name="claude_helpfulness",
-        mapping={"output": "raw.output"},
+        mapping={"input": "raw.input", "output": "raw.output"},
         model=ModelChoices.TURING_SMALL
     )
 ]

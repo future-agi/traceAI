@@ -1,5 +1,5 @@
-// Runs the sealed cross-language plaintext/proxy oracle through the send-level guard. The oracle is plaintext-rule-oracle.json.gz next to this
-// file (override the path with FI_ORACLE_ROWS). Both sums, of the .gz bytes and of the JSON after gunzip, are read from the SHA256SUMS file beside
+// Runs the sealed cross-language plaintext/proxy oracle through the send-level guard. The oracle is the one copy Python shares,
+// spec/plaintext-channel/plaintext-rule-oracle.json.gz at the repository root (override the path with FI_ORACLE_ROWS). Both sums, of the .gz bytes and of the JSON after gunzip, are read from the SHA256SUMS file beside
 // it; no sum is written in this code. Field names are the file's own: a row is { transport, host, caller, source, opt_in, env, no_proxy, decision,
 // error, dialed, tls, key_bytes_allowed, key_bytes_at_sink, proxied_by, fact_keys }; the header carries dimensions.hosts (authority and path with
 // the port placeholder {T}) and dimensions.env_values (environment variables with {A}/{B} proxy ports).
@@ -10,7 +10,8 @@
 //              On gRPC there is no caller-supplied client in this SDK, so client_with_proxy and uninspectable_transport rows are skipped.
 //   source     tls: https URL (gRPC: https:// target). http_scheme: http URL (gRPC: http:// target). otel_insecure_env: gRPC only, OTEL_EXPORTER_OTLP_INSECURE=true
 //              with a bare target. insecure_argument: gRPC only, caller credentials that are insecure. On HTTP the last two have no TypeScript analog.
-//   opt_in     the value of FI_ALLOW_INSECURE_HTTP in the environment ("1", " 1", "true", or unset).
+//   opt_in     the value of FI_ALLOW_INSECURE_HTTP in the environment ("1", " 1", "true", "0" for strict mode, or unset); a key this table
+//              does not name is read from the file's dimensions.opt_in.
 //   env/no_proxy  the proxy variables of the row's env value; NO_PROXY text is not in the file, so none is set (a send the SDK builds disables proxies).
 // Compared: decision, error code (through the fixed name table below), dialed target when the row says "target", TLS or plain, keys on the wire.
 const { test } = require('node:test');
@@ -28,7 +29,7 @@ const grpc = load('@grpc/grpc-js');
 
 const CODE_OF = { insecure_futureagi_http: 'FI_PLAINTEXT_FI_HOST', insecure_futureagi_grpc: 'FI_PLAINTEXT_FI_HOST', insecure_self_hosted_target: 'FI_PLAINTEXT_NOT_ALLOWED',
   proxied: 'FI_PLAINTEXT_PROXIED', disputed_authority: 'FI_HOST_MISMATCH', empty_authority: 'FI_EMPTY_AUTHORITY' };
-const OPT_IN = { one: '1', space_one: ' 1', true: 'true', unset: undefined };
+const OPT_IN = { one: '1', space_one: ' 1', true: 'true', zero: '0', unset: undefined };
 const EVAL_PORTS = { T: '4318', A: '41001', B: '41002' };
 
 // Stand-ins shaped like undici's dispatchers, as in fixture-rows.test.cjs.
@@ -39,7 +40,7 @@ const SCOPED = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_P
   'OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'OTEL_EXPORTER_OTLP_INSECURE', 'OTEL_EXPORTER_OTLP_TRACES_INSECURE'];
 const KEYS = { 'x-api-key': 'synthetic-fi-key-0001', 'x-secret-key': 'synthetic-fi-secret-0001' };
 
-const rowsPath = path.resolve(process.env.FI_ORACLE_ROWS || path.join(__dirname, 'fixtures', 'plaintext-rule-oracle.json.gz'));
+const rowsPath = path.resolve(process.env.FI_ORACLE_ROWS || path.join(__dirname, '..', '..', '..', '..', 'spec', 'plaintext-channel', 'plaintext-rule-oracle.json.gz'));
 const sums = fs.readFileSync(path.join(path.dirname(rowsPath), 'SHA256SUMS'), 'utf8').split('\n').filter(Boolean)
   .map(line => /^([0-9a-f]{64}) [ *](.+)$/.exec(line)).filter(Boolean);
 const sumOf = name => { const entry = sums.find(([, , entryName]) => entryName === name); return entry && entry[1]; };
@@ -59,6 +60,13 @@ test('the oracle matches its sidecar sums: the .gz bytes and the JSON after gunz
 const oracle = JSON.parse(json.toString('utf8'));
 const hosts = oracle.dimensions.hosts, envValues = oracle.dimensions.env_values;
 
+/** The FI_ALLOW_INSECURE_HTTP value of an opt_in key: this table's, else the file's own dimension (null is unset). */
+function optInValue(key) {
+  if (Object.prototype.hasOwnProperty.call(OPT_IN, key)) return OPT_IN[key];
+  const value = (oracle.dimensions.opt_in || {})[key];
+  return typeof value === 'string' ? value : undefined;
+}
+
 /** The row as the SDK sees it, or { skip: reason }. */
 function adapt(row, ports = EVAL_PORTS) {
   const http = row.transport === 'http' || row.transport === 'eval-config';
@@ -75,7 +83,7 @@ function adapt(row, ports = EVAL_PORTS) {
   else if (source === 'http_scheme') target = `http://${authority}`;
   else { target = authority; if (source === 'otel_insecure_env') insecureEnv = true; else credentials = grpc.credentials.createInsecure(); }
   const proxyEnv = Object.fromEntries(Object.entries(envValues[row.env] || {}).map(([k, v]) => [k, v.replace('{A}', ports.A).replace('{B}', ports.B)]));
-  const optIn = row.opt_in === '*' ? undefined : OPT_IN[row.opt_in];
+  const optIn = row.opt_in === '*' ? undefined : optInValue(row.opt_in);
   const dispatcher = !http ? undefined : { none: undefined, client_with_proxy: new ProxyAgent(), uninspectable_transport: new Pool() }[caller];
   return { target, transport: http ? 'http' : 'grpc', proxyEnv, optIn, insecureEnv, credentials, dispatcher, caller };
 }
@@ -167,9 +175,9 @@ test('every applied row: decision, error code, dialed target, TLS or plain, keys
 // listed by code pair in the report (TypeScript code vs the oracle's), counted below.
 const PINNED_FINDINGS = {
   '@ in the path is refused, oracle builds': 32,
-  "a caller's proxy dispatcher over TLS is refused, oracle builds": 1202,
-  'refused, under another error code': 1012,
-  'uninspectable dispatcher over TLS is refused, oracle builds': 1202,
+  "a caller's proxy dispatcher over TLS is refused, oracle builds": 2246,
+  'refused, under another error code': 2592,
+  'uninspectable dispatcher over TLS is refused, oracle builds': 2246,
 };
 const CODE_PAIRS = new Map();
 test('the refusals under another code, by code pair: TypeScript code vs the oracle code', () => {
@@ -182,8 +190,8 @@ test('the refusals under another code, by code pair: TypeScript code vs the orac
   assert.deepEqual(Object.fromEntries(CODE_PAIRS), PINNED_CODE_PAIRS);
 });
 const PINNED_CODE_PAIRS = {
-  'FI_DISPATCHER_UNKNOWN vs proxied (FI_PLAINTEXT_PROXIED)': 932,
-  'FI_HOST_MISMATCH vs insecure_self_hosted_target (FI_PLAINTEXT_NOT_ALLOWED)': 48,
+  'FI_DISPATCHER_UNKNOWN vs proxied (FI_PLAINTEXT_PROXIED)': 2496,
+  'FI_HOST_MISMATCH vs insecure_self_hosted_target (FI_PLAINTEXT_NOT_ALLOWED)': 64,
   'FI_HOST_MISMATCH vs proxied (FI_PLAINTEXT_PROXIED)': 32,
 };
 
@@ -235,7 +243,7 @@ async function sendForReal(input, ports) {
     if (input.optIn !== undefined) process.env.FI_ALLOW_INSECURE_HTTP = input.optIn;
     dispatcher = { none: undefined, client_with_proxy: new undici.ProxyAgent(`http://127.0.0.1:${ports.A}`), uninspectable_transport: new undici.Pool(`http://127.0.0.1:${ports.T}`) }[input.caller];
     const decision = policy.decideFiRequest({ target: input.target, transport: 'http', headers: { ...MARKER }, dispatcher });
-    await guard.guardedFetch({ url: input.target, init: { method: 'POST', headers: decision.headers, body: '{}', dispatcher }, intended: guard.intendedFrom(decision) });
+    await guard.guardedFetch({ url: input.target, init: { method: 'POST', headers: decision.headers, body: '{}', dispatcher, signal: AbortSignal.timeout(2000) }, intended: guard.intendedFrom(decision) });
     return 'attempted';
   } catch (error) {
     if (error && error.name === 'FiKeyRefusal') return 'refused';
@@ -310,6 +318,8 @@ test('every refused gRPC row is refused at construction, with 0 bytes and 0 conn
       if (row.decision !== 'refuse' || row.transport !== 'grpc') continue;
       const input = adapt(row, ports);
       if (input.skip) continue;
+      // A blank endpoint counts as not given, so the exporter takes the default route: see the next test.
+      if (!input.target.trim() && !input.credentials) continue;
       rows++;
       const saved = {};
       for (const name of SCOPED) { saved[name] = process.env[name]; delete process.env[name]; }
@@ -340,6 +350,33 @@ test('every refused gRPC row is refused at construction, with 0 bytes and 0 conn
   for (const entry of classesSeen.values()) { assert.equal(entry.bytes, 0); assert.equal(entry.connections, 0); assert.deepEqual([...entry.outcomes], ['refused']); }
   assert.deepEqual(Object.fromEntries([...classesSeen].map(([name, entry]) => [name, entry.count])), PINNED_GRPC_CLASSES);
 });
+test('a blank gRPC endpoint takes the default route, over TLS also with OTEL_EXPORTER_OTLP_INSECURE', async () => {
+  const { createSpanExporter, Transport } = load('./dist/src/otel');
+  const connects = [], tunnelled = [];
+  const proxy = net.createServer(socket => {
+    let head = '';
+    socket.on('error', () => {});
+    socket.on('data', chunk => {
+      if (head.endsWith('\r\n\r\n')) { tunnelled.push(chunk); socket.destroy(); return; }
+      head += chunk.toString('latin1');
+      if (head.endsWith('\r\n\r\n')) { connects.push(head); socket.write('HTTP/1.1 200 OK\r\n\r\n'); }
+    });
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${proxy.address().port}`, saved = {};
+  for (const name of SCOPED) { saved[name] = process.env[name]; delete process.env[name]; }
+  try {
+    Object.assign(process.env, { grpc_proxy: url, https_proxy: url, http_proxy: url, OTEL_EXPORTER_OTLP_INSECURE: 'true' });
+    for (const endpoint of ['', ' ']) {
+      const exporter = createSpanExporter({ transport: Transport.GRPC, endpoint, headers: { ...MARKER }, timeoutMillis: 500 });
+      await new Promise(done => { exporter.export([EXPORT_SPAN], () => done()); setTimeout(done, 1500); });
+      await exporter.shutdown().catch(() => {});
+    }
+    assert.ok(connects.length >= 2 && tunnelled.length >= 2, `${connects.length} tunnels, ${tunnelled.length} with data`);
+    for (const head of connects) { assert.match(head, /^CONNECT [a-z0-9.-]+\.futureagi\.com:\d+ /); assert.doesNotMatch(head, /MARKER/); }
+    for (const chunk of tunnelled) { assert.equal(chunk[0], 0x16, 'a TLS handshake'); assert.doesNotMatch(chunk.toString('latin1'), /MARKER/); }
+  } finally { for (const name of SCOPED) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; } await new Promise(resolve => proxy.close(resolve)); }
+});
 // The gRPC measurement can fail: the proxy variables name a real counting listener, and a row the guard builds is exported once, which puts the
 // marker key on a listener. A literal-loopback plaintext target is built, so its export is the positive control for the same steps.
 test('CONTROL: a gRPC row the guard builds, exported through the measurement steps, puts bytes on the target listener; the proxy variables name the proxy listener', async () => {
@@ -367,7 +404,6 @@ const PINNED_GRPC_CLASSES = {
   'FI_EMPTY_AUTHORITY|http_scheme|s3_port_only': 3,
   'FI_EMPTY_AUTHORITY|insecure_argument|s3_empty': 3,
   'FI_EMPTY_AUTHORITY|insecure_argument|s3_port_only': 3,
-  'FI_EMPTY_AUTHORITY|otel_insecure_env|s3_empty': 3,
   'FI_EMPTY_AUTHORITY|otel_insecure_env|s3_port_only': 3,
   'FI_EMPTY_AUTHORITY|tls|s3_empty': 3,
   'FI_EMPTY_AUTHORITY|tls|s3_port_only': 3,
@@ -390,12 +426,12 @@ const PINNED_GRPC_CLASSES = {
   'FI_PLAINTEXT_FI_HOST|http_scheme|host': 171,
   'FI_PLAINTEXT_FI_HOST|insecure_argument|host': 171,
   'FI_PLAINTEXT_FI_HOST|otel_insecure_env|host': 171,
-  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|host': 2394,
-  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|s1_at_in_path': 24,
-  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|host': 2394,
-  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|s1_at_in_path': 24,
-  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|host': 2394,
-  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|s1_at_in_path': 24,
+  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|host': 5985,
+  'FI_PLAINTEXT_NOT_ALLOWED|http_scheme|s1_at_in_path': 32,
+  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|host': 5985,
+  'FI_PLAINTEXT_NOT_ALLOWED|insecure_argument|s1_at_in_path': 32,
+  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|host': 5985,
+  'FI_PLAINTEXT_NOT_ALLOWED|otel_insecure_env|s1_at_in_path': 32,
 };
 
 test('RED: a deliberately unguarded gRPC client puts the marker key on the wire at a plaintext listener', async () => {

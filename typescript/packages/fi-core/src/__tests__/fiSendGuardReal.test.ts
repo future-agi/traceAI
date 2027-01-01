@@ -91,7 +91,7 @@ const check = (base: string, options: Record<string, unknown> = {}) => {
 async function exportOne(exporter: any): Promise<void> {
   const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
   provider.getTracer("t").startSpan("one").end();
-  await provider.forceFlush(); await provider.shutdown();
+  await provider.forceFlush().catch(() => {}); await provider.shutdown().catch(() => {});
 }
 const FAST = { timeoutMillis: 1500 };
 const seenNothing = (c: Counter) => { expect(c.connections).toBe(0); expect(c.bytes).toBe(0); };

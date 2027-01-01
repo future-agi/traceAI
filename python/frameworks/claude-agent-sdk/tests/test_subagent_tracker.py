@@ -1,8 +1,30 @@
 """Tests for SubagentTracker."""
 
-import pytest
-from unittest.mock import MagicMock, patch
+import os
 import time
+from unittest.mock import MagicMock
+
+import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    # The span settings can come from FI_* variables.
+    for name in list(os.environ):
+        if name.startswith("FI_"):
+            monkeypatch.delenv(name)
+
+
+def _tracer():
+    """A real tracer whose finished spans go to an in-memory exporter."""
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    return provider.get_tracer("test"), exporter
 
 
 class TestSubagentInfo:
@@ -47,25 +69,25 @@ class TestSubagentTracker:
     """Test SubagentTracker class."""
 
     def test_init(self):
-        """Test SubagentTracker initialization."""
+        """Test SubagentTracker initialization; its spans reach the given tracer's provider."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        tracker = SubagentTracker(mock_tracer)
+        tracer, exporter = _tracer()
+        tracker = SubagentTracker(tracer)
 
-        assert tracker.tracer is mock_tracer
         assert tracker.active_count == 0
         assert tracker.completed_count == 0
+
+        tracker.start_subagent("tool-123", {"subagent_type": "Explore"})
+        tracker.end_subagent("tool-123")
+        assert [span.name for span in exporter.get_finished_spans()] == ["claude_agent.subagent.Explore"]
 
     def test_start_subagent(self):
         """Test starting a subagent."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_span = MagicMock()
-        mock_tracer.start_span.return_value = mock_span
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, exporter = _tracer()
+        tracker = SubagentTracker(tracer)
 
         input_data = {
             "subagent_type": "Explore",
@@ -75,40 +97,43 @@ class TestSubagentTracker:
 
         span = tracker.start_subagent("tool-123", input_data)
 
-        assert span is mock_span
+        assert span.is_recording()
+        assert tracker.get_active_subagent("tool-123").span is span
         assert tracker.active_count == 1
-        mock_tracer.start_span.assert_called_once()
+        assert exporter.get_finished_spans() == ()
+
+        tracker.end_subagent("tool-123")
+        assert [s.name for s in exporter.get_finished_spans()] == ["claude_agent.subagent.Explore"]
 
     def test_start_subagent_with_parent_span(self):
         """Test starting subagent with parent span."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_span = MagicMock()
-        mock_parent = MagicMock()
-        mock_tracer.start_span.return_value = mock_span
+        tracer, exporter = _tracer()
+        parent = tracer.start_span("parent")
 
-        tracker = SubagentTracker(mock_tracer)
+        tracker = SubagentTracker(tracer)
 
         span = tracker.start_subagent(
             "tool-123",
             {"subagent_type": "Plan"},
-            parent_span=mock_parent,
+            parent_span=parent,
         )
 
-        assert span is mock_span
-        # Verify context was set
-        call_kwargs = mock_tracer.start_span.call_args[1]
-        assert "context" in call_kwargs
+        assert tracker.get_active_subagent("tool-123").span is span
+        tracker.end_subagent("tool-123")
+        (child,) = exporter.get_finished_spans()
+        assert child.name == "claude_agent.subagent.Plan"
+        assert child.parent is not None
+        assert child.parent.span_id == parent.get_span_context().span_id
+        assert child.context.trace_id == parent.get_span_context().trace_id
 
     def test_start_nested_subagent(self):
         """Test starting a nested subagent."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_tracer.start_span.return_value = MagicMock()
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
 
         # Start parent subagent
         tracker.start_subagent("parent-123", {"subagent_type": "Explore"})
@@ -130,11 +155,8 @@ class TestSubagentTracker:
         """Test ending a subagent."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_span = MagicMock()
-        mock_tracer.start_span.return_value = mock_span
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, exporter = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("tool-123", {"subagent_type": "Explore"})
 
         info = tracker.end_subagent("tool-123", result="Found 5 files")
@@ -143,17 +165,16 @@ class TestSubagentTracker:
         assert info.tool_use_id == "tool-123"
         assert tracker.active_count == 0
         assert tracker.completed_count == 1
-        mock_span.end.assert_called_once()
+        (span,) = exporter.get_finished_spans()
+        assert span.name == "claude_agent.subagent.Explore"
+        assert span.end_time is not None
 
     def test_end_subagent_with_usage(self):
         """Test ending subagent with usage metrics."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_span = MagicMock()
-        mock_tracer.start_span.return_value = mock_span
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("tool-123", {"subagent_type": "Explore"})
 
         usage = {
@@ -171,36 +192,36 @@ class TestSubagentTracker:
         """Test ending subagent with error."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_span = MagicMock()
-        mock_tracer.start_span.return_value = mock_span
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, exporter = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("tool-123", {"subagent_type": "Explore"})
 
         error = ValueError("Something went wrong")
-        info = tracker.end_subagent("tool-123", error=error)
+        tracker.end_subagent("tool-123", error=error)
 
-        mock_span.record_exception.assert_called_once_with(error)
+        (span,) = exporter.get_finished_spans()
+        assert span.status.status_code is StatusCode.ERROR
+        events = [event for event in span.events if event.name == "exception"]
+        assert len(events) == 1
+        assert events[0].attributes["exception.message"] == str(error)
 
     def test_end_nonexistent_subagent(self):
         """Test ending non-existent subagent."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        tracker = SubagentTracker(mock_tracer)
+        tracer, exporter = _tracer()
+        tracker = SubagentTracker(tracer)
 
         info = tracker.end_subagent("nonexistent")
         assert info is None
+        assert exporter.get_finished_spans() == ()
 
     def test_get_active_subagent(self):
         """Test getting active subagent info."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_tracer.start_span.return_value = MagicMock()
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("tool-123", {"subagent_type": "Plan"})
 
         info = tracker.get_active_subagent("tool-123")
@@ -214,15 +235,12 @@ class TestSubagentTracker:
         """Test getting parent subagent span."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_parent_span = MagicMock()
-        mock_tracer.start_span.return_value = mock_parent_span
-
-        tracker = SubagentTracker(mock_tracer)
-        tracker.start_subagent("parent-123", {"subagent_type": "Explore"})
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
+        parent_span = tracker.start_subagent("parent-123", {"subagent_type": "Explore"})
 
         span = tracker.get_parent_subagent_span("parent-123")
-        assert span is mock_parent_span
+        assert span is parent_span
 
         span = tracker.get_parent_subagent_span("nonexistent")
         assert span is None
@@ -231,10 +249,8 @@ class TestSubagentTracker:
         """Test checking if subagent is nested."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_tracer.start_span.return_value = MagicMock()
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
 
         # Start parent
         tracker.start_subagent("parent-123", {"subagent_type": "Explore"})
@@ -253,10 +269,8 @@ class TestSubagentTracker:
         """Test recording turns in subagent."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_tracer.start_span.return_value = MagicMock()
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("tool-123", {"subagent_type": "Explore"})
 
         tracker.record_subagent_turn("tool-123")
@@ -269,10 +283,8 @@ class TestSubagentTracker:
         """Test recording tool calls in subagent."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_tracer.start_span.return_value = MagicMock()
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("tool-123", {"subagent_type": "Explore"})
 
         tracker.record_subagent_tool_call("tool-123")
@@ -286,10 +298,8 @@ class TestSubagentTracker:
         """Test getting hierarchy costs."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_tracer.start_span.return_value = MagicMock()
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, _ = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("parent-123", {"subagent_type": "Explore"})
 
         usage = {
@@ -308,18 +318,17 @@ class TestSubagentTracker:
         """Test clearing tracker."""
         from traceai_claude_agent_sdk._subagent_tracker import SubagentTracker
 
-        mock_tracer = MagicMock()
-        mock_span = MagicMock()
-        mock_tracer.start_span.return_value = mock_span
-
-        tracker = SubagentTracker(mock_tracer)
+        tracer, exporter = _tracer()
+        tracker = SubagentTracker(tracer)
         tracker.start_subagent("tool-123", {"subagent_type": "Explore"})
 
         tracker.clear()
 
         assert tracker.active_count == 0
         assert tracker.completed_count == 0
-        mock_span.end.assert_called_once()
+        (span,) = exporter.get_finished_spans()
+        assert span.name == "claude_agent.subagent.Explore"
+        assert span.status.status_code is StatusCode.ERROR
 
 
 class TestSpanName:

@@ -19,7 +19,7 @@
 //        continue_fork  three query() calls: a new session, options.continue,
 //                   then resume + forkSession from the first session id.
 //        restart    one query() per process, sharing WORKDIR (HOME): PHASE=first
-//                   starts a session, PHASE=second resumes RESUME_SESSION_ID.
+//                   starts a session, PHASE=second resumes the session RESUME.
 //        streaming  one query() with an AsyncIterable prompt of two user turns;
 //                   the second turn is sent after the first result.
 //        streaming_close  one streaming-input query(); after its result the app
@@ -195,8 +195,9 @@ const SCENARIOS = {
     return [first, second, third];
   },
   async restart() {
-    const resume = process.env.PHASE === "second" ? process.env.RESUME_SESSION_ID : undefined;
-    if (process.env.PHASE === "second" && !resume) throw new Error("PHASE=second needs RESUME_SESSION_ID");
+    // fi-core hides the value of a variable with SESSION in its name wherever it appears.
+    const resume = process.env.PHASE === "second" ? process.env.RESUME : undefined;
+    if (process.env.PHASE === "second" && !resume) throw new Error("PHASE=second needs RESUME");
     return [
       await drain(
         tracedQuery({

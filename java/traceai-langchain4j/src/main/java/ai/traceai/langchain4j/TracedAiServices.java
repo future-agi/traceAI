@@ -8,11 +8,15 @@ import io.opentelemetry.context.Scope;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.util.Arrays;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
 
 /**
  * Factory for creating traced proxies of LangChain4j AiServices.
- * Wraps AiService interfaces to provide automatic tracing of all method calls.
+ * Traces every service method. The span of a CompletionStage method ends when the stage completes.
+ * The span of a lazy TokenStream or Flow.Publisher method covers only the call that creates the
+ * stream, so it has the input but not the answer. Attach LangChain4jListener to the streaming model
+ * for spans with the answer; this proxy does not observe tool execution.
  *
  * <p>Usage:</p>
  * <pre>
@@ -76,13 +80,20 @@ public final class TracedAiServices {
             Object[] args,
             FITracer tracer) throws Throwable {
 
-        // Skip tracing for Object methods
+        // AiServices permits package-private interfaces in application code.
+        if (!method.canAccess(target)) method.trySetAccessible();
+
         if (method.getDeclaringClass() == Object.class) {
-            return method.invoke(target, args);
+            try {
+                return method.invoke(target, args);
+            } catch (InvocationTargetException e) {
+                throw e.getCause();
+            }
         }
 
         String spanName = "AiService." + serviceInterface.getSimpleName() + "." + method.getName();
         Span span = tracer.startSpan(spanName, FISpanKind.AGENT);
+        boolean deferred = false;
 
         try (Scope scope = span.makeCurrent()) {
             // Set service attributes
@@ -90,34 +101,48 @@ public final class TracedAiServices {
             span.setAttribute("langchain4j.method", method.getName());
 
             // Capture input parameters
+            boolean hideInput = tracer.getConfig().isHideInputs() || tracer.getConfig().isHideInputMessages();
             if (args != null && args.length > 0) {
                 StringBuilder inputBuilder = new StringBuilder();
                 String[] paramNames = getParameterNames(method);
 
-                for (int i = 0; i < args.length; i++) {
+                for (int i = 0; i < args.length && !hideInput; i++) {
+                    String value = args[i] != null ? args[i].toString() : null;
                     if (i > 0) inputBuilder.append(", ");
-                    inputBuilder.append(paramNames[i]).append("=");
-                    inputBuilder.append(args[i] != null ? args[i].toString() : "null");
+                    inputBuilder.append(paramNames[i]).append("=").append(value);
+                    tracer.setAttribute(span, "langchain4j.param." + paramNames[i], value);
                 }
 
-                tracer.setInputValue(span, inputBuilder.toString());
-
-                // Set individual parameter attributes; they are input content, so the input
-                // hide settings apply to them as they do to the aggregate input value
-                boolean hideParams = tracer.getConfig().isHideInputs() || tracer.getConfig().isHideInputMessages();
-                for (int i = 0; i < args.length && !hideParams; i++) {
-                    if (args[i] != null) {
-                        span.setAttribute("langchain4j.param." + paramNames[i], args[i].toString());
-                    }
-                }
+                tracer.setInputValue(span, inputBuilder.toString()); // writes only a mark when messages are hidden
             }
 
             // Invoke the method
             Object result = method.invoke(target, args);
 
+            boolean hideOutput = tracer.getConfig().isHideOutputs() || tracer.getConfig().isHideOutputMessages();
+            if (result instanceof CompletionStage<?> stage) {
+                stage.whenComplete((value, error) -> {
+                    try {
+                        if (error != null) {
+                            Throwable cause = error instanceof CompletionException && error.getCause() != null
+                                    ? error.getCause() : error;
+                            tracer.setError(span, cause);
+                        } else {
+                            if (value != null)
+                                tracer.setOutputValue(span, hideOutput ? "" : value.toString());
+                            span.setStatus(StatusCode.OK);
+                        }
+                    } finally {
+                        span.end();
+                    }
+                });
+                deferred = true;
+                return result; // Preserve identity and cancellation semantics of the original future.
+            }
+
             // Capture output
             if (result != null) {
-                tracer.setOutputValue(span, result.toString());
+                tracer.setOutputValue(span, hideOutput ? "" : result.toString());
             }
 
             span.setStatus(StatusCode.OK);
@@ -131,7 +156,7 @@ public final class TracedAiServices {
             tracer.setError(span, e);
             throw e;
         } finally {
-            span.end();
+            if (!deferred) span.end();
         }
     }
 

@@ -27,6 +27,12 @@ public final class TraceAIAuto {
     private static final Object OTEL_RECHECK = new Object();
     private static volatile boolean otelRechecked, besideOtel;
     private static volatile AutoConfig config;
+    /** Set when a start fails after installing transformers; the integrations they serve are listed as inactive. */
+    private static volatile boolean startFailed;
+    /** Test hook: runs at the end of a start, before the agent turns active. */
+    static volatile Runnable beforeActivateForTest;
+    static final String INACTIVE = "disabled (agent inactive)";
+    static final String HELD_ELSEWHERE = "instrumented (by another copy of the agent in this JVM)";
     static final class RuntimeState {
         private final AutoConfig config;
         private final SdkTracerProvider provider;
@@ -49,6 +55,52 @@ public final class TraceAIAuto {
         synchronized boolean acceptingResults() { return !closing; }
         synchronized boolean startFinalizing() { if (closing) return false; finalizing++; return true; }
         synchronized void endFinalizing() { finalizing--; notifyAll(); }
+        /** One reference per span that waits for a future an annotated method returned. References compare by identity, so the future's own equals and
+         *  hashCode are not called. Weak: a future that never completes stays the application's to drop. */
+        private final Set<java.lang.ref.Reference<?>> unsettled = new HashSet<>();
+        private final java.lang.ref.ReferenceQueue<Object> dropped = new java.lang.ref.ReferenceQueue<>();
+        /** How long a close waits for the callbacks of futures that are complete; the application's own callbacks may run before the agent's. */
+        private static final long SETTLE_MILLIS = 500;
+        /** How long no span of a future may end before a close goes on while futures are open: a shutdown hook of the application may complete them one by one. */
+        private static final long QUIET_MILLIS = 10;
+        private int settledSpans;
+        synchronized Object awaitSettled(java.util.concurrent.CompletableFuture<?> future) {
+            for (Object gone; (gone = dropped.poll()) != null; ) unsettled.remove(gone);
+            var waiting = new java.lang.ref.WeakReference<Object>(future, dropped);
+            unsettled.add(waiting);
+            return waiting;
+        }
+        synchronized void settled(Object waiting) { if (unsettled.remove(waiting)) settledSpans++; notifyAll(); }
+        /** A future wakes the thread that waits for it before it runs its callbacks, so a program can end between the two.
+         *  isDone may be the application's code: it runs outside the monitor, and nothing it throws stops the close. */
+        private void settle() {
+            long end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SETTLE_MILLIS), quietAt = 0;
+            int seen = -1;
+            try {
+                while (System.nanoTime() < end) {
+                    List<java.lang.ref.Reference<?>> waiting;
+                    synchronized (this) { waiting = List.copyOf(unsettled); }
+                    if (waiting.isEmpty()) return;
+                    boolean open = waiting.stream().noneMatch(RuntimeState::done);
+                    synchronized (this) {
+                        if (settledSpans != seen) { seen = settledSpans; quietAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(QUIET_MILLIS); }
+                        else if (open && System.nanoTime() >= quietAt) return;
+                        this.wait(QUIET_MILLIS);
+                    }
+                }
+            } catch (Throwable ignored) { }
+        }
+        /** A future that does not say whether it is complete, such as a minimal completion stage, is not waited for. */
+        private static boolean done(java.lang.ref.Reference<?> waiting) {
+            try { return waiting.get() instanceof java.util.concurrent.CompletableFuture<?> future && future.isDone(); }
+            catch (Throwable refused) { return false; }
+        }
+        /** Sends the spans that have ended. A processor that is shut down answers no flush: once the close has reached it, a flush is done when the close is. */
+        io.opentelemetry.sdk.common.CompletableResultCode flush() {
+            if (!acceptingResults()) return termination;
+            var flushed = provider.forceFlush();
+            return acceptingResults() ? flushed : termination;
+        }
         synchronized void close(java.time.Duration timeout, boolean wait) {
             if (closeRequested) return;
             closeRequested = true;
@@ -56,6 +108,7 @@ public final class TraceAIAuto {
                 try {
                     // Drain already-observed completions, not unconsumed/in-flight bodies.
                     // The caller's deadline is enforced by Lifecycle; this worker is a daemon.
+                    settle();
                     synchronized (this) { while (finalizing > 0) this.wait(); closing = true; }
                     var result = provider.shutdown();
                     result.whenComplete(() -> { if (result.isSuccess()) termination.succeed(); else termination.fail(); });
@@ -107,13 +160,18 @@ public final class TraceAIAuto {
                 initialized = false;
                 STATUS.put("wire", "disabled (missing credentials)"); warn("FI_API_KEY and FI_SECRET_KEY are required; auto-instrumentation is off"); return;
             }
-            // The target and the ambient OTLP headers are judged once, here, before any exporter or instrumentation exists: a refusal logs one
-            // value-free warning and installs nothing. (The export path judges them again before each send.)
+            // The target is judged once, here, before any exporter or instrumentation exists: a refusal logs one
+            // value-free warning and installs nothing. (The export path judges it again before each send.)
             try { config.checkKeyTransport(); }
             catch (ai.traceai.KeyTransport.Refused refused) {
                 initialized = false;
                 STATUS.put("wire", "disabled (key transport refused)");
-                warn("Keys are sent only to a permitted target and without ambient OTLP key headers; auto-instrumentation is off");
+                boolean traces = refused.getMessage().startsWith(ai.traceai.TracesUrl.VARIABLE);
+                warn(refused.getMessage().contains(ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING)
+                    ? (traces ? "The address in " + ai.traceai.TracesUrl.VARIABLE : "The collector address") + " starts with http://, which "
+                        + ai.traceai.KeyTransport.ALLOW_INSECURE_SETTING + " (or allow_insecure_http) switches off; auto-instrumentation is off"
+                    : traces ? ai.traceai.TracesUrl.VARIABLE + " is not an address the agent may send keys to; check its scheme, host, port and query. Auto-instrumentation is off"
+                    : "Keys are sent only to a permitted target; auto-instrumentation is off");
                 return;
             }
             OtlpJsonExporter exporter = new OtlpJsonExporter(config);
@@ -132,12 +190,18 @@ public final class TraceAIAuto {
             STATUS.put("java.net.http", transportEnabled("java.net.http") ? "pending (enabled when loaded)" : "disabled");
             STATUS.put("okhttp", !transportEnabled("okhttp") ? "disabled" : present("okhttp3.OkHttpClient") ? "pending (enabled when loaded)" : "not_installed");
             TraceAIAgent.install(instrumentation);
+            Runnable hook = beforeActivateForTest;
+            if (hook != null) hook.run();
             active = true;
             STATUS.put("wire", config.enabled("wire") && config.flag("FI_WIRE_CAPTURE") ? "instrumented" : "disabled");
             Runtime.getRuntime().addShutdownHook(new Thread(TraceAIAuto::shutdown, "traceai-auto-shutdown"));
         } catch (Throwable ignored) {
             active = false; RuntimeState failed = RUNTIME.getAndSet(null);
             if (failed != null) failed.close(java.time.Duration.ofSeconds(5), false);
+            // Transformers installed before the failure stay in place and do nothing: list their integrations, and the
+            // ones still waiting for a class to load, as inactive.
+            startFailed = true;
+            STATUS.replaceAll((name, value) -> instrumentedHere(value) || value.startsWith("pending") ? INACTIVE : value);
             STATUS.put("wire", "failed"); warn("Initialization failed; application runs without auto-instrumentation");
         }
         finally { if (config != null && config.flag("FI_AUTO_DEBUG")) System.err.println(doctor()); }
@@ -205,14 +269,14 @@ public final class TraceAIAuto {
     public static void flush() { flush(java.time.Duration.ofSeconds(5)); }
     public static void flush(java.time.Duration timeout) {
         RuntimeState state = RUNTIME.get();
-        if (state != null) Lifecycle.run(() -> state.provider().forceFlush(), timeout, true);
+        if (state != null) Lifecycle.run(state::flush, timeout, true);
     }
     public static void shutdown() { shutdown(java.time.Duration.ofSeconds(5)); }
     public static void shutdown(java.time.Duration timeout) {
         active = false; RuntimeState state = RUNTIME.get();
         if (state == null) return;
         state.close(java.time.Duration.ZERO, false);
-        Lifecycle.run(() -> state.termination, timeout, true);
+        Lifecycle.await(state.termination, timeout);
     }
     static io.opentelemetry.sdk.trace.samplers.Sampler ownedSampler(AutoConfig config) {
         return ai.traceai.TraceConfig.samplerForOwnedProvider(config.sampler());
@@ -258,27 +322,39 @@ public final class TraceAIAuto {
     static boolean transportEnabled(String name) { return config != null && config.enabled("wire") && config.flag("FI_WIRE_CAPTURE") && !AutoConfig.names(config.get("FI_DISABLED_INSTRUMENTATIONS")).contains(name); }
     /** A tool-span integration is on once its library's first class is rewritten; the chat calls themselves stay wire-captured. */
     static void toolIntegrationInstrumented(String name) {
+        if (startFailed) { STATUS.put(name, INACTIVE); return; }
         if (config == null || !config.enabled(name)) { STATUS.put(name, "disabled"); return; }
         String before = STATUS.get(name);
         if (before != null && before.startsWith("instrumented")) return;
         // Chat calls are covered only when wire capture is on; the manual-wrapper hint for chat spans stays.
         STATUS.put(name, "instrumented (execute_tool spans" + (transportEnabled(name) ? "; chat calls through wire" : "") + ")"
             + (before != null && before.startsWith("manual") ? "; chat spans: " + before : ""));
+        if (startFailed) STATUS.put(name, INACTIVE);
     }
+    /** An integration this copy of the agent instrumented; one woven by another copy keeps its entry. */
+    private static boolean instrumentedHere(String value) { return value.startsWith("instrumented") && !value.equals(HELD_ELSEWHERE); }
     /** Test hook: whether this JVM has an installed exporter runtime. */
     static boolean runtimeInstalled() { return RUNTIME.get() != null; }
     /** Test hook: closes the runtime and forgets every start, so the next start begins as in a new JVM (installed transformers stay). */
     static synchronized void resetForTest() {
         shutdown(java.time.Duration.ofSeconds(5));
         RUNTIME.set(null); initialized = false; REPEATED.set(false); WARNED.set(false); STATUS.clear(); config = null;
+        startFailed = false; beforeActivateForTest = null;
     }
     /** Test hook: one status entry of the doctor report. */
     static String statusOf(String key) { return STATUS.get(key); }
     /** An integration that is not a wire transport: gated on the agent being configured and its own name only. */
     static boolean integrationEnabled(String name) { return config != null && config.enabled(name); }
+    /**
+     * Called as a class is rewritten. After a failed start the installed transformers still match classes that load
+     * later, so their integration is listed as inactive. The check after the write covers an entry written while
+     * the failing start rewrote the others.
+     */
     static void integrationInstrumented(String name) {
+        if (startFailed) { STATUS.put(name, INACTIVE); return; }
         boolean enabled = GoogleAdk.INTEGRATION.equals(name) ? integrationEnabled(name) : name.equals("annotations") ? annotationsEnabled() : transportEnabled(name);
         STATUS.put(name, enabled ? "instrumented" : "disabled");
+        if (startFailed) STATUS.put(name, INACTIVE);
     }
     static void integrationFailed(String name) {
         STATUS.put(name, "failed");
@@ -445,7 +521,7 @@ public final class TraceAIAuto {
     /** True when this copy of the engine is running and its own settings switch annotations on: the advice prefers such a copy. */
     public static boolean annotationsActive() { return currentRuntime() != null && annotationsEnabled(); }
     /** Another copy of the engine in this JVM holds the annotation transformer; this copy leaves annotations to it. */
-    static void annotationsHeldElsewhere() { STATUS.put("annotations", "instrumented (by another copy of the agent in this JVM)"); }
+    static void annotationsHeldElsewhere() { STATUS.put("annotations", HELD_ELSEWHERE); }
     static boolean annotationsEnabled() { return config != null && config.enabled("annotations"); }
     public static void installOkHttp(Object builder) {
         try { if (transportEnabled("okhttp") && !besideOtelJavaAgent()) OkHttpTransport.install(builder); } catch (Throwable ignored) { integrationFailed("okhttp"); }

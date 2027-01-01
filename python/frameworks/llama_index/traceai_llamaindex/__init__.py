@@ -5,7 +5,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.warning("ai-evaluation is not installed, please install it to trace protect")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
     pass
 from fi_instrumentation import FITracer, TraceConfig
@@ -103,9 +103,9 @@ class LlamaIndexInstrumentor(BaseInstrumentor):  # type: ignore
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None

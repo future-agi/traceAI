@@ -5,9 +5,11 @@ import {
   Span,
   SpanKind,
   SpanStatusCode,
+  TextMapPropagator,
   trace,
   TracerProvider,
 } from "@opentelemetry/api";
+import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { FISpanKind, SemanticConventions } from "@traceai/fi-semantic-conventions";
 
 /** The remote LangGraph SDK API is distinct from local LangGraph graph callbacks. */
@@ -28,17 +30,26 @@ export interface RemoteLangGraphOptions {
 
 type RequestHook = (url: URL, init: RequestInit) => RequestInit | Promise<RequestInit>;
 
+const w3c = new W3CTraceContextPropagator();
+// Where @opentelemetry/api 1.x keeps what an application registered. Its propagation
+// API does not tell a missing propagator from one that sends nothing on purpose.
+const OTEL_API = Symbol.for("opentelemetry.js.api.1");
+
 /**
  * Compose with the SDK's official `ClientConfig.onRequest` hook (available in
  * newer SDK releases). Install an async OTel context manager before creating
- * the client. Older releases still support the explicit client wrapper, but
- * do not offer this request hook for distributed propagation.
+ * the client. Requests carry the format of the application's propagator, or
+ * W3C trace context when it registered none. Older releases still support the
+ * explicit client wrapper, but do not offer this request hook for distributed
+ * propagation.
  */
 export function langGraphTraceRequestHook(previous?: RequestHook): RequestHook {
   return async (url, init) => {
     const prepared = previous ? await previous(url, init) : init;
     const headers = new Headers(prepared.headers);
-    propagation.inject(context.active(), headers, {
+    const registered = Reflect.get(globalThis, OTEL_API)?.propagation;
+    const propagator: TextMapPropagator<Headers> = registered ? propagation : w3c;
+    propagator.inject(context.active(), headers, {
       set(carrier, key, value) { carrier.set(key, value); },
     });
     return { ...prepared, headers };

@@ -35,6 +35,7 @@ __all__ = (
     "_CompletionAccumulator",
     "_ChatCompletionAccumulator",
     "_ResponsesAccumulator",
+    "_TranscriptionAccumulator",
 )
 
 
@@ -66,6 +67,38 @@ def _raw_response_status(body: Any) -> Status:
     return Status(StatusCode.UNSET)
 
 
+class _TranscriptionAccumulator:
+    """Keep only the terminal transcript, never uploaded audio or every delta."""
+
+    def __init__(
+        self,
+        request_parameters: Mapping[str, Any],
+        response_attributes_extractor: _CanGetAttributesFromResponse,
+    ) -> None:
+        self._request_parameters = request_parameters
+        self._response_attributes_extractor = response_attributes_extractor
+        self._done: Any = None
+
+    def process_chunk(self, chunk: Any) -> None:
+        if getattr(chunk, "type", None) == "transcript.text.done":
+            self._done = chunk
+
+    def get_status(self) -> Optional[trace_api.Status]:
+        return None
+
+    def get_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
+        if isinstance(text := getattr(self._done, "text", None), str):
+            yield SpanAttributes.OUTPUT_VALUE, text
+            yield SpanAttributes.OUTPUT_MIME_TYPE, FiMimeTypeValues.TEXT.value
+
+    def get_extra_attributes(self) -> Iterator[Tuple[str, AttributeValue]]:
+        if self._done is not None:
+            yield from self._response_attributes_extractor.get_attributes_from_response(
+                response=self._done,
+                request_parameters=self._request_parameters,
+            )
+
+
 class _ResponsesAccumulator:
     __slots__ = (
         "_config",
@@ -75,6 +108,8 @@ class _ResponsesAccumulator:
         "_request_parameters",
         "_response_attributes_extractor",
         "_chat_completion_type",
+        "_on_completed",
+        "_project_output",
     )
 
     def __init__(
@@ -91,6 +126,12 @@ class _ResponsesAccumulator:
         self._is_null = True
         self._cached_result: Optional[Dict[str, Any]] = None
         self._values: Optional["ResponseStreamEvent"] = None
+        self._on_completed: Optional[Callable[[Any], Any]] = None
+        self._project_output: Optional[Callable[[Any], Any]] = None
+
+    def observe_media(self, on_completed: Callable[[Any], Any], project_output: Callable[[Any], Any]) -> None:
+        """Attachment hooks: capture from the consumed terminal event, project telemetry output."""
+        self._on_completed, self._project_output = on_completed, project_output
 
     def process_chunk(self, chunk: Any) -> None:
         if getattr(chunk, "type", None) in {
@@ -99,6 +140,11 @@ class _ResponsesAccumulator:
             self._is_null = False
             self._cached_result = None
             self._values = chunk
+            if self._on_completed is not None and chunk.type == "response.completed":
+                try:
+                    self._on_completed(getattr(chunk, "response", None))
+                except Exception:
+                    pass
 
     def _result(self) -> Any:
         if self._is_null:
@@ -144,6 +190,8 @@ class _ResponsesAccumulator:
             # Keep response-owned data, never echoed request fields, and lead
             # with the answer just as non-streaming Responses previews do.
             output = response_output(result, self._config)
+            if self._project_output is not None:
+                output = self._project_output(output)
             if output_content:
                 output = {"output_text": output_content, **output}
             yield from _as_output_attributes(_io_value_and_type(output))

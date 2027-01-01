@@ -21,6 +21,7 @@ describe("TogetherInstrumentation", () => {
   });
 
   afterEach(async () => {
+    instrumentation.disable();
     memoryExporter.reset();
     await provider.shutdown();
   });
@@ -38,6 +39,21 @@ describe("TogetherInstrumentation", () => {
       });
       expect(inst.instrumentationName).toBe("@traceai/together");
     });
+  });
+
+  it("says once that together-ai 0.5 gives no traces", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // The automatic loader and manual setup both reach it; 0.5 exports only another client class.
+      const loader = (instrumentation as any).init();
+      expect(loader.supportedVersions).toEqual([">=0.5.0 <2"]);
+      const sdk = { default: class Together { inference() {} } };
+      expect(loader.patch(sdk, "0.5.2")).toBe(sdk);
+      instrumentation.manuallyInstrument(sdk);
+      expect(warn.mock.calls).toEqual([[expect.stringContaining("Update together-ai to 0.6 or later")]]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   describe("isPatched", () => {
@@ -70,31 +86,13 @@ describe("TogetherInstrumentation", () => {
         },
       });
 
+      // The real SDK exports resource constructors, not resources on Together.prototype.
       const mockModule = {
-        Together: class Together {
-          chat = {
-            completions: {
-              create: mockCreate,
-            },
-          };
-          completions = {
-            create: jest.fn(),
-          };
-          embeddings = {
-            create: jest.fn(),
-          };
+        Together: {
+          Chat: { Completions: { prototype: { create: mockCreate } } },
+          Completions: { prototype: { create: jest.fn() } },
+          Embeddings: { prototype: { create: jest.fn() } },
         },
-      };
-
-      // Patch at prototype level
-      (mockModule.Together.prototype as unknown as Record<string, unknown>).chat = {
-        completions: { create: mockCreate },
-      };
-      (mockModule.Together.prototype as unknown as Record<string, unknown>).completions = {
-        create: jest.fn(),
-      };
-      (mockModule.Together.prototype as unknown as Record<string, unknown>).embeddings = {
-        create: jest.fn(),
       };
 
       instrumentation.manuallyInstrument(mockModule as unknown as Record<string, unknown>);

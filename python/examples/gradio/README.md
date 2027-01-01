@@ -102,7 +102,7 @@ if __name__ == "__main__":
   `register()` registers a flush on normal Python exit. With core 1.2.2,
   it leaves signal handlers unchanged: arrange `provider.shutdown()` in your
   application's shutdown lifecycle for SIGTERM or SIGINT. See
-  [application-owned shutdown](../../README.md#application-owned-shutdown).
+  [application-owned shutdown](../../README.md#shutdown-on-termination).
 - **Content off.** traceAI records prompts and answers by default
   (`TraceConfig`'s `hide_inputs` and `hide_outputs` default to `False`). The
   recipe passes `hide_inputs=True, hide_outputs=True`. See [Privacy](#privacy).

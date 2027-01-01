@@ -53,8 +53,8 @@ func WithTraceConfig(tc TraceConfig) Option {
 // Middleware returns the tracing middleware. Pass it to
 // option.WithMiddleware when you build the client, or per request.
 //
-// Only Chat Completions requests (POST .../chat/completions) are spanned. Any
-// other request passes through untouched.
+// Chat Completions, Responses creation and Embeddings requests are spanned.
+// Other requests pass through untouched.
 func Middleware(opts ...Option) option.Middleware {
 	c := &config{}
 	for _, o := range opts {
@@ -64,10 +64,11 @@ func Middleware(opts ...Option) option.Middleware {
 		c.tc = TraceConfigFromEnv()
 	}
 	return func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-		if !isChatCompletions(req) {
+		op := operationForRequest(req)
+		if op == "" {
 			return next(req)
 		}
-		return c.traceChat(req, next)
+		return c.traceRequest(req, next, op)
 	}
 }
 
@@ -79,17 +80,15 @@ func (c *config) tracer() trace.Tracer {
 	return tp.Tracer(ScopeName, trace.WithInstrumentationVersion(Version))
 }
 
-func isChatCompletions(req *http.Request) bool {
-	return req != nil && req.URL != nil && req.Method == http.MethodPost &&
-		strings.HasSuffix(strings.TrimRight(req.URL.Path, "/"), "/chat/completions")
-}
-
-func (c *config) traceChat(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-	parsed := parseChatRequest(readRequestBody(req), c.tc)
-
+func (c *config) traceRequest(req *http.Request, next option.MiddlewareNext, op operation) (*http.Response, error) {
+	parsed := parseRequest(readRequestBody(req), c.tc, op)
+	kind := SpanKindLLM
+	if op == opEmbeddings {
+		kind = SpanKindEmbedding
+	}
 	attrs := []attribute.KeyValue{
-		attribute.String(GenAISpanKind, SpanKindLLM),
-		attribute.String(GenAIOperationName, "chat"),
+		attribute.String(GenAISpanKind, kind),
+		attribute.String(GenAIOperationName, string(op)),
 		attribute.String(GenAIProviderName, providerFromHost(req.URL.Hostname())),
 	}
 	attrs = append(attrs, parsed.attrs...)
@@ -98,7 +97,7 @@ func (c *config) traceChat(req *http.Request, next option.MiddlewareNext) (*http
 	}
 	attrs = append(attrs, ContextAttributes(req.Context())...)
 
-	name := "chat"
+	name := string(op)
 	if parsed.model != "" {
 		name += " " + parsed.model
 	}
@@ -118,15 +117,36 @@ func (c *config) traceChat(req *http.Request, next option.MiddlewareNext) (*http
 		return res, err
 	}
 	span.SetAttributes(attribute.Int(HTTPResponseStatusCode, res.StatusCode))
+	secrets := requestSecrets(req)
 	switch {
 	case res.StatusCode >= 400:
-		c.endHTTPError(span, res)
+		c.endHTTPError(span, res, secrets)
 	case isEventStream(res):
-		res.Body = newStreamBody(reqCtx, res.Body, span, c.tc)
+		res.Body = newStreamBody(reqCtx, res.Body, span, c.tc, op, secrets)
 	default:
-		c.endJSON(reqCtx, span, res)
+		c.endJSON(reqCtx, span, res, op, secrets)
 	}
 	return res, nil
+}
+
+// requestSecrets returns the credentials on the request, so that error text
+// which repeats one is scrubbed before it is written to a span.
+func requestSecrets(req *http.Request) []string {
+	var secrets []string
+	_, token, _ := strings.Cut(req.Header.Get("Authorization"), " ")
+	for _, v := range []string{token, req.Header.Get("Api-Key")} {
+		if v = strings.TrimSpace(v); len(v) >= 8 {
+			secrets = append(secrets, v)
+		}
+	}
+	return secrets
+}
+
+func scrub(s string, secrets []string) string {
+	for _, v := range secrets {
+		s = strings.ReplaceAll(s, v, RedactedValue)
+	}
+	return s
 }
 
 // readRequestBody returns a copy of the JSON request body without consuming
@@ -181,7 +201,7 @@ func isJSON(res *http.Response) bool {
 
 // endJSON reads a non-streaming response, restores the body for the SDK and
 // ends the span with the response attributes.
-func (c *config) endJSON(reqCtx context.Context, span trace.Span, res *http.Response) {
+func (c *config) endJSON(reqCtx context.Context, span trace.Span, res *http.Response, op operation, secrets []string) {
 	if res.Body == nil || !isJSON(res) {
 		span.End()
 		return
@@ -196,15 +216,16 @@ func (c *config) endJSON(reqCtx context.Context, span trace.Span, res *http.Resp
 	}
 	res.Body = io.NopCloser(bytes.NewReader(b))
 	acc := newAccumulator()
-	acc.addCompletion(b)
+	acc.addJSON(b, op)
 	span.SetAttributes(c.tc.Filter(acc.attributes(c.tc))...)
+	setResponseError(span, acc.streamErr, c.tc, op, secrets)
 	span.End()
 }
 
 // endHTTPError ends the span for a 4xx/5xx response. The error type and code
 // are kept; the API's error message only while inputs and outputs are both
 // captured.
-func (c *config) endHTTPError(span trace.Span, res *http.Response) {
+func (c *config) endHTTPError(span trace.Span, res *http.Response, secrets []string) {
 	var b []byte
 	if res.Body != nil {
 		orig := res.Body
@@ -221,7 +242,7 @@ func (c *config) endHTTPError(span trace.Span, res *http.Response) {
 		desc += " " + e.Code
 	}
 	attrs := []attribute.KeyValue{attribute.String(ErrorType, errType)}
-	if msg := truncate(e.Message, maxErrorMessage); msg != "" {
+	if msg := truncate(scrub(e.Message, secrets), maxErrorMessage); msg != "" {
 		attrs = append(attrs, attribute.String(ErrorMessage, msg))
 		if c.tc.errorMessageAllowed() {
 			desc += ": " + msg

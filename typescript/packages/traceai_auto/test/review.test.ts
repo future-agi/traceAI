@@ -138,3 +138,19 @@ test.each(["application-error", "iterator-exception", "exact-content-length", "e
     if (mode !== "eof") expect(cancel).toHaveBeenCalledWith(mode === "iterator-exception" ? undefined : failure);
   } finally { hook.remove(); globalThis.fetch = original; }
 });
+test.each([
+  ["a complete [DONE] event", "data: [DONE]\n\n", false],
+  ["a complete [DONE] event with CRLF", "data: [DONE]\r\n\r\n", false],
+  ["an unterminated [DONE] line", "data: [DONE]\n", true],
+  ["an event that only mentions [DONE]", 'data: {"choices":[{"delta":{"content":" [DONE]"}}]}\n\n', true],
+])("a client that stops reading after %s", async (_name, tail, incomplete) => {
+  const original = globalThis.fetch, spans: any[] = [], parts = ['data: {"choices":[{"delta":{"content":"answer"}}]}\n\n', tail].map(part => Buffer.from(part));
+  globalThis.fetch = jest.fn(async () => new Response(new ReadableStream({ pull(c) { const part = parts.shift(); if (part) c.enqueue(part); } }, { highWaterMark: 0 }), { headers: { "content-type": "text/event-stream; charset=utf-8" } }));
+  const hook = createFetchHook(4096, span => spans.push(span), { active: () => undefined, skip: () => false, run: (_p, work) => work() });
+  try {
+    const reader = (await fetch(openai, { method: "POST", body: '{"messages":[]}' })).body!.getReader();
+    await reader.read(); await reader.read(); await reader.cancel();
+    expect(spans).toHaveLength(1); expect(spans[0].attributes["output.value"]).toContain("answer");
+    expect(spans[0].attributes["traceai.wire.incomplete"]).toBe(incomplete ? true : undefined);
+  } finally { hook.remove(); globalThis.fetch = original; }
+});

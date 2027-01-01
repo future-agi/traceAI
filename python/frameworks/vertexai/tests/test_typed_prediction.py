@@ -107,8 +107,9 @@ def predict():
 )
 def test_typed_content(predict, sdk, asynchronous, instances, accepted):
     attrs = predict(sdk, instances, asynchronous=asynchronous)
-    assert attrs.get(_wrapper.INPUT_VALUE) == "\n".join(accepted.values())
-    assert attrs.get(_wrapper.INPUT_MIME_TYPE) == "text/plain"
+    assert json.loads(attrs[_wrapper.INPUT_VALUE]) == {
+        "endpoint": "synthetic", "instances": instances, "parameters": {"other": 17},
+    }
     for idx in range(len(instances)):
         prefix = f"{_wrapper.GEN_AI_INPUT_MESSAGES}.{idx}"
         text, role = (

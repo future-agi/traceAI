@@ -5,7 +5,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.warning("ai-evaluation is not installed, please install it to trace protect")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
     pass
 from fi_instrumentation import FITracer, TraceConfig
@@ -48,18 +48,18 @@ class VertexAIInstrumentor(BaseInstrumentor):  # type: ignore
 
         for method in (gapic.method.wrap_method, gapic.method_async.wrap_method):
             wrap_function_wrapper(
-                module=method.__module__,
-                name=method.__name__,
-                wrapper=lambda f, _, args, kwargs: _Wrapper(tracer, config)(
+                method.__module__,
+                method.__name__,
+                lambda f, _, args, kwargs: _Wrapper(tracer, config)(
                     f(*args, **kwargs)
                 ),
             )
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer),
             )
         else:
             self._original_protect = None

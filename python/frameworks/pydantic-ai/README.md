@@ -24,9 +24,13 @@ result = agent.run_sync('What is the capital of France?')
 print(result.output)
 ```
 
+## One instrumentor per model call
+
+This package already records every chat model call Pydantic AI makes, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted twice in the trace. Embedding calls are recorded only by the provider's instrumentor. Use `PydanticAIInstrumentor` for an application that calls its models through Pydantic AI, and the provider's instrumentor for one that calls the provider directly.
+
 ## Features
 
-- **Agent Run Tracing**: Automatic tracing for `run()`, `run_sync()`, and `run_stream()` methods
+- **Agent Run Tracing**: Automatic tracing for `run()`, `run_sync()`, `run_stream()`, and `iter()` methods
 - **Tool Call Tracking**: Traces tool function executions with inputs and outputs
 - **Model Attribution**: Automatic detection of model provider (OpenAI, Anthropic, Google, etc.)
 - **Usage Metrics**: Token usage tracking (input, output, total)
@@ -85,6 +89,12 @@ from traceai_pydantic_ai import instrument_pydantic_ai
 # Use Pydantic AI's built-in OTEL (via Agent.instrument_all())
 instrument_pydantic_ai(use_builtin=True)
 ```
+
+### Hiding Content
+
+Prompts, answers, and tool arguments and results are recorded. `FI_HIDE_INPUTS=true` and `FI_HIDE_OUTPUTS=true` hide them.
+
+`FI_HIDE_OUTPUTS` hides the result of a tool on the tool's own span. The next model call receives this result as input, so set `FI_HIDE_INPUTS` as well to hide it there.
 
 ## Examples
 
@@ -164,7 +174,7 @@ class CityInfo(BaseModel):
     country: str
     population: int
 
-agent = Agent('openai:gpt-4o', result_type=CityInfo)
+agent = Agent('openai:gpt-4o', output_type=CityInfo)
 result = agent.run_sync('Tell me about Paris')
 
 city = result.output
@@ -205,7 +215,7 @@ class RAGResponse(BaseModel):
     sources: List[str] = Field(description="Source documents used")
     confidence: float = Field(description="Confidence score 0-1")
 
-agent = Agent('openai:gpt-4o', result_type=RAGResponse)
+agent = Agent('openai:gpt-4o', output_type=RAGResponse)
 
 @agent.tool
 def search_documents(ctx: RunContext, query: str) -> str:
@@ -302,13 +312,13 @@ except Exception as e:
 |-----------|-------------|
 | `pydantic_ai.span_kind` | Type of span (agent_run, tool_call, stream) |
 | `pydantic_ai.run.id` | Unique identifier for the run |
-| `pydantic_ai.run.method` | Method used (run, run_sync, run_stream) |
+| `pydantic_ai.run.method` | Method used (run, run_sync, run_stream, iter) |
 | `pydantic_ai.run.prompt` | Input prompt |
 | `pydantic_ai.run.result` | Output result |
 | `pydantic_ai.run.is_structured` | Whether output is structured |
 | `pydantic_ai.run.message_history_length` | Number of messages in history |
 | `pydantic_ai.agent.name` | Agent name (if set) |
-| `pydantic_ai.agent.instructions` | Agent instructions |
+| `pydantic_ai.agent.instructions` | Instructions given to the agent as text (the first 500 characters), without those that a function returns |
 | `pydantic_ai.agent.result_type` | Expected result type |
 | `gen_ai.request.model` | Model name |
 | `gen_ai.system` | Model provider |
@@ -398,9 +408,8 @@ from fi_instrumentation import register
 from fi_instrumentation.fi_types import ProjectType
 from traceai_pydantic_ai import PydanticAIInstrumentor
 
-# Register with FutureAGI
+# Register with FutureAGI. The keys come from FI_API_KEY and FI_SECRET_KEY in the environment.
 trace_provider = register(
-    api_key="your-api-key",
     project_type=ProjectType.OBSERVE,
     project_name="my-pydantic-ai-app",
 )
@@ -440,8 +449,8 @@ The `examples/` directory contains ready-to-run scripts:
 
 ## Requirements
 
-- Python >= 3.9
-- pydantic-ai >= 0.0.1
+- Python >= 3.10
+- pydantic-ai >= 0.0.1, or pydantic-ai-slim >= 0.0.6a1 on its own
 - opentelemetry-api >= 1.0.0
 - opentelemetry-sdk >= 1.0.0
 

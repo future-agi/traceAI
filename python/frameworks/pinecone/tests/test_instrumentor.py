@@ -37,6 +37,14 @@ def endpoint():
             response = {"code": 3, "message": "invalid query"} if state["error"] else responses[self.path]
             self.wfile.write(json.dumps(response).encode())
 
+        def do_GET(self):
+            requests.append((self.path, None))
+            assert self.path.startswith("/vectors/fetch"), self.path
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"vectors": {"vec1": {"id": "vec1", "values": [0.1, 0.2, 0.3]}}, "namespace": "test-ns"}).encode())
+
         def log_message(self, *args):
             pass
 
@@ -100,6 +108,7 @@ class TestPineconeQuery:
         assert endpoint[1][0][1]["vector"] == [0.1, 0.2, 0.3]
         span, = in_memory_span_exporter.get_finished_spans()
         assert span.name == "pinecone query"
+        assert span.attributes["gen_ai.span.kind"] == "VECTOR_DB"
         assert span.attributes["db.system"] == "pinecone"
         assert span.attributes["db.operation.name"] == "query"
         assert span.attributes["db.vector.results.count"] == 1

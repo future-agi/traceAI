@@ -88,6 +88,75 @@ public final class ToolApp {
         @Override public String call(String toolInput, ToolContext toolContext) { return super.call(toolInput, toolContext); }
     }
 
+    static final String LOGIN_ARGS = "{\"note\":\"log in with password=SeedArg55Qx\"}", LOGIN_RESULT = "Account(user=ann, password=SeedResult55Qx)";
+    static final String LOGIN_DESCRIPTION = "Reads orders with password=SeedDescription55Qx";
+    static final String NO_DRIVER = "No suitable driver found for jdbc:mysql://db.example.com/shop?user=ann&password=SeedCause55Qx";
+    /** The last failure a login tool threw. */
+    static Throwable loginFailure;
+    /** What a tool that uses a database does: "printed" returns an object's printed form, "direct" fails without a JDBC driver, with the
+     *  driver manager's exception, whose message quotes the address, and "orders" wraps that exception. */
+    static String login(String tool) {
+        if (tool.equals("printed")) return LOGIN_RESULT;
+        try { return "" + java.sql.DriverManager.getConnection("jdbc:mysql://db.example.com/shop?user=ann&password=SeedCause55Qx"); }
+        catch (java.sql.SQLException noDriver) {
+            loginFailure = tool.equals("direct") ? noDriver : new IllegalStateException("Failed to obtain JDBC Connection", noDriver);
+            throw ToolApp.<RuntimeException>unchecked(loginFailure);
+        }
+    }
+    @SuppressWarnings("unchecked") private static <E extends Throwable> E unchecked(Throwable error) throws E { throw (E)error; }
+    public static final class LoginExecutor implements ToolExecutor {
+        @Override public String execute(ToolExecutionRequest request, Object memoryId) { return login(request.name()); }
+    }
+    public static final class LoginCallback implements ToolCallback {
+        final String name;
+        LoginCallback(String name) { this.name = name; }
+        @Override public ToolDefinition getToolDefinition() {
+            return new ToolDefinition() { @Override public String name() { return name; } @Override public String description() { return LOGIN_DESCRIPTION; } };
+        }
+        @Override public String call(String toolInput) { return call(toolInput, null); }
+        @Override public String call(String toolInput, ToolContext toolContext) { return login(name); }
+    }
+    /** Runs the login tools through both libraries' types and prints whether the application got its own result and exception. */
+    static void logins() {
+        for (String tool : new String[]{"printed", "orders", "direct"}) for (boolean spring : new boolean[]{false, true}) {
+            boolean unchanged;
+            try {
+                String result = spring ? new LoginCallback(tool).call(LOGIN_ARGS)
+                    : new LoginExecutor().execute(new ToolExecutionRequest("call password=SeedId55Qx", tool, LOGIN_ARGS), null);
+                unchanged = tool.equals("printed") && result == LOGIN_RESULT;
+            } catch (Exception error) {
+                unchanged = error == loginFailure && (tool.equals("direct") ? error : error.getCause()).getMessage().equals(NO_DRIVER);
+            }
+            System.out.println("UNCHANGED=" + unchanged);
+        }
+    }
+
+    /** The {@code @Tool} methods of a LangChain4j application. */
+    public static final class LoginTools {
+        public String printed(String arguments) { return login("printed"); }
+        public String direct(String arguments) { return login("direct"); }
+    }
+    /** A result as {@code executeWithContext} returns it: the text, and whether the tool failed. */
+    public record ContextResult(boolean isError, String resultText) {}
+    /** A newer LangChain4j-style executor: execute delegates to executeWithContext, which says in its result that the tool failed. */
+    public static final class ContextExecutor implements ToolExecutor {
+        public ContextResult executeWithContext(ToolExecutionRequest request, java.util.Map<String, Object> context) {
+            try { return new ContextResult(false, login(request.name())); } catch (Exception error) { return new ContextResult(true, error.getMessage()); }
+        }
+        @Override public String execute(ToolExecutionRequest request, Object memoryId) { return executeWithContext(request, Map.of()).resultText(); }
+    }
+    /** Runs "printed" and then "direct" through the executors that make a tool's exception its result, each as the library calls it. */
+    static void caught() throws Exception {
+        for (String tool : new String[]{"printed", "direct"}) {
+            ToolExecutionRequest request = new ToolExecutionRequest("call-9", tool, LOGIN_ARGS);
+            String expected = tool.equals("printed") ? LOGIN_RESULT : NO_DRIVER;
+            var method = LoginTools.class.getMethod(tool, String.class);
+            System.out.println("UNCHANGED=" + expected.equals(new dev.langchain4j.service.tool.DefaultToolExecutor(new LoginTools(), method).execute(request, null)));
+            System.out.println("UNCHANGED=" + expected.equals(new ContextExecutor().execute(request, null)));
+            System.out.println("UNCHANGED=" + expected.equals(new ContextExecutor().executeWithContext(request, Map.of()).resultText()));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String scenario = args[0];
         SpanExporter printer = new SpanExporter() {
@@ -120,6 +189,10 @@ public final class ToolApp {
                     System.out.println("SPRING_TWO=" + new WrapperSubclass(callback, provider.get("wrapper")).call(ARGS, new ToolContext(Map.of())));
                 } else if (scenario.equals("recursive_two_arg")) {
                     System.out.println("SPRING_ONE=" + new RecursiveTwoArgCallback().call(ARGS));
+                } else if (scenario.equals("logins")) {
+                    logins();
+                } else if (scenario.equals("caught")) {
+                    caught();
                 } else if (scenario.equals("hostile_equals")) {
                     System.out.println("SPRING_ONE=" + new HostileEquals().call(ARGS));
                 } else if (scenario.startsWith("native_")) {

@@ -17,6 +17,7 @@ Welcome to the traceAI documentation. This guide covers installation, configurat
 - [TraceConfig](configuration/trace-config.md) - Privacy and data redaction settings
 - [Environment Variables](configuration/environment-variables.md) - All configuration options
 - [Evaluation Tags](configuration/eval-tags.md) - AI evaluation system
+- [OTel Collector Fan-Out & Contact Sampling](configuration/otel-collector-jaeger-fanout.md) - Fan-out next to Jaeger with contact-consistent tail sampling
 
 ### Python SDK
 - [Core Concepts](python/core-concepts.md) - Understanding fi_instrumentation

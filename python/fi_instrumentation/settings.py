@@ -1,12 +1,13 @@
 import logging
 import os
+import secrets
 import urllib
-import uuid
 from re import compile
 from typing import Any, Dict, List, Optional
 
 import requests
 from opentelemetry.sdk.trace.id_generator import IdGenerator
+from opentelemetry.trace import INVALID_SPAN_ID, INVALID_TRACE_ID
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,45 @@ def get_env_traces_endpoint() -> Optional[str]:
 
 
 def get_env_grpc_collector_endpoint() -> Optional[str]:
-    return os.getenv("FI_GRPC_URL", "https://grpc.futureagi.com")
+    """The gRPC endpoint: FI_GRPC_URL, else the Future AGI cloud's when no other host is named.
+
+    None when FI_GRPC_URL is not set and FI_BASE_URL or FI_TRACES_URL names a host other than
+    api.futureagi.com: the gRPC address of that host is not known, and its spans and keys must
+    not go to another host.
+    """
+    return grpc_endpoint_beside(os.getenv("FI_BASE_URL"), os.getenv("FI_TRACES_URL"))
+
+
+def grpc_endpoint_beside(*addresses: Optional[str]) -> Optional[str]:
+    """FI_GRPC_URL, else the default endpoint, or None when one of the HTTP *addresses* names another host."""
+    explicit = os.getenv("FI_GRPC_URL")
+    if explicit is not None:
+        return explicit
+    return "https://grpc.futureagi.com" if other_host(*addresses) is None else None
+
+
+def other_host(*addresses: Optional[str]) -> Optional[str]:
+    """The host of the first address that is not api.futureagi.com, as written."""
+    for address in addresses:
+        address = (address or "").strip()
+        if not address:
+            continue
+        try:
+            host = urllib.parse.urlsplit(address if "//" in address else f"//{address}").hostname
+        except ValueError:
+            host = None
+        if (host or "").rstrip(".") != "api.futureagi.com":
+            return host or "an address that cannot be read"
+    return None
+
+
+def grpc_off_message(host: str) -> str:
+    """Why no spans go out over gRPC. TypeScript and C# print the same text."""
+    return (
+        f"gRPC export is off: FI_BASE_URL or FI_TRACES_URL names another host ({host}) and FI_GRPC_URL is not set. "
+        "No spans are sent over gRPC. Set FI_GRPC_URL to the gRPC address of your Future AGI server, "
+        "or use HTTP export, which works without it."
+    )
 
 
 def get_env_project_name() -> str:
@@ -81,6 +120,11 @@ def parse_env_headers(s: str) -> Dict[str, str]:
         match = _HEADER_PATTERN.fullmatch(header.strip())
         if not match:
             parts = header.split("=", 1)
+            if len(parts) != 2:
+                logger.warning(
+                    "Header format invalid (missing '='): skipping malformed header entry"
+                )
+                continue
             name, value = parts
             encoded_header = f"{urllib.parse.quote(name)}={urllib.parse.quote(value)}"
             match = _HEADER_PATTERN.fullmatch(encoded_header.strip())
@@ -93,7 +137,8 @@ def parse_env_headers(s: str) -> Dict[str, str]:
                 continue
             logger.warning(
                 "Header values in environment variables should be URL encoded, attempting to "
-                "URL encode header: {name}: ****"
+                "URL encode header: %s: ****",
+                name,
             )
 
         name, value = header.split("=", 1)
@@ -105,15 +150,25 @@ def parse_env_headers(s: str) -> Dict[str, str]:
 
 
 class UuidIdGenerator(IdGenerator):
+    """Generate non-zero uniformly random 128-bit trace IDs and 64-bit span IDs.
+
+    RFC 4122 UUIDv4 strings pin bits 62..63 of the low 64 bits to ``0b10``
+    (nibble ``0x8..0xb``), placing every trace ID's ratio in ``[0.500, 0.750)``
+    and breaking OpenTelemetry ``TraceIdRatioBased`` sampling. Drawing full
+    random bit widths via ``secrets.randbits`` keeps the low 64 bits uniformly
+    distributed across ``[0, 2^64)`` while remaining compatible with 128-bit
+    UUID formatting helpers.
+    """
+
     def generate_trace_id(self) -> int:
-        # Generate a 32-character UUID trace ID (128-bit hexadecimal string)
-        uuid_trace_id = uuid.uuid4().hex
-        return int(uuid_trace_id, 16)
+        while (trace_id := secrets.randbits(128)) == INVALID_TRACE_ID:
+            continue
+        return trace_id
 
     def generate_span_id(self) -> int:
-        # Generate a 16-character span ID (64-bit hexadecimal string)
-        uuid_span_id = uuid.uuid4().hex[:16]
-        return int(uuid_span_id, 16)
+        while (span_id := secrets.randbits(64)) == INVALID_SPAN_ID:
+            continue
+        return span_id
 
 
 def get_custom_eval_template(
@@ -130,7 +185,11 @@ def get_custom_eval_template(
         base_url = get_env_collector_endpoint()
 
     url = f"{base_url}/tracer/custom-eval-config/get_custom_eval_by_name/"
-    from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys
+    from fi_instrumentation.otel import (
+        _guard_future_agi_request,
+        _post_with_keys,
+        _setup_error_text,
+    )
 
     send_keys = _guard_future_agi_request(url, allow=allow_insecure_http, base=base_url, from_env=from_env)
 
@@ -150,4 +209,4 @@ def get_custom_eval_template(
         response.raise_for_status()
         return response.json().get("result", {})
     except Exception as e:
-        raise ValueError(f"Failed to check custom eval template: {e}")
+        raise ValueError(f"Failed to check custom eval template: {_setup_error_text(e)}")

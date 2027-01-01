@@ -34,7 +34,7 @@ test("shared redaction protects normalized sensitive-key aliases, nested objects
   ]) {
     const serialized = JSON.stringify(clean);
     assert.match(serialized, /public/);
-    assert.match(serialized, /\[REDACTED\]/);
+    assert.match(serialized, /<redacted>/);
     assert.ok(!serialized.includes("SYNTHETIC_PRIVATE_VALUE_"));
   }
   assert.equal(redact("ordinary output"), "ordinary output");

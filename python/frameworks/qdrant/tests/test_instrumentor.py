@@ -1,6 +1,7 @@
 """Offline contracts using the real Qdrant in-memory client."""
 
 import pytest
+from fi_instrumentation import using_attributes
 from opentelemetry.trace import StatusCode
 from qdrant_client import QdrantClient, models
 
@@ -22,6 +23,18 @@ def insert(client):
         collection_name="documents",
         points=[models.PointStruct(id=1, vector=[1.0, 0.0, 0.0], payload={"text": "document"})],
     )
+
+
+def test_span_kind_and_context_attributes(client, in_memory_span_exporter):
+    with using_attributes(session_id="chat-42", user_id="user-7", metadata={"tier": "pro"}):
+        insert(client)
+    insert(client)
+    inside, outside = in_memory_span_exporter.get_finished_spans()
+    assert inside.attributes["gen_ai.span.kind"] == outside.attributes["gen_ai.span.kind"] == "VECTOR_DB"
+    assert inside.attributes["session.id"] == "chat-42"
+    assert inside.attributes["user.id"] == "user-7"
+    assert inside.attributes["metadata"] == '{"tier": "pro"}'
+    assert "session.id" not in outside.attributes
 
 
 class TestQdrantInstrumentor:

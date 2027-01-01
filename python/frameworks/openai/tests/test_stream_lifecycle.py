@@ -180,19 +180,27 @@ def test_close_failure_preserves_exception_and_finishes(
     tracing, base_url, use_async, close_method, monkeypatch,
 ):
     error = RuntimeError("synthetic close failure")
-    calls = []
+    sdk_close_calls = []
+    response_close_calls = []
 
     if use_async:
         async def fail_close():
-            calls.append(True)
+            response_close_calls.append(True)
             raise error
 
         async def run():
             async with client(streaming, base_url, True) as sdk:
                 stream = await sdk.chat.completions.create(**ARGS, stream=True)
                 await stream.__anext__()
+                orig_close = stream.__wrapped__.close
+
+                async def tracked_close():
+                    sdk_close_calls.append(True)
+                    await orig_close()
+
                 with monkeypatch.context() as patch:
                     # Fail the SDK stream's own HTTP response; stream.response is a close-tracking proxy.
+                    patch.setattr(stream.__wrapped__, "close", tracked_close)
                     patch.setattr(stream.__wrapped__.response, "aclose", fail_close)
                     with pytest.raises(RuntimeError) as caught:
                         await getattr(stream, close_method)()
@@ -202,20 +210,30 @@ def test_close_failure_preserves_exception_and_finishes(
         asyncio.run(run())
     else:
         def fail_close():
-            calls.append(True)
+            response_close_calls.append(True)
             raise error
 
         with client(streaming, base_url) as sdk:
             stream = sdk.chat.completions.create(**ARGS, stream=True)
             next(stream)
+            orig_close = stream.__wrapped__.close
+
+            def tracked_close():
+                sdk_close_calls.append(True)
+                orig_close()
+
             with monkeypatch.context() as patch:
                 # Fail the SDK stream's own HTTP response; stream.response is a close-tracking proxy.
+                patch.setattr(stream.__wrapped__, "close", tracked_close)
                 patch.setattr(stream.__wrapped__.response, "close", fail_close)
                 with pytest.raises(RuntimeError) as caught:
                     stream.close()
                 assert caught.value is error
             stream.close()
-    assert calls == [True]
+    assert sdk_close_calls == [True]
+    # OpenAI >=3.73 internally retries response.aclose() when closing the paused
+    # async stream generator, so assert the response close hook ran at least once.
+    assert response_close_calls
     span = only_span(tracing, StatusCode.ERROR)
     assert sum(event.name == "exception" for event in span.events) == 1
 
@@ -334,29 +352,38 @@ def test_cancel_stream_iteration_finishes_before_close(tracing, base_url, hide_e
 def test_cancel_async_close_finishes(tracing, base_url, close_method):
     async def run():
         closing = asyncio.Event()
+        release = asyncio.Event()
 
         class SlowCloseBody(http.AsyncByteStream):
             async def __aiter__(self):
                 yield CHUNK_BYTES
 
             async def aclose(self):
+                # httpx2 >= 2.17 lets a cancelled Response.aclose() run again, and asyncio.run's
+                # shutdown of the SDK's stream generators does so. Only the first close blocks,
+                # or that retry waits forever.
+                if closing.is_set():
+                    return
                 closing.set()
-                await asyncio.Event().wait()
+                await release.wait()
 
         def handler(_):
             return http.Response(
                 200, headers={"content-type": "text/event-stream"}, stream=SlowCloseBody(),
             )
 
-        async with client(handler, base_url, True) as sdk:
-            stream = await sdk.chat.completions.create(**ARGS, stream=True)
-            await stream.__anext__()
-            task = asyncio.create_task(getattr(stream, close_method)())
-            await asyncio.wait_for(closing.wait(), 2)
-            task.cancel("synthetic close cancellation")
-            with cancelled("synthetic close cancellation"):
-                await task
-            assert task.cancelled()
-            only_span(tracing, StatusCode.ERROR)
+        try:
+            async with client(handler, base_url, True) as sdk:
+                stream = await sdk.chat.completions.create(**ARGS, stream=True)
+                await stream.__anext__()
+                task = asyncio.create_task(getattr(stream, close_method)())
+                await asyncio.wait_for(closing.wait(), 2)
+                task.cancel("synthetic close cancellation")
+                with cancelled("synthetic close cancellation"):
+                    await task
+                assert task.cancelled()
+                only_span(tracing, StatusCode.ERROR)
+        finally:
+            release.set()
     asyncio.run(run())
     only_span(tracing, StatusCode.ERROR)

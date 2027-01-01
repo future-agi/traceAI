@@ -525,7 +525,8 @@ function getFinishReasonAttributes(result: GenerateContentResponse): Attributes 
  */
 function getBatchEmbeddingTextAttributes(request: BatchEmbedContentsRequest): Attributes {
   return request.requests.reduce((acc, req, index) => {
-    const text = req.content?.parts?.[0]?.text || '';
+    // The SDK embeds every text part of a request, so record all of them, not only the first.
+    const text = req.content?.parts?.map(part => part?.text ?? '').join('') ?? '';
     acc[`${SemanticConventions.EMBEDDING_EMBEDDINGS}.${index}.${SemanticConventions.EMBEDDING_TEXT}`] = text;
     return acc;
   }, {} as Attributes);

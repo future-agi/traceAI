@@ -271,17 +271,23 @@ func invocationParameters(body map[string]json.RawMessage) (string, bool) {
 	return string(b), err == nil
 }
 
-// sanitizeInputValue returns the request body for input.value. Credentials
-// that a request can carry (the authorization_token of an MCP server) are
-// always replaced with the redaction sentinel, and so is base64 image and
-// document data longer than the configured maximum, or any image data when
-// images are hidden. A body that is not JSON is used as it is.
+// sanitizeInputValue returns the request body for input.value. Fields that can
+// hold credentials (see redactSettings, and the authorization_token of an MCP
+// server) are always replaced with the redaction sentinel, and so is base64
+// image and document data longer than the configured maximum, or any image data
+// when images are hidden. A body that is not JSON is used as it is.
 func sanitizeInputValue(body []byte, cfg TraceConfig) string {
 	var doc any
 	if json.Unmarshal(body, &doc) != nil {
 		return string(body)
 	}
-	if !redactInput(doc, cfg.imageMax(), cfg.HideInputImages) {
+	settings := false
+	if _, isBody := doc.(map[string]any); isBody {
+		settings = redactSettings(doc, false)
+	} else {
+		settings = redactTools(doc)
+	}
+	if !redactInput(doc, cfg.imageMax(), cfg.HideInputImages) && !settings {
 		return string(body)
 	}
 	b, err := json.Marshal(doc)
@@ -295,6 +301,103 @@ func sanitizeInputValue(body []byte, cfg TraceConfig) string {
 // never exported, whatever the TraceConfig says.
 var credentialKeys = []string{"authorization_token"}
 
+// contentKeys are the parts of a request that hold content or a JSON schema:
+// the messages, the input of a tool and the schema of a structured output.
+// redactSettings leaves them alone.
+var contentKeys = map[string]bool{"messages": true, "system": true, "input_schema": true, "input_examples": true, "schema": true}
+
+// credentialSettings are settings whose value is a credential, and
+// connectionSettings are settings with the headers or query parameters of a
+// call, whose names stay. addressSettings are the address of an MCP server. All
+// are compared in lower case without "-" and "_".
+var (
+	credentialSettings = map[string]bool{"apikey": true, "xapikey": true, "authorization": true, "authorizationtoken": true,
+		"accesstoken": true, "authtoken": true, "bearertoken": true, "clientsecret": true, "password": true}
+	connectionSettings = map[string]bool{"headers": true, "extraheaders": true, "defaultheaders": true, "httpheaders": true,
+		"extraquery": true, "defaultquery": true}
+	addressSettings = map[string]bool{"url": true, "serverurl": true}
+)
+
+var settingName = strings.NewReplacer("-", "", "_", "")
+
+// redactSettings walks the settings of a decoded request, not its content, and
+// replaces the values that can hold a credential. The address of an MCP server
+// follows redactAddress. It reports whether it changed anything.
+func redactSettings(v any, mcpServer bool) bool {
+	changed := false
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			name := strings.ToLower(settingName.Replace(k))
+			switch {
+			case contentKeys[k], isEmpty(child):
+			case credentialSettings[name]:
+				t[k] = redactedValue
+				changed = true
+			case connectionSettings[name]:
+				t[k] = redactValues(child)
+				changed = true
+			case mcpServer && addressSettings[name]:
+				if text, ok := child.(string); ok && redactAddress(text) != text {
+					t[k] = redactAddress(text)
+					changed = true
+				}
+			case k == "tools":
+				changed = redactTools(child) || changed
+			default:
+				changed = redactSettings(child, k == "mcp_servers") || changed
+			}
+		}
+	case []any:
+		for _, child := range t {
+			changed = redactSettings(child, mcpServer) || changed
+		}
+	}
+	return changed
+}
+
+// redactTools reads the settings of the MCP servers among the tools. Any other
+// tool describes itself to the model and holds no settings of a call.
+func redactTools(v any) bool {
+	changed := false
+	tools, _ := v.([]any)
+	for _, tool := range tools {
+		if fields, _ := tool.(map[string]any); fields["type"] == "mcp" {
+			changed = redactSettings(fields, true) || changed
+		}
+	}
+	return changed
+}
+
+// redactValues keeps the names of headers or query parameters and replaces
+// their values.
+func redactValues(v any) any {
+	fields, ok := v.(map[string]any)
+	if !ok {
+		return redactedValue
+	}
+	for name, value := range fields {
+		if value != nil && value != "" {
+			fields[name] = redactedValue
+		}
+	}
+	return fields
+}
+
+func isEmpty(v any) bool {
+	switch t := v.(type) {
+	case nil:
+		return true
+	case string:
+		return t == ""
+	case map[string]any:
+		return len(t) == 0
+	case []any:
+		return len(t) == 0
+	}
+	return false
+}
+
 // redactInput walks a decoded JSON value and replaces every credential, and
 // the data of every {"type":"base64","data":...} source that is too long or
 // that belongs to an image when images are hidden. It reports whether it
@@ -304,7 +407,7 @@ func redactInput(v any, max int, hideImages bool) bool {
 	switch t := v.(type) {
 	case map[string]any:
 		for _, k := range credentialKeys {
-			if _, ok := t[k]; ok {
+			if !isEmpty(t[k]) {
 				t[k] = redactedValue
 				changed = true
 			}

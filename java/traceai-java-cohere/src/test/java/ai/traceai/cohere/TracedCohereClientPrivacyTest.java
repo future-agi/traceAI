@@ -6,6 +6,7 @@ import ai.traceai.SemanticConventions;
 import ai.traceai.TraceConfig;
 import com.cohere.api.Cohere;
 import com.cohere.api.core.ClientOptions;
+import com.cohere.api.core.ObjectMappers;
 import com.cohere.api.types.EmbedResponse;
 import com.cohere.api.requests.ChatRequest;
 import com.cohere.api.requests.EmbedRequest;
@@ -149,6 +150,21 @@ class TracedCohereClientPrivacyTest {
             assertThat(span.getEvents().get(0).getAttributes().get(AttributeKey.stringKey("exception.message")))
                 .isEqualTo("private-error");
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rawInputOfEmbedAndRerankHoldsNoCredentialFromAnExtraField(boolean embed) throws Exception {
+        FakeCohere client = new FakeCohere();
+        client.failure = new IllegalStateException("offline");
+        TracedCohereClient traced = traced(client, TraceConfig.builder().build());
+        String extra = ",\"model\":\"m\",\"api_key\":\"tok-1\",\"extra_headers\":{\"X-Team\":\"tok-2\"}}";
+        assertThatThrownBy(() -> {
+            if (embed) traced.embed(ObjectMappers.JSON_MAPPER.readValue("{\"texts\":[\"visible\"]" + extra, EmbedRequest.class));
+            else traced.rerank(ObjectMappers.JSON_MAPPER.readValue("{\"query\":\"visible\",\"documents\":[\"d\"]" + extra, RerankRequest.class));
+        }).hasRootCause(client.failure);
+        String raw = value(otel.getSpans().get(0), SemanticConventions.RAW_INPUT);
+        assertThat(raw).contains("visible", "\"api_key\":\"<redacted>\"", "\"X-Team\":\"<redacted>\"").doesNotContain("tok-");
     }
 
     // Keep provider calls local and deterministic without bytecode instrumentation.

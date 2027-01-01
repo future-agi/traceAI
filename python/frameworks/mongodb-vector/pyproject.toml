@@ -26,7 +26,7 @@ classifiers = [
 
 [tool.poetry.dependencies]
 python = ">3.9,<3.14"
-fi-instrumentation-otel = ">=0.1.11"
+fi-instrumentation-otel = ">=1.1.0"
 pymongo = ">=4.6.0,<5.0"
 opentelemetry-instrumentation-pymongo = ">=0.59b0,<0.67"
 

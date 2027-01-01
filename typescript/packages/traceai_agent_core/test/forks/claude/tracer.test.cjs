@@ -5,6 +5,7 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const otel = require("@opentelemetry/api");
+const { BasicTracerProvider } = require("@opentelemetry/sdk-trace-base");
 const c = require("../../../dist/src/index.js");
 async function fixture(t, respond) {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "fi-tracer-"));
@@ -340,4 +341,32 @@ test("multiple slow batches share one shutdown deadline, not five seconds each",
   assert.equal(tracer.state.dropped, 86);
   assert.equal(tracer.state.lastError, "SHUTDOWN_BUDGET");
   assert.equal(tracer.state.pending, 0);
+});
+
+test("a policy check cut off by the shared shutdown deadline is a budget loss, not a revocation", async (t) => {
+  const f = await fixture(t);
+  let checks = 0;
+  const processor = new c.BoundedSpanProcessor(f.config, undefined, () => {
+    checks++;
+    return new Promise(() => {});
+  });
+  const provider = new BasicTracerProvider({ spanProcessors: [processor] });
+  for (let i = 0; i < 3; i++)
+    provider.getTracer("test").startSpan(`queued-${i}`).end();
+  // Reproduce the clock skew deterministically: the wall clock reads close to the
+  // shutdown deadline while the drain's own abort timer (real, ~4750 ms) has not
+  // fired. Only the policy check's timer (~250 ms) can expire first.
+  const realNow = Date.now.bind(Date);
+  let skew = 0;
+  const now = t.mock.method(Date, "now", () => realNow() + skew);
+  const closing = processor.shutdown(5000);
+  skew = 4500;
+  await closing;
+  now.mock.restore();
+  assert.equal(checks, 1);
+  assert.equal(spans(f).length, 0);
+  assert.equal(processor.state.exported, 0);
+  assert.equal(processor.state.dropped, 3);
+  assert.equal(processor.state.pending, 0);
+  assert.equal(processor.state.lastError, "SHUTDOWN_BUDGET");
 });

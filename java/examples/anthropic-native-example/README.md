@@ -23,9 +23,12 @@ Do not combine native tracing with `TracedAnthropicClient`. The released `com.fu
 
 ## Server-tool billing
 
-Native spans do not record Anthropic's `usage.server_tool_use.web_search_requests` or `web_fetch_requests` counts. Cost views based on these spans may under-report server-tool charges even though token and cache usage are recorded.
+`AnthropicTracingExample.java` registers `AnthropicServerToolUsageInterceptor.create()` on the native `AnthropicOkHttpClient` builder. The interceptor enriches the SDK's single `anthropic.messages.create` span with structured `long` attributes when Anthropic returns `usage.server_tool_use`:
 
-There is no traceAI Java tracing route that currently exports these counts as structured billing metrics. The retained wrapper is not a workaround: raw response capture is not a billing metric and requires exporting response content. Keep native tracing as the only request-span owner, and use Anthropic's usage and billing records to reconcile server-tool charges rather than relying on span-based cost totals. Track support in [the server-tool billing follow-up](https://github.com/future-agi/traceAI/issues/584).
+- `anthropic.usage.server_tool_use.web_search_requests`
+- `anthropic.usage.server_tool_use.web_fetch_requests`
+
+Both attributes are recorded in `METADATA_ONLY` mode without exporting prompt or response content, without adding a second request span, and preserving absent versus `0` counts across sync, async, and streaming responses. Downstream cost-view mapping for these attributes is verified separately.
 
 ## Contract tests
 

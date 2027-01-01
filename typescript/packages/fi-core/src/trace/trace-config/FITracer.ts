@@ -18,7 +18,7 @@ import {
   import { generateTraceConfig } from "./traceConfig";
   import { getAttributesFromContext, getSession } from "../contextAttributes";
   import { type PrivacyHints, rememberSessionIdentity } from "../../privacy-runtime";
-  import { privacyFilter, rememberAuthoredRedactions, rememberFITracerSpan, rememberProjectedAttributeDrops } from "../../export-privacy";
+  import { privacyFilter, rememberAuthoredRedactions, rememberChangedPrompt, rememberFITracerSpan, rememberProjectedAttributeDrops } from "../../export-privacy";
   import { projectAttributes, tracerAttributeLimit } from "../../attribute-projection";
   
   /**
@@ -211,7 +211,7 @@ import {
       context: Context | undefined,
       sessionId?: string,
     ): FISpan {
-      const attributes = { ...contextAttributes, ...options?.attributes };
+      const attributes: Attributes = { ...contextAttributes, ...options?.attributes };
       // Exact-secret/media/hide sanitization precedes SDK count/value limits.
       // Otherwise truncation can turn a known credential into an unknown prefix.
       let startAttributes: Attributes | undefined;
@@ -247,6 +247,7 @@ import {
       // Only spans made here export session and user grouping keys as set.
       try { rememberFITracerSpan(span.spanContext()); }
       catch { /* Without the mark the span keeps the stricter credential name rule. */ }
+      rememberChangedPrompt(span.spanContext(), authoredStart, startAttributes ?? {});
       // Auto only: bind the NUMBER of start values FI withheld or changed to the
       // export lineage. Nothing is written to, or replayed from, native storage.
       if (this.autoDestination) {

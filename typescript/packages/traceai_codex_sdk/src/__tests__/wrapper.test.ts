@@ -671,6 +671,40 @@ describe("context", () => {
       context.disable();
     }
   });
+
+  it("with an app session, the turn and every child carry the thread id as the conversation id", async () => {
+    const manager = new StackContextManager();
+    context.setGlobalContextManager(manager);
+    try {
+      const { mod, exporter } = setup();
+      const thread = new mod.Codex([scripted(toolTurn())]).startThread();
+      await context.with(setSession(context.active(), { sessionId: "app-session" }), () => thread.run("go"));
+      const spans = exporter.getFinishedSpans();
+      const turn = one(spans, "codex.turn");
+      expect(spans.length).toBeGreaterThan(1);
+      for (const span of spans) {
+        expect(span.spanContext().traceId).toBe(turn.spanContext().traceId);
+        expect(span.attributes["gen_ai.conversation.id"]).toBe(THREAD_ID);
+        expect(span.attributes["session.id"]).toBe("app-session");
+      }
+    } finally {
+      context.disable();
+    }
+  });
+
+  it("without an app session, the turn and every child carry the thread id as session and conversation id", async () => {
+    const { mod, exporter } = setup();
+    const thread = new mod.Codex([scripted(toolTurn())]).startThread();
+    await thread.run("go");
+    const spans = exporter.getFinishedSpans();
+    const turn = one(spans, "codex.turn");
+    expect(spans.length).toBeGreaterThan(1);
+    for (const span of spans) {
+      expect(span.spanContext().traceId).toBe(turn.spanContext().traceId);
+      expect(span.attributes["gen_ai.conversation.id"]).toBe(THREAD_ID);
+      expect(span.attributes["session.id"]).toBe(THREAD_ID);
+    }
+  });
 });
 
 describe("tracing never breaks the SDK", () => {

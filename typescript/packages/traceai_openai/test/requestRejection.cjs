@@ -21,7 +21,7 @@ const { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } = requi
 const [endpoint, mode, traced] = process.argv.slice(2);
 const describe = error => ({ name: error.name, message: error.message, status: error.status, code: error.code });
 const events = [];
-if (mode !== 'default-exit') process.on('unhandledRejection', error => events.push(describe(error)));
+if (!['default-exit', 'unhandled-chain'].includes(mode)) process.on('unhandledRejection', error => events.push(describe(error)));
 const pause = () => new Promise(resolve => setTimeout(resolve, 80));
 const errorBody = { error: { message: 'synthetic request failure', type: 'invalid_request_error', code: 'offline_failure' } };
 const body = endpoint === 'chat'
@@ -58,10 +58,12 @@ async function main() {
   assert.ok(promise instanceof Promise);
   for (const helper of ['withResponse', 'asResponse', '_thenUnwrap']) assert.equal(typeof promise[helper], 'function');
   let caught = null, sameError = null;
-  if (['awaited', 'then', 'catch', 'finally', 'withResponse', 'asResponse', 'unwrap'].includes(mode)) {
+  if (mode === 'unhandled-chain') promise.then(() => {});
+  if (['awaited', 'late', 'then', 'catch', 'finally', 'withResponse', 'asResponse', 'unwrap'].includes(mode)) {
     let first;
+    if (mode === 'late') await pause();
     try {
-      if (mode === 'awaited') await promise;
+      if (mode === 'awaited' || mode === 'late') await promise;
       else if (mode === 'unwrap') await promise._thenUnwrap(value => value).withResponse();
       else await promise[mode]();
     } catch (error) { first = error; caught = describe(error); }

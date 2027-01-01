@@ -1,13 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   ROOT_CONTEXT,
+  SpanKind,
+  type Attributes,
   SpanStatusCode,
   trace,
   type Span,
   type SpanContext,
   type TimeInput,
 } from "@opentelemetry/api";
-import { FITracer, FITracerProvider, ProjectType } from "@traceai/fi-core";
+import { FITracer, FITracerProvider, ProjectType, generateTraceConfig } from "@traceai/fi-core";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { SemanticConventions as SC } from "@traceai/fi-semantic-conventions";
 import {
@@ -24,8 +26,9 @@ import {
   opaqueId,
 } from "./identity.js";
 import { normalizeUsage, type Counters, type UsagePlan } from "./usage.js";
-import { redact } from "./privacy.js";
+import { createContentBuffer, createContentSanitizer } from "./content.js";
 import { contentHash } from "./files.js";
+import { admitRecord, skillHost, skillLoadMode, slug, type SkillLoadRecord } from "./skill-contract.js";
 import { VERSION } from "./version.js";
 import type { DeliveryResult } from "./validation.js";
 
@@ -102,13 +105,22 @@ export interface TurnEventInput {
   input?: string;
   time?: TimeInput;
 }
+export interface SkillLoadInput {
+  id: string;
+  parent: ChildHandle;
+  atMs: number;
+  record: SkillLoadRecord;
+}
 export interface TurnHandle extends ChildHandle {
+  /** Optional on third-party handles, always present on createTurnTracer(). */
+  emitSkillLoad?(value: SkillLoadInput): void;
   event(value: TurnEventInput): void;
   gap(reason: string): void;
   child(value: ChildInput): ChildHandle;
 }
-export interface TurnTracer {
-  startTurn(value: TurnInput): TurnHandle;
+type HostTurn = TurnHandle & { emitSkillLoad(value: SkillLoadInput): void };
+export interface TurnTracer<T extends TurnHandle = TurnHandle> {
+  startTurn(value: TurnInput): T;
   flush(): Promise<void>;
   shutdown(): Promise<void>;
   /** Discard a stale/privacy-revoked route without finalizing or exporting its active content. */
@@ -116,7 +128,8 @@ export interface TurnTracer {
   readonly state: BoundedSpanProcessor["state"];
 }
 const noopChild: ChildHandle = { end() {} };
-const noopTurn: TurnHandle = {
+const noopTurn: HostTurn = {
+  emitSkillLoad() {},
   end() {},
   event() {},
   gap() {},
@@ -128,19 +141,6 @@ const label = (value: string | undefined): string | undefined =>
   value && /^[a-zA-Z0-9_.:/-]{1,128}$/.test(value) && !value.includes("://")
     ? value
     : undefined;
-function content(
-  value: string | undefined,
-  credentials?: ResolvedConfig["credentials"],
-): string | undefined {
-  if (typeof value !== "string") return undefined;
-  // redact() inspects complete structured content within its processing bound.
-  // Display truncation must never remove JSON structure before that inspection.
-  let clean = redact(value);
-  for (const key of [credentials?.apiKey, credentials?.secretKey])
-    if (key) clean = clean.split(key).join("[REDACTED]");
-  return clean.slice(0, 20000);
-}
-
 /** A private FI provider: no global tracer/context registration, host/process detectors or model gateway. */
 export function createTurnTracer(options: {
   config: ResolvedConfig;
@@ -149,7 +149,7 @@ export function createTurnTracer(options: {
   /** Revalidate a durable snapshot's privacy/routing policy immediately before each HTTP batch. */
   beforeExport?: () => Promise<boolean>;
   protocol?: "http/json" | "http/protobuf";
-}): TurnTracer {
+}): TurnTracer<HostTurn> {
   const config: ResolvedConfig = {
     ...options.config,
     revalidate: options.config.revalidate,
@@ -160,6 +160,35 @@ export function createTurnTracer(options: {
       : undefined,
     identityKey: options.config.identityKey,
   };
+  const traceConfig = generateTraceConfig({
+    hideInputs: config.hideInputs,
+    hideOutputs: config.hideOutputs,
+    hideErrorDetails: config.hideErrorDetails,
+  });
+  const sanitize = createContentSanitizer(
+    config.credentials ? [config.credentials.apiKey, config.credentials.secretKey] : [],
+    traceConfig,
+  );
+  const content = (value: string | undefined): string | undefined =>
+    typeof value === "string" ? sanitize(value) : undefined;
+  const contentBuffer = createContentBuffer(
+    config.credentials ? [config.credentials.apiKey, config.credentials.secretKey] : [],
+  );
+  const pendingContent = new WeakMap<Span, {
+    input?: number;
+    events?: { name: string; input?: number; time: TimeInput }[];
+  }>();
+  function drainContent(span: Span, emit?: Attributes): void {
+    const pending = pendingContent.get(span);
+    pendingContent.delete(span);
+    const input = contentBuffer.take(pending?.input);
+    if (emit && input !== undefined) emit[SC.INPUT_VALUE] = sanitize(input);
+    for (const event of pending?.events ?? []) {
+      const text = contentBuffer.take(event.input);
+      if (emit) span.addEvent(event.name,
+        text === undefined ? {} : { [SC.INPUT_VALUE]: sanitize(text) }, event.time);
+    }
+  }
   const processor = new BoundedSpanProcessor(
     config,
     options.onDelivery,
@@ -199,18 +228,16 @@ export function createTurnTracer(options: {
   });
   const tracer = new FITracer({
     tracer: provider.getTracer("@traceai/agent-core", VERSION),
-    traceConfig: {
-      hideInputs: config.hideInputs,
-      hideOutputs: config.hideOutputs,
-      hideErrorDetails: config.hideErrorDetails,
-    },
+    traceConfig,
   });
-  const active = new Map<string, TurnHandle>();
+  const host = skillHost(config.agent);
+  const skillTracer = provider.getTracer("futureagi.skills");
+  const active = new Map<string, HostTurn>();
   const completed = new Set<string>();
   let closed = false;
   const canCollect = (): boolean => !closed && collectionEnabled(config);
   function usage(
-    span: Span,
+    attributes: Attributes,
     input: UsageInput | undefined,
     additive: boolean,
   ): void {
@@ -244,45 +271,32 @@ export function createTurnTracer(options: {
       };
       for (const [k, value] of Object.entries(counters))
         if (value !== undefined)
-          span.setAttribute(
-            (additive ? keys : summaryKeys)[k as keyof typeof keys],
-            value,
-          );
-      span.setAttribute(SC.FI_AGENT_USAGE_ADDITIVE, additive);
-      span.setAttribute(
-        SC.FI_USAGE_CONTRIBUTION,
-        additive ? "additive" : "none",
-      );
-      span.setAttribute(SC.FI_AGENT_USAGE_CACHE_IN_INPUT, input.cacheInInput);
-      span.setAttribute(
-        SC.FI_AGENT_USAGE_REASONING_IN_OUTPUT,
-        input.reasoningInOutput,
-      );
+          attributes[(additive ? keys : summaryKeys)[k as keyof typeof keys]] =
+            value;
+      attributes[SC.FI_AGENT_USAGE_ADDITIVE] = additive;
+      attributes[SC.FI_USAGE_CONTRIBUTION] = additive ? "additive" : "none";
+      attributes[SC.FI_AGENT_USAGE_CACHE_IN_INPUT] = input.cacheInInput;
+      attributes[SC.FI_AGENT_USAGE_REASONING_IN_OUTPUT] =
+        input.reasoningInOutput;
       if (
         input.costUsd !== undefined &&
         Number.isFinite(input.costUsd) &&
         input.costUsd >= 0
       ) {
-        span.setAttribute(
-          additive ? SC.GEN_AI_COST_TOTAL : SC.FI_AGENT_SUMMARY_COST_USD,
-          input.costUsd,
-        );
-        span.setAttribute(
-          SC.FI_AGENT_COST_SOURCE,
-          input.costSource ?? "reported",
-        );
+        attributes[
+          additive ? SC.GEN_AI_COST_TOTAL : SC.FI_AGENT_SUMMARY_COST_USD
+        ] = input.costUsd;
+        attributes[SC.FI_AGENT_COST_SOURCE] = input.costSource ?? "reported";
         if (label(input.costEstimator))
-          span.setAttribute(SC.FI_AGENT_COST_ESTIMATOR, input.costEstimator!);
+          attributes[SC.FI_AGENT_COST_ESTIMATOR] = input.costEstimator!;
         if (additive)
-          span.setAttribute(
-            SC.FI_COST_KIND,
+          attributes[SC.FI_COST_KIND] =
             !input.costSource || input.costSource === "reported"
               ? "provider_reported"
-              : "estimated",
-          );
-      } else if (additive) span.setAttribute(SC.FI_COST_KIND, "unknown");
+              : "estimated";
+      } else if (additive) attributes[SC.FI_COST_KIND] = "unknown";
     } catch {
-      span.setAttribute(SC.FI_AGENT_GAP, "UNRESOLVED_USAGE");
+      attributes[SC.FI_AGENT_GAP] = "UNRESOLVED_USAGE";
     }
   }
   function endOutcome(value: EndInput): TurnOutcome {
@@ -296,29 +310,31 @@ export function createTurnTracer(options: {
     additive: boolean,
     measuredTiming = false,
   ): void {
+    // One write per span: each write of a FITracer span runs the privacy checks over
+    // everything on it, so single writes would check the same input and output many times.
+    const attributes: Attributes = {};
+    drainContent(span, canCollect() ? attributes : undefined);
     const outcome = endOutcome(value);
     const out =
       !config.hideOutputs && !(config.hideErrorDetails && outcome === "error")
-        ? content(value.output, config.credentials)
+        ? content(value.output)
         : undefined;
-    if (out !== undefined && canCollect())
-      span.setAttribute(SC.OUTPUT_VALUE, out);
+    if (out !== undefined && canCollect()) attributes[SC.OUTPUT_VALUE] = out;
     if (canCollect()) {
-      usage(span, value.usage, additive);
+      usage(attributes, value.usage, additive);
       if (
         measuredTiming &&
         value.timeToFirstTokenMs !== undefined &&
         Number.isFinite(value.timeToFirstTokenMs) &&
         value.timeToFirstTokenMs >= 0
       )
-        span.setAttribute(
-          SC.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN,
-          value.timeToFirstTokenMs,
-        );
+        attributes[SC.GEN_AI_SERVER_TIME_TO_FIRST_TOKEN] =
+          value.timeToFirstTokenMs;
     }
     if (value.gap && /^[A-Z_]{1,64}$/.test(value.gap))
-      span.setAttribute(SC.FI_AGENT_GAP, value.gap);
-    span.setAttribute(SC.FI_AGENT_OUTCOME, outcome);
+      attributes[SC.FI_AGENT_GAP] = value.gap;
+    attributes[SC.FI_AGENT_OUTCOME] = outcome;
+    span.setAttributes(attributes);
     span.setStatus({
       code:
         outcome === "success"
@@ -329,7 +345,7 @@ export function createTurnTracer(options: {
     });
     span.end(value.endTime);
   }
-  function startTurn(value: TurnInput): TurnHandle {
+  function startTurn(value: TurnInput): HostTurn {
     if (!canCollect() || active.size >= 128) return noopTurn;
     try {
       value = {
@@ -380,10 +396,8 @@ export function createTurnTracer(options: {
         attributes[SC.FI_AGENT_TAGS] = JSON.stringify(config.tags);
       if (config.environment)
         attributes["deployment.environment.name"] = config.environment;
-      const input = !config.hideInputs
-        ? content(value.input, config.credentials)
-        : undefined;
-      if (input !== undefined) attributes[SC.INPUT_VALUE] = input;
+      const input = !config.hideInputs ? contentBuffer.capture(value.input) : undefined;
+      value.input = undefined;
       const root = tracer.startSpan(
         value.unit === "run" ? `${config.agent}.run` : config.agent,
         {
@@ -395,6 +409,8 @@ export function createTurnTracer(options: {
         },
         ROOT_CONTEXT,
       );
+      const events: { name: string; input?: number; time: TimeInput }[] = [];
+      pendingContent.set(root, { input, events });
       const checkpoint = new Set(value.checkpoint ?? []);
       const children = new Map<
         string,
@@ -406,11 +422,64 @@ export function createTurnTracer(options: {
           skipped: boolean;
           outcome?: TurnOutcome;
           pending?: EndInput;
+          output?: number;
         }
       >();
       let ended = false,
         eventCount = 0;
-      const turn: TurnHandle = {
+      const mode = host ? skillLoadMode() : "off";
+      const tools = mode !== "off" ? new WeakMap<ChildHandle, Span>() : undefined;
+      const seenLoads = new Set<string>(), loadIds = new Set<string>();
+      const versionIds: string[] = [], ids: string[] = [], refs: string[] = [];
+      let scope: Attributes | undefined;
+      const turn: HostTurn = {
+        emitSkillLoad({ id, parent, atMs, record }): void {
+          const tool = tools?.get(parent);
+          if (!host || !tool || ended || !canCollect() || !Number.isFinite(atMs) || loadIds.has(id)) return;
+          try {
+            const load = admitRecord(record, host);
+            if (!load) return;
+            const keyForLoad = load.ok ? load.attrs["fi.skill.version_id"] : JSON.stringify([load.name, load.requested, "local_modification"]);
+            if (seenLoads.has(keyForLoad)) return;
+            if (seenLoads.size === 32) {
+              if (mode === "on") {
+                scope = { ...scope, "fi.skills.truncated": true };
+                root.setAttribute("fi.skills.truncated", true);
+              }
+              return;
+            }
+            const attrs: Attributes = { ...load.attrs, "gen_ai.agent.name": slug(config.agentName) ? config.agentName : host };
+            const credentials = config.credentials ? [config.credentials.apiKey, config.credentials.secretKey] : [];
+            if (Object.values(attrs).some(v => credentials.some(k => k && String(v).includes(k)))) return;
+            const work = workId(key, namespace, "activity", value.sessionId, value.turnId, id);
+            seenLoads.add(keyForLoad); loadIds.add(id);
+            if (load.ok && mode === "on") {
+              versionIds.push(load.attrs["fi.skill.version_id"]); ids.push(load.attrs["fi.skill.id"]);
+              refs.push(`${load.attrs["fi.skill.name"]}@v${load.attrs["fi.skill.version"]}`);
+              scope = { "fi.skills.version_ids": [...versionIds], "fi.skills.ids": [...ids], "fi.skills.refs": [...refs],
+                "fi.skills.count": ids.length, "fi.skills.truncated": scope?.["fi.skills.truncated"] === true };
+              root.setAttributes(scope);
+            }
+            // Replay rebuilds scope for newly observed children, even if the load was already sent.
+            if (checkpoint.has(contentHash(id))) return;
+            nextSpan = spanId(work);
+            // V3 (export admission, SKILL-LOAD-EMITTER §3.2.6). The load span is written on
+            // a plain SDK tracer of this private provider, not through FITracer/FISpan, and is
+            // ended here, so no other code can write to it. Its values come only from
+            // admitRecord's typed projection: every value already has the shape fi-core's
+            // validRuntimeValue accepts (lowercase UUID, slug, label, safe int >= 1, 71-char
+            // digest, enum, bool), never a path or content. agent-core's exporter
+            // (BoundedSpanProcessor in delivery.ts) serializes the ReadableSpan as-is with no
+            // fi-core export-privacy pass, so there is no base64/media heuristic that could
+            // replace a value and no runtime admission evidence is needed. FISpan's rule that
+            // ordinary writes clear admission is untouched: nothing here records evidence.
+            const span = skillTracer.startSpan("skill.load", { kind: SpanKind.INTERNAL, startTime: new Date(atMs), attributes: attrs },
+              trace.setSpan(ROOT_CONTEXT, tool));
+            // Success leaves status unset; never OK. A failure is ERROR with error.type only.
+            if (!load.ok) span.setStatus({ code: SpanStatusCode.ERROR });
+            span.end(new Date(atMs));
+          } catch { /* Invalid or unreadable state is not a load. */ }
+        },
         context: root.spanContext(),
         gap(reason): void {
           if (!ended && canCollect() && /^[A-Z_]{1,80}$/.test(reason))
@@ -428,14 +497,12 @@ export function createTurnTracer(options: {
           )
             return;
           try {
-            const input = !config.hideInputs
-              ? content(event.input, config.credentials)
-              : undefined;
-            root.addEvent(
-              event.name,
-              input === undefined ? {} : { [SC.INPUT_VALUE]: input },
-              event.time,
-            );
+            events.push({
+              name: event.name,
+              input: !config.hideInputs ? contentBuffer.capture(event.input) : undefined,
+              time: Array.isArray(event.time) ? [...event.time] as [number, number]
+                : event.time instanceof Date ? new Date(event.time) : event.time ?? Date.now(),
+            });
             eventCount++;
           } catch {
             /* fail open */
@@ -513,15 +580,16 @@ export function createTurnTracer(options: {
               if (label(child.toolCallId))
                 attrs[SC.TOOL_CALL_ID] = child.toolCallId!;
             }
-            const text = !config.hideInputs
-              ? content(child.input, config.credentials)
-              : undefined;
-            if (text !== undefined) attrs[SC.INPUT_VALUE] = text;
+            const skipped = checkpoint.has(contentHash(child.id));
+            const input = !config.hideInputs && !skipped ? contentBuffer.capture(child.input) : undefined;
+            child.input = undefined;
             const span = tracer.startSpan(
               label(child.name) ?? child.kind,
               { attributes: attrs, startTime: child.startTime },
               trace.setSpan(ROOT_CONTEXT, parent),
             );
+            pendingContent.set(span, { input });
+            if (scope) span.setAttributes(scope);
             if (isModel)
               span.setAttribute(
                 SC.FI_USAGE_SCOPE,
@@ -532,6 +600,7 @@ export function createTurnTracer(options: {
               done: boolean;
               isModel: boolean;
               pending?: EndInput;
+              output?: number;
               measuredTiming: boolean;
               skipped: boolean;
               outcome?: TurnOutcome;
@@ -539,7 +608,7 @@ export function createTurnTracer(options: {
               span,
               done: false,
               isModel,
-              skipped: checkpoint.has(contentHash(child.id)),
+              skipped,
               measuredTiming:
                 isModel &&
                 child.fidelity === "native-request" &&
@@ -549,7 +618,7 @@ export function createTurnTracer(options: {
                 !child.sourceTiming,
             };
             children.set(child.id, state);
-            return {
+            const handle: ChildHandle = {
               context: span.spanContext(),
               end(end = {}) {
                 if (state.done) return;
@@ -564,14 +633,13 @@ export function createTurnTracer(options: {
                       span.setAttribute(SC.LLM_PROVIDER, end.provider!);
                   }
                   if (isModel && value.usagePlan === "turn") {
+                    state.output = canCollect() && !config.hideOutputs &&
+                      !(config.hideErrorDetails && state.outcome === "error")
+                      ? contentBuffer.capture(end.output) : undefined;
                     state.pending = {
                       ...end,
                       outcome: state.outcome,
-                      output:
-                        config.hideOutputs ||
-                        (config.hideErrorDetails && state.outcome === "error")
-                          ? undefined
-                          : content(end.output, config.credentials),
+                      output: undefined,
                       usage: end.usage ? { ...end.usage } : undefined,
                       endTime: end.endTime ?? Date.now(),
                     };
@@ -593,6 +661,8 @@ export function createTurnTracer(options: {
                 }
               },
             };
+            if (child.kind === "tool") tools?.set(handle, span);
+            return handle;
           } catch {
             return noopChild;
           }
@@ -638,7 +708,7 @@ export function createTurnTracer(options: {
               item.span.setAttribute(SC.FI_AGENT_USAGE_ADDITIVE, ownsUsage);
               finish(
                 item.span,
-                { ...modelEnd, ...(ownsUsage ? { usage: end.usage } : {}) },
+                { ...modelEnd, output: contentBuffer.take(item.output), ...(ownsUsage ? { usage: end.usage } : {}) },
                 ownsUsage,
                 item.measuredTiming,
               );
@@ -671,6 +741,13 @@ export function createTurnTracer(options: {
           } catch {
             /* fail open */
           }
+          // Deferred/checkpointed roots and children must also release originals.
+          drainContent(root);
+          for (const item of children.values()) {
+            drainContent(item.span);
+            contentBuffer.take(item.output);
+          }
+          events.length = 0;
           active.delete(turnWork);
           completed.add(turnWork);
           if (completed.size > 4096)
@@ -696,6 +773,7 @@ export function createTurnTracer(options: {
     async discard() {
       closed = true;
       active.clear();
+      contentBuffer.clear();
       processor.discard();
       try {
         await provider.shutdown();
@@ -705,6 +783,7 @@ export function createTurnTracer(options: {
     },
     async shutdown() {
       for (const turn of active.values()) turn.end({ outcome: "incomplete" });
+      contentBuffer.clear();
       closed = true;
       try {
         await provider.shutdown();

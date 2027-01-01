@@ -140,14 +140,15 @@ async function exercise(traceConfig: object, provider: NodeTracerProvider) {
   jest.isolateModules(() => { Inst = require("../instrumentation").TogetherInstrumentation; });
   const inst = new Inst({ traceConfig });
   inst.setTracerProvider(provider);
-  class Together {}
-  (Together.prototype as any).chat = { completions: { create: jest.fn(async () => chatReply) } };
-  (Together.prototype as any).completions = { create: jest.fn(async () => completionReply) };
-  (Together.prototype as any).embeddings = { create: jest.fn(async () => ({ data: [], usage: {} })) };
+  // Same export layout as together-ai: resource classes whose prototype.create is wrapped.
+  class ChatCompletions { async create(_body: unknown) { return chatReply; } }
+  class Completions { async create(_body: unknown) { return completionReply; } }
+  class Embeddings { async create(_body: unknown) { return { data: [], usage: {} }; } }
+  const Together = { Chat: { Completions: ChatCompletions }, Completions, Embeddings };
   inst.manuallyInstrument({ Together });
   try {
-    await (Together.prototype as any).chat.completions.create(chatBody);
-    await (Together.prototype as any).completions.create({
+    await new ChatCompletions().create(chatBody);
+    await new Completions().create({
       model: "meta-llama/Llama-3-8b-hf", prompt: IN_PROMPT, max_tokens: 5,
     });
   } finally {

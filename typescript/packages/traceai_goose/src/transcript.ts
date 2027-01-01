@@ -3,7 +3,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { safeParents, contentHash } from "@traceai/agent-core/files";
 import { redact, redactStructured } from "@traceai/agent-core/privacy";
-import type { ResolvedConfig, UsageInput } from "@traceai/agent-core";
+import type {
+  ResolvedConfig,
+  TurnHandle,
+  UsageInput,
+} from "@traceai/agent-core";
 import { goosePaths } from "./paths.js";
 
 export interface Row {
@@ -34,6 +38,8 @@ export interface SessionState {
   /** Canonical authorized root; SessionEnd omits working_dir on resumed runs. */
   projectDir?: string;
   pending: boolean;
+  /** Set for exportTurn only, never saved: see limitContent. */
+  contentDeadline?: number;
   start: number;
   generation: number;
   policy: string;
@@ -170,6 +176,38 @@ function usage(value: any): UsageInput | undefined {
       : {}),
   };
 }
+/** The reason on steps, turn and status when the time for content was over. */
+export const CONTENT_TIME_LIMIT = "CONTENT_TIME_LIMIT";
+/** The privacy checks of content take most of the time of an export. After the deadline the
+ * remaining steps go out without content, so that each of them, its usage and the turn itself
+ * still arrive before the hook ends. */
+function limitContent(
+  turn: TurnHandle,
+  deadline = Infinity,
+  onLimit: () => void,
+): TurnHandle {
+  let limited = false;
+  return {
+    ...turn,
+    child(value) {
+      if (Date.now() < deadline) return turn.child(value);
+      if (!limited) {
+        limited = true;
+        turn.gap(CONTENT_TIME_LIMIT);
+        onLimit();
+      }
+      const child = turn.child({
+        ...value,
+        input: undefined,
+        gap: CONTENT_TIME_LIMIT,
+      });
+      return {
+        ...child,
+        end: (end) => child.end({ ...end, output: undefined }),
+      };
+    },
+  };
+}
 /** A Stop can precede the SQLite commit. Silence or an unfinished tool is not a terminal record. */
 export function hasTerminalResponse(rows: Row[]): boolean {
   const parsed = rows.map((row) => ({
@@ -258,13 +296,26 @@ export async function exportTurn(
     : Date.now();
   const { createTurnTracer } = await import("@traceai/agent-core");
   const tracer = createTurnTracer({ config });
-  const turn = tracer.startTurn({
-    sessionId: session,
-    turnId: state.turnId,
-    input: prompt ? text(prompt.parts) : undefined,
-    startTime: state.start,
-    usagePlan: aggregateOnly ? "turn" : "request",
-  });
+  let contentOmitted = false;
+  const turn = limitContent(
+    tracer.startTurn({
+      sessionId: session,
+      turnId: state.turnId,
+      input: prompt ? text(prompt.parts) : undefined,
+      startTime: state.start,
+      usagePlan: aggregateOnly ? "turn" : "request",
+    }),
+    state.contentDeadline,
+    () => { contentOmitted = true; },
+  );
+  let sent = 0;
+  // A request for every step would spend much of the hook's time on waiting. Once the time
+  // for content is over, the rest goes out together with the turn.
+  const sendSome = async () => {
+    if (contentOmitted || children - sent < 8) return;
+    sent = children;
+    await tracer.flush();
+  };
   const lastGeneration = generations.at(-1);
   const complete =
     lastGeneration &&
@@ -392,9 +443,9 @@ export async function exportTurn(
         config.hideOutputs || (failed && config.hideErrorDetails)
           ? undefined
           : output;
-      if (children % 32 === 0) await tracer.flush();
+      await sendSome();
     }
-    await tracer.flush();
+    await sendSome();
   }
   const final = [...generations]
     .reverse()
@@ -402,4 +453,5 @@ export async function exportTurn(
     .find(Boolean);
   turn.end({ output: final, outcome, endTime: endedAt });
   await tracer.shutdown();
+  return contentOmitted;
 }

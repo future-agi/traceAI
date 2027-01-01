@@ -39,6 +39,7 @@ const fixtures = {
 };
 let status = 200;
 let brokenStream = false;
+let unusualEvents = [];
 function call(operation = 'responses', stream = false) {
   const args = { model: 'requested-model', ...(stream ? { stream: true } : {}) };
   if (operation === 'chat') return client.chat.completions.create({ ...args, messages: [{ role: 'user', content: bodyMarker }] });
@@ -74,10 +75,11 @@ test('initialize instrumentation before the real SDK is loaded', async () => {
     const chunk = operation === 'responses' ? { type: 'response.completed', response: responseBody }
       : operation === 'chat' ? { ...chatBody, object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: bodyMarker }, finish_reason: 'stop' }] } : fixture;
     const failure = JSON.stringify({ error: { message: errorMarker } });
-    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: ${brokenStream ? failure : '[DONE]'}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+    const events = [...unusualEvents, chunk].map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+    return new Response(`${events}data: ${brokenStream ? failure : '[DONE]'}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
   } });
 });
-afterEach(async () => { if (provider) await provider.forceFlush(); wire.length = 0; status = 200; brokenStream = false; });
+afterEach(async () => { if (provider) await provider.forceFlush(); wire.length = 0; status = 200; brokenStream = false; unusualEvents = []; });
 after(async () => { instrumentation?.disable(); await provider?.shutdown(); trace.disable(); await new Promise(resolve => server.close(resolve)); });
 for (const operation of ['chat', 'completions', 'embeddings', 'responses']) {
   test(`${operation}: automatic hook preserves parsed response helpers and provider`, async t => {
@@ -102,13 +104,40 @@ for (const operation of ['chat', 'completions', 'embeddings', 'responses']) {
       const stream = await call(operation, true);
       assert.equal(typeof stream.controller.abort, 'function');
       const consume = async () => { for await (const chunk of stream) { assert.ok(chunk); if (outcome === 'cancel') break; } };
-      if (brokenStream) await assert.rejects(consume()); else await consume();
+      // OpenAI 4.0 has no error for this event: it hands it to the caller as a chunk.
+      if (brokenStream && client.responses) await assert.rejects(consume()); else await consume();
       const span = await spans();
       if (brokenStream) assert.equal(span.status.code, 2);
+      if (outcome === 'complete' && operation !== 'responses') {
+        // Counts come from the chunks, so a span that saw none would lack them.
+        assert.equal(span.status.code, 1);
+        assert.equal(Number(span.attributes.find(a => a.key === 'gen_ai.usage.output_tokens')?.value.intValue), 3);
+      }
     });
   }
 }
-for (const [url, expected] of [['https://API.PERPLEXITY.AI./v1', 'perplexity'], ['https://api.perplexity.ai.evil.test/v1', 'openai'], ['https://ai-gateway.vercel.sh/v1', 'vercel']]) {
+test('chat: events of compatible servers without choices or delta reach the caller', async () => {
+  unusualEvents = [
+    { id: 'chat-test', object: 'ping' },
+    { id: 'chat-test', object: 'chat.completion.chunk', choices: null },
+    { id: 'chat-test', object: 'chat.completion.chunk', choices: [{ index: 0, finish_reason: null }] },
+  ];
+  let received = 0;
+  for await (const chunk of await call('chat', true)) { assert.ok(chunk); received++; }
+  assert.equal(received, unusualEvents.length + 1);
+  const span = await spans();
+  assert.equal(span.status.code, 1);
+  assert.equal(Number(span.attributes.find(a => a.key === 'gen_ai.usage.output_tokens')?.value.intValue), 3);
+});
+for (const [url, expected] of [
+  ['https://API.PERPLEXITY.AI./v1', 'perplexity'],
+  ['https://api.perplexity.ai.evil.test/v1', 'openai'],
+  ['https://ai-gateway.vercel.sh/v1', 'vercel'],
+  ['https://inference.baseten.co/v1', 'baseten'],
+  ['https://model-abc123.api.baseten.co/environments/production/sync/v1', 'baseten'],
+  ['https://MODEL-ABC123-US-EAST.API.BASETEN.CO./sync/v1', 'baseten'],
+  ['https://model-abc123.api.baseten.co.evil.test/v1', 'openai'],
+]) {
   test(`attribution follows normalized host: ${url}`, async () => {
     client.baseURL = url;
     try { await call('chat'); await spans(1, expected); } finally { client.baseURL = 'https://api.perplexity.ai/v1'; }

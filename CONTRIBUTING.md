@@ -128,7 +128,7 @@ python3 .github/release/release_plan.py --offline
 
 ## Need Help?
 
-- 💬 [Open a Discussion](https://github.com/future-agi/traceAI/discussions)
+- 💬 [Open a Discussion](https://github.com/orgs/future-agi/discussions)
 - 🐛 [Report a Bug](https://github.com/future-agi/traceAI/issues)
 - 💡 [Request a Feature](https://github.com/future-agi/traceAI/issues)
 

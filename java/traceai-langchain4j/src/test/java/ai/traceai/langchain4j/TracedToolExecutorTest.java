@@ -174,6 +174,57 @@ class TracedToolExecutorTest {
         }
     }
 
+    /** LangChain4j's executor returns the message of this method's exception as the result. */
+    static final class Shop {
+        @Tool("Orders of a customer")
+        public String orders(@P("customer") String customer) {
+            if (customer.equals("ann")) return "two orders";
+            throw new IllegalStateException("private-error-text of " + customer, new RuntimeException("private-cause"));
+        }
+    }
+
+    /** Runs the tool through forTools and returns what the application gets. */
+    private static String orders(TraceConfig config, String customer) {
+        otel.clearSpans();
+        return TracedToolExecutor.forTools(tracer(config), new Shop()).values().iterator().next().execute(
+            ToolExecutionRequest.builder().id("c1").name("orders").arguments("{\"arg0\":\"" + customer + "\"}").build(), null);
+    }
+
+    @Test
+    void theErrorMessageThatLangChain4jReturnsAsTheResultIsRecordedOnlyWhileErrorTextIsShown() {
+        assertThat(orders(TraceConfig.builder().build(), "bob")).isEqualTo("private-error-text of bob");
+        assertThat(attr(only(), "output.value")).isEqualTo("private-error-text of bob");
+        assertThat(orders(TraceConfig.builder().build(), "ann")).isEqualTo("two orders");
+        assertThat(attr(only(), "output.value")).isEqualTo("two orders");
+        for (TraceConfig config : List.of(TraceConfig.builder().hideErrorDetails(true).build(), TraceConfig.builder().hideInputs(true).build(),
+                TraceConfig.builder().hideInputMessages(true).build())) {
+            for (String customer : List.of("ann", "bob")) {
+                assertThat(orders(config, customer)).isEqualTo(customer.equals("ann") ? "two orders" : "private-error-text of bob");
+                assertThat(exports(only(), "private-error-text")).isFalse();
+                assertThat(attr(only(), "output.value")).as("a result that may be an error message").isNull();
+                assertThat(attr(only(), "gen_ai.tool.name")).isEqualTo("orders");
+            }
+        }
+    }
+
+    @Test
+    void hideErrorDetailsKeepsTheResultOfAnExecutorThatThrowsItsErrors() {
+        traced(TraceConfig.builder().hideErrorDetails(true).build(), (request, memoryId) -> SECRET_RESULT).execute(REQUEST, null);
+        assertThat(attr(only(), "output.value")).isEqualTo(SECRET_RESULT);
+    }
+
+    @Test
+    void aFailureIsRecordedWithoutTheStackTraceAndItsCauses() {
+        assertThatThrownBy(() -> traced(TraceConfig.builder().build(), (request, memoryId) -> {
+            throw new IllegalStateException("no order 7", new RuntimeException("private-cause"));
+        }).execute(REQUEST, null)).hasMessage("no order 7");
+        SpanData data = only();
+        assertThat(data.getStatus().getDescription()).isEqualTo("no order 7");
+        assertThat(data.getEvents().get(0).getAttributes().asMap()).isEqualTo(Map.of(
+            AttributeKey.stringKey("exception.type"), IllegalStateException.class.getName(), AttributeKey.stringKey("exception.message"), "no order 7"));
+        assertThat(exports(data, "private-cause")).isFalse();
+    }
+
     @Test
     void hideInputsKeepsArgumentsAndDescriptionOutButKeepsTheResult() {
         traced(TraceConfig.builder().hideInputs(true).build(), (request, memoryId) -> SECRET_RESULT).execute(REQUEST, null);

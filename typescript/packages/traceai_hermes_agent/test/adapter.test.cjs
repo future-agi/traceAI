@@ -25,7 +25,12 @@ test('native active profile discovery, explicit override and invalid path', asyn
   assert.deepEqual((await calls())[0].args, ['profile']);
 }));
 
-test('install preserves native consent and pins discovered profile', async () => fixture(async ({ context, calls }) => {
+test('a missing Hermes command keeps its cause', async () => {
+  await assert.rejects(discoverHermesDirectory({ PATH: '/nonexistent' }), error =>
+    error.message === 'HERMES_COMMAND_FAILED' && error.cause.code === 'ENOENT');
+});
+
+test('install preserves native consent and pins discovered profile',async () => fixture(async ({ context, calls }) => {
   assert.equal((await hermesAdapter.detect(context)).supported, true);
   const result = await hermesAdapter.install(context);
   assert.equal(result.registered, false); assert.equal(result.trust, 'required');

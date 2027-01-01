@@ -29,8 +29,9 @@ from ._errors import (
     strip_error_details,
     summarize_exception,
 )
+from ._export_settings import written_with_settings
 from ._types import FiMimeType
-from .config import TraceConfig
+from .config import TraceConfig, error_details_are_hidden, error_texts_are_hidden, redacted_value
 
 _IMPORTANT_ATTRIBUTES = [
     SpanAttributes.GEN_AI_SPAN_KIND,
@@ -93,6 +94,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         self, wrapped: Span, config: TraceConfig, span_kind: Optional[AttributeValue] = None
     ) -> None:
         super().__init__(wrapped)
+        written_with_settings(wrapped, config)
         self._self_config = config
         # Logical kind permits the helper methods even if a sampler omitted the
         # kind. It is not written back unless the sampler or a setter chose it.
@@ -129,10 +131,14 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             if getattr(span, "_record_exception", True):
                 self.record_exception(exc_val, escaped=True)
             if getattr(span, "_set_status_on_exception", True):
+                try:
+                    exc_text = str(exc_val)
+                except Exception:
+                    exc_text = f"<unprintable {type(exc_val).__name__}>"
                 self.set_status(
                     Status(
                         status_code=StatusCode.ERROR,
-                        description=f"{type(exc_val).__name__}: {exc_val}",
+                        description=f"{type(exc_val).__name__}: {exc_text}",
                     )
                 )
         self.end()
@@ -156,16 +162,22 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         self._remember_recorded(error_type, summarize_exception(exception))
         if escaped:
             self._self_escaped_error_type = error_type
-        if not self._self_config.hide_error_details:
+        if not error_texts_are_hidden(self._self_config):
             self._self_exception_summaries.append(summarize_exception(exception))
             del self._self_exception_summaries[:-_MAX_EXCEPTION_SUMMARIES]
             # Materialize and redact the exact strings that will be exported.
             # Even unchanged text cannot safely delegate to record_exception:
             # another formatting pass can produce new, uninspected content.
-            message = str(exception)
-            stacktrace = "".join(
-                traceback.format_exception(type(exception), exception, exception.__traceback__)
-            )
+            try:
+                message = str(exception)
+            except Exception:
+                message = f"<unprintable {type(exception).__name__}>"
+            try:
+                stacktrace = "".join(
+                    traceback.format_exception(type(exception), exception, exception.__traceback__)
+                )
+            except Exception:
+                stacktrace = f"{type(exception).__name__}: {message}"
             redacted_message = self._self_config.redact_value(message)
             redacted_stacktrace = _with_redacted_messages(
                 self._self_config.redact_value(stacktrace), exception, self._self_config
@@ -185,8 +197,8 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             attributes = strip_error_details(attributes)
         # Generated metadata needs the same cap-then-PII policy as caller values.
         # Mask before merging overrides so caller exception.type stays authoritative.
-        event_attributes[EXCEPTION_TYPE] = self._self_config.redact_value(
-            event_attributes[EXCEPTION_TYPE]
+        event_attributes[EXCEPTION_TYPE] = redacted_value(
+            self._self_config, event_attributes[EXCEPTION_TYPE]
         )
         event_attributes.update(attributes or {})
         span.add_event(
@@ -234,7 +246,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
                 if str(escaped).lower() == "true":
                     self._self_escaped_error_type = exception_type
         attributes = self._mask_event_attributes(attributes)
-        if self._self_config.hide_error_details:
+        if error_details_are_hidden(self._self_config):
             attributes = strip_error_details(attributes)
         span.add_event(name, attributes=attributes, timestamp=timestamp)
 
@@ -263,7 +275,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
             get_error_type(in_flight) if in_flight is not None else None
         )
         self._self_status_description = status_description
-        if self._self_config.hide_error_details:
+        if error_texts_are_hidden(self._self_config):
             status_description = None
         else:
             status_description = clean_error_description(
@@ -386,6 +398,7 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
         name: str,
         description: Optional[str] = None,
         parameters: Union[str, Dict[str, Any]],
+        tool_call_id: Optional[str] = None,
     ) -> None:
         if self._self_span_kind != TOOL:
             raise ValueError("Cannot set tool attributes on a non-tool span")
@@ -394,8 +407,15 @@ class FiSpan(wrapt.ObjectProxy):  # type: ignore[misc]
                 name=name,
                 description=description,
                 parameters=parameters,
+                tool_call_id=tool_call_id,
             )
         )
+
+    def set_tool_call_id(self, tool_call_id: str) -> None:
+        if self._self_span_kind != TOOL:
+            raise ValueError("Cannot set tool attributes on a non-tool span")
+        if isinstance(tool_call_id, str) and tool_call_id:
+            self.set_attribute(GEN_AI_TOOL_CALL_ID, tool_call_id)
 
 
 # span kinds
@@ -403,3 +423,4 @@ TOOL = FiSpanKindValues.TOOL.value
 
 # span attributes
 GEN_AI_SPAN_KIND = SpanAttributes.GEN_AI_SPAN_KIND
+GEN_AI_TOOL_CALL_ID = SpanAttributes.GEN_AI_TOOL_CALL_ID

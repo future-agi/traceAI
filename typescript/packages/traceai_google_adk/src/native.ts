@@ -5,7 +5,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchSpanProcessor, ReadableSpan, SpanExporter } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { generateTraceConfig, REDACTED_VALUE, TraceConfig } from "@traceai/fi-core";
+import { createSpanExporter, generateTraceConfig, REDACTED_VALUE, TraceConfig } from "@traceai/fi-core";
 import { nativeContent } from "./native-content";
 import { isPatched } from "./instrumentation";
 import { nativeTracingEnabled, enableNativeTracing } from "./native-state";
@@ -19,7 +19,12 @@ export interface GoogleADKNativeOptions {
 
 export interface GoogleADKConfigureOptions extends GoogleADKNativeOptions {
   projectName: string;
-  /** Full OTLP/HTTP traces URL, not a collector base URL. */
+  /**
+   * Full OTLP/HTTP traces URL, not a collector base URL: HTTPS, or HTTP on localhost.
+   * Without it, the destination follows the environment as `register()` in
+   * `@traceai/fi-core` does: `FI_TRACES_URL`, `FI_BASE_URL`, `FI_COLLECTOR_ENDPOINT`
+   * (a full URL), then https://api.futureagi.com.
+   */
   endpoint?: string;
   apiKey?: string;
   secretKey?: string;
@@ -29,7 +34,7 @@ const SCOPE = "gcp.vertex.agent";
 // Explicit allowlist: newly introduced native content fields must not silently
 // bypass the default privacy policy. Non-ADK instrumentation is left alone.
 const METADATA = new Set([
-  "gen_ai.operation.name", "gen_ai.agent.name", "gen_ai.system",
+  "gen_ai.operation.name", "gen_ai.agent.name", "gen_ai.system", "gen_ai.provider.name",
   "gen_ai.request.model", "gen_ai.request.top_p", "gen_ai.request.max_tokens",
   "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens",
   "gen_ai.response.finish_reasons", "gen_ai.tool.name", "gen_ai.tool.type",
@@ -65,6 +70,21 @@ function modalityTokens(details: unknown, modality: "AUDIO" | "IMAGE"): number |
   return total;
 }
 
+/**
+ * ADK 2.5+ replaced its request JSON with one JSON attribute per part of the
+ * request. Join them unparsed: nativeContent() parses the result, and hides it
+ * when any part is malformed. Tool definitions alone are not captured content.
+ */
+function messageRequest(source: Attributes): string | undefined {
+  if (source["gen_ai.input.messages"] === undefined) return undefined;
+  const fields = [
+    ["messages", source["gen_ai.input.messages"]],
+    ["system_instructions", source["gen_ai.system_instructions"]],
+    ["tool_definitions", source["gen_ai.tool.definitions"]],
+  ].filter(([, value]) => typeof value === "string" && value !== "[]");
+  return `{${fields.map(([name, value]) => `"${name}":${value}`).join(",")}}`;
+}
+
 /** Translate only native ADK spans; never create or reparent spans. */
 function translate(span: ReadableSpan, options: GoogleADKNativeOptions, config: TraceConfig): ReadableSpan {
   if (span.instrumentationScope.name !== SCOPE) return span;
@@ -88,6 +108,14 @@ function translate(span: ReadableSpan, options: GoogleADKNativeOptions, config: 
     const thoughts = count(usage?.thoughtsTokenCount);
     const total = count(usage?.totalTokenCount);
     const cached = count(usage?.cachedContentTokenCount);
+    // ADK 2.5+ has no response JSON. Its own counters already include tool
+    // prompts and thinking tokens, and report these two subsets separately.
+    if (response === undefined) {
+      const reasoning = count(source["gen_ai.usage.reasoning.output_tokens"]);
+      const cacheRead = count(source["gen_ai.usage.cache_read.input_tokens"]);
+      if (reasoning !== undefined) attributes["gen_ai.usage.output_tokens.reasoning"] = reasoning;
+      if (cacheRead !== undefined) attributes["gen_ai.usage.cache_read_tokens"] = cacheRead;
+    }
     // Media has distinct pricing. Extract only reported modality counts before
     // content redaction; they are subsets of input/output, not additional tokens.
     const inputAudio = modalityTokens(usage?.promptTokensDetails, "AUDIO");
@@ -125,8 +153,12 @@ function translate(span: ReadableSpan, options: GoogleADKNativeOptions, config: 
     }
   }
   if (options.captureContent) {
-    const input = kind === "TOOL" ? source["gcp.vertex.agent.tool_call_args"] : source["gcp.vertex.agent.llm_request"];
-    const output = kind === "TOOL" ? source["gcp.vertex.agent.tool_response"] : source["gcp.vertex.agent.llm_response"];
+    const input = kind === "TOOL"
+      ? source["gcp.vertex.agent.tool_call_args"] ?? source["gen_ai.tool.call.arguments"]
+      : source["gcp.vertex.agent.llm_request"] ?? messageRequest(source);
+    const output = kind === "TOOL"
+      ? source["gcp.vertex.agent.tool_response"] ?? source["gen_ai.tool.call.result"]
+      : source["gcp.vertex.agent.llm_response"] ?? source["gen_ai.output.messages"];
     const safeInput = nativeContent(input, true, config);
     const safeOutput = nativeContent(output, false, config);
     if (safeInput !== undefined) {
@@ -184,6 +216,52 @@ export class GoogleADKSpanExporter implements SpanExporter {
   forceFlush(): Promise<void> { return this.exporter.forceFlush?.() ?? Promise.resolve(); }
 }
 
+/** An address passed in code: a mistake is reported to the caller at once. */
+function explicitExporter(endpoint: string, headers: Record<string, string>): SpanExporter {
+  const url = new URL(endpoint);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
+    throw new Error("Use HTTPS for remote trace export (HTTP is allowed only on localhost)");
+  }
+  if (url.username || url.password) throw new Error("Exporter endpoint must not contain credentials");
+  return new OTLPTraceExporter({ url: url.href, headers });
+}
+
+/** The traces address a variable names. Throws when the value is not an HTTP(S) URL with a host and without credentials. */
+function environmentAddress(variable: string, value: string): URL {
+  const url = new URL(value);
+  if (!["https:", "http:"].includes(url.protocol) || /^\w+:\/{3}/.test(value)) throw new Error("It is not an http or https URL.");
+  if (url.username || url.password) throw new Error("It must not contain a user name or password.");
+  // The full address already; FI_TRACES_URL may also be one, `/v1/traces` or `/tracer/v1/traces`.
+  if (variable === "FI_COLLECTOR_ENDPOINT") return url;
+  const path = variable === "FI_TRACES_URL" ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, "") : url.pathname;
+  url.pathname = `${path.replace(/\/+$/, "")}/tracer/v1/traces`;
+  url.hash = "";
+  return url;
+}
+
+/**
+ * An address from the environment follows fi-core's rule for keys: HTTPS, or HTTP to
+ * localhost, a private host, or any host with FI_ALLOW_INSECURE_HTTP=1. A refused one
+ * turns export off with a warning. It neither stops the application nor falls back to
+ * another host.
+ */
+function environmentExporter(headers: Record<string, string>): SpanExporter | undefined {
+  // The order of fi-core's `register()`. A blank variable counts as not set.
+  const read = (name: string) => process.env[name]?.trim();
+  const variable = ["FI_TRACES_URL", "FI_BASE_URL", "FI_COLLECTOR_ENDPOINT"].find(read) ?? "FI_BASE_URL";
+  try {
+    const url = environmentAddress(variable, read(variable) || "https://api.futureagi.com");
+    // Creating fi-core's exporter does no I/O and throws when keys may not go to this address.
+    void createSpanExporter({ endpoint: url.href, headers }).shutdown();
+    return new OTLPTraceExporter({ url: url.href, headers });
+  } catch (error) {
+    // configure() has no allowInsecureHttp option, so fi-core's advice to pass it is left out.
+    const reason = (error as Error).message.replace(/ or pass allowInsecureHttp: true| pass allowInsecureHttp: true, or/, "");
+    console.warn(`[traceai:google-adk] No traces are exported: the address in ${variable} cannot be used. ${reason}`);
+    return undefined;
+  }
+}
+
 /** Configure native ADK tracing in a standalone Node process (traces only). */
 export function configure(options: GoogleADKConfigureOptions): NodeTracerProvider {
   if (!options.projectName?.trim()) throw new Error("projectName is required");
@@ -193,21 +271,20 @@ export function configure(options: GoogleADKConfigureOptions): NodeTracerProvide
   const apiKey = options.apiKey ?? process.env.FI_API_KEY;
   const secretKey = options.secretKey ?? process.env.FI_SECRET_KEY;
   if (!apiKey || !secretKey) throw new Error("FI_API_KEY and FI_SECRET_KEY are required");
-  const url = new URL(options.endpoint ?? "https://api.futureagi.com/tracer/v1/traces");
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
-    throw new Error("Use HTTPS for remote trace export (HTTP is allowed only on localhost)");
-  }
-  if (url.username || url.password) throw new Error("Exporter endpoint must not contain credentials");
-  const exporter = new GoogleADKSpanExporter(new OTLPTraceExporter({
-    url: url.href, headers: { "x-api-key": apiKey, "x-secret-key": secretKey },
-  }), options);
+  const headers = { "x-api-key": apiKey, "x-secret-key": secretKey };
+  // null and a blank text count as not given, for example from an unset variable.
+  // JavaScript applications may pass a URL object.
+  const endpoint = String(options.endpoint ?? "").trim();
+  const exporter = endpoint
+    ? explicitExporter(endpoint, headers)
+    : environmentExporter(headers);
   const provider = new NodeTracerProvider({
     resource: resourceFromAttributes({
       "service.name": options.projectName,
       project_name: options.projectName,
       project_type: "observe",
     }),
-    spanProcessors: [new BatchSpanProcessor(exporter)],
+    spanProcessors: exporter ? [new BatchSpanProcessor(new GoogleADKSpanExporter(exporter, options))] : [],
   });
   if (!trace.setGlobalTracerProvider(provider)) {
     void provider.shutdown();

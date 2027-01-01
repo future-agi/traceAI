@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using FIInstrumentation.Types;
@@ -96,7 +97,12 @@ public class FISpan : IDisposable
         SetAttribute(SemanticConventions.GenAiUsageTotalTokens, totalTokens);
     }
 
-    public void SetTool(string name, string? description = null, object? parameters = null)
+    // Keeps the 1.0 signature so assemblies built against it still bind.
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public void SetTool(string name, string? description, object? parameters)
+        => SetTool(name, description, parameters, toolCallId: null);
+
+    public void SetTool(string name, string? description = null, object? parameters = null, string? toolCallId = null)
     {
         if (!_recording) return;
 
@@ -105,6 +111,18 @@ public class FISpan : IDisposable
             SetAttribute(SemanticConventions.GenAiToolDescription, description);
         if (parameters != null)
             SetAttribute(SemanticConventions.GenAiToolParameters, SafeJsonSerialize(parameters));
+        if (!string.IsNullOrEmpty(toolCallId))
+            SetAttribute(SemanticConventions.GenAiToolCallId, toolCallId);
+    }
+
+    /// <summary>
+    /// Records the model-issued id of the tool call this span executes (gen_ai.tool.call.id).
+    /// </summary>
+    public void SetToolCallId(string toolCallId)
+    {
+        if (!_recording || string.IsNullOrEmpty(toolCallId)) return;
+
+        SetAttribute(SemanticConventions.GenAiToolCallId, toolCallId);
     }
 
     public void SetError(Exception ex)

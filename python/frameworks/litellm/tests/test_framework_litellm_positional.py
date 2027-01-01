@@ -11,6 +11,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from fi_instrumentation import FITracer, TraceConfig
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
     MessageAttributes,
@@ -44,7 +45,10 @@ def positional_instrumentor(monkeypatch):
     # the instrumentor's shared registry. No provider or collector is contacted.
     monkeypatch.setattr(instrumentor, "original_litellm_funcs", {})
     monkeypatch.setattr(
-        instrumentor, "_tracer", provider.get_tracer(__name__), raising=False
+        instrumentor,
+        "_tracer",
+        FITracer(provider.get_tracer(__name__), config=TraceConfig()),
+        raising=False,
     )
     context_token = context_api.attach(
         context_api.set_value(_SUPPRESS_INSTRUMENTATION_KEY, False)
@@ -148,7 +152,8 @@ def test_request_attributes_and_passthrough(
             f"{SpanAttributes.EMBEDDING_EMBEDDINGS}.0."
             f"{EmbeddingAttributes.EMBEDDING_TEXT}"
         )
-        assert attributes[text_attribute] == str(request["input"])
+        # Each batch input is its own indexed embedding text.
+        assert attributes[text_attribute] == request["input"][0]
 
 
 @pytest.mark.parametrize("api_name", ("completion", "acompletion"))

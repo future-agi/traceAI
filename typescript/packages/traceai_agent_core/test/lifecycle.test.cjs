@@ -94,6 +94,16 @@ test("validation uses empty OTLP and three headers; writes private files only af
   assert.equal(config.captureContent, true);
   assert.ok(!JSON.stringify(config).includes("synthetic-secret"));
 });
+test("a project name in any script reaches the collector as UTF-8", async (t) => {
+  const f = await fixture(t);
+  for (const projectName of ["परियोजना", "プロジェクト 🚀", "café"]) {
+    const result = await f.setup({ projectName });
+    assert.equal(result.validation.code, "ACCEPTED");
+    const sent = f.requests.at(-1).headers["x-project-name"];
+    assert.equal(Buffer.from(sent, "latin1").toString(), projectName);
+    assert.equal((await c.resolveConfig(f.options)).projectName, projectName);
+  }
+});
 for (const [status, body, type, expected] of [
   [401, "{}", "application/json", "AUTH_REJECTED"],
   [403, "{}", "application/json", "AUTH_REJECTED"],
@@ -228,6 +238,81 @@ test("FI_OTLP_ENDPOINT is exact; FI_BASE_URL must be an origin; stricter error/i
   ])
     assert.throws(() => c.endpoint(url));
 });
+test("after setup the approved address wins over FI_TRACES_URL, with and without keys in the shell", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const origin = new URL(f.endpoint).origin;
+  const keys = { FI_API_KEY: "env-api", FI_SECRET_KEY: "env-secret" };
+  for (const env of [
+    { FI_TRACES_URL: "https://other.invalid" },
+    { FI_TRACES_URL: "http://collector.invalid:4318" },
+    { FI_TRACES_URL: "not an address" },
+    { FI_TRACES_URL: "" },
+    { FI_TRACES_URL: "https://other.invalid", FI_BASE_URL: origin },
+    { FI_TRACES_URL: origin, FI_BASE_URL: "https://api.invalid" },
+    { FI_TRACES_URL: ` ${origin}/ `, FI_BASE_URL: "https://api.invalid" },
+    { FI_TRACES_URL: f.endpoint, FI_BASE_URL: "https://api.invalid" },
+  ])
+    for (const shell of [env, { ...env, ...keys }]) {
+      const config = await c.resolveConfig({ ...f.options, env: shell });
+      assert.equal(config.endpoint, f.endpoint, JSON.stringify(shell));
+      assert.equal(config.enabled, true, JSON.stringify(shell));
+      assert.deepEqual(config.issues, [], JSON.stringify(shell));
+    }
+});
+test("a project keeps its own approved address while FI_TRACES_URL names the user's", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const projectDir = path.join(f.home, "project");
+  await fs.mkdir(projectDir);
+  const endpoint = f.endpoint.replace("/tracer/", "/team/tracer/");
+  const scoped = { projectDir, scope: "project" };
+  await f.setup({ ...scoped, otlpEndpoint: endpoint });
+  const env = { FI_TRACES_URL: f.endpoint };
+  const config = await c.resolveConfig({ ...f.options, projectDir, env });
+  assert.equal(config.endpoint, endpoint);
+  assert.equal(config.enabled, true);
+});
+test("setup uses the address it was given, FI_TRACES_URL needs the caller", async (t) => {
+  const f = await fixture(t);
+  const env = {
+    FI_TRACES_URL: "https://other.invalid",
+    FI_BASE_URL: new URL(f.endpoint).origin,
+  };
+  const result = await f.setup({ env, otlpEndpoint: undefined });
+  assert.equal(result.code, "CONFIGURED_NOT_REGISTERED");
+  assert.equal(f.requests[0].url, "/tracer/v1/traces");
+});
+test("Cursor Cloud accepts the address of FI_TRACES_URL in setup and in the hosted run", async (t) => {
+  const f = await fixture(t);
+  const projectDir = path.join(f.home, "cloud");
+  await fs.mkdir(projectDir);
+  const cloud = {
+    home: f.home,
+    agent: "cursor-cloud",
+    projectDir,
+    env: {
+      FI_API_KEY: "env-api",
+      FI_SECRET_KEY: "env-secret",
+      FI_TRACES_URL: new URL(f.endpoint).origin,
+      FI_BASE_URL: "https://api.invalid",
+    },
+  };
+  await f.setup({ ...cloud, scope: "project", credentials: undefined });
+  const config = await c.resolveConfig({ ...cloud, flags: { projectName: "unit-project" } });
+  assert.equal(config.endpoint, f.endpoint);
+  assert.equal(config.enabled, true);
+});
+test("FI_TRACES_URL is a server address or the full traces address, as in fi-core", () => {
+  const full = "https://traces.example/tracer/v1/traces";
+  for (const value of ["https://traces.example", " https://traces.example// ", full, `${full}/`])
+    assert.equal(c.endpointFromTracesUrl(value), full);
+  assert.equal(
+    c.endpointFromTracesUrl("https://traces.example/team"),
+    "https://traces.example/team/tracer/v1/traces",
+  );
+  assert.throws(() => c.endpointFromTracesUrl("http://traces.example"), /UNSAFE_ENDPOINT/);
+});
 test("host overrides are honored; unknown host directories require discovery", async (t) => {
   const f = await fixture(t);
   const p = await c.configPaths({
@@ -303,6 +388,73 @@ test("failed installation reports NOT REGISTERED, retry is idempotent, status ne
     (await c.inspectStatus({ ...f.options, adapter })).trust,
     "required",
   );
+});
+test("a rejected host names its reason and what to do, with or without adapter text", async (t) => {
+  const f = await fixture(t);
+  const rejected = (reason, setupErrors) =>
+    f.setup({
+      configureOnly: false,
+      adapter: {
+        id: "pi",
+        version: "0.1.0",
+        setupErrors,
+        detect: async () => ({ supported: false, reason }),
+      },
+    });
+  const missing = await rejected("PI_NOT_FOUND");
+  assert.equal(missing.code, "UNSUPPORTED_HOST_VERSION");
+  assert.equal(missing.diagnostics[0].code, "PI_NOT_FOUND");
+  assert.match(missing.diagnostics[0].action, /on PATH/);
+  const old = await rejected("PI_VERSION_UNSUPPORTED");
+  assert.match(old.diagnostics[0].action, /supported version/);
+  const system = await rejected("UNSUPPORTED_PLATFORM");
+  assert.match(system.diagnostics[0].action, /requirements/);
+  const known = await rejected("PI_NOT_FOUND", { PI_NOT_FOUND: "Install Pi." });
+  assert.deepEqual(known.diagnostics, [
+    { code: "PI_NOT_FOUND", action: "Install Pi." },
+  ]);
+  const raw = await rejected("spawn /home/person/bin/pi ENOENT");
+  assert.deepEqual(raw.diagnostics, []);
+});
+test("the texts of an adapter do not hide the shared reasons in setup and status", async (t) => {
+  const f = await fixture(t);
+  const found = { registered: false, detail: "PLUGIN_MODIFIED" };
+  const adapter = {
+    id: "pi",
+    version: "0.1.0",
+    diagnostics: { PI_VERSION_UNSUPPORTED: "Update Pi." },
+    detect: async () => ({ supported: true, version: "test" }),
+    install: async () => found,
+    inspect: async () => found,
+  };
+  const result = await f.setup({ configureOnly: false, adapter });
+  assert.equal(result.detail, "PLUGIN_MODIFIED");
+  assert.equal((await c.inspectStatus({ ...f.options, adapter })).detail, "PLUGIN_MODIFIED");
+  found.detail = "/home/person/private text";
+  assert.equal((await f.setup({ configureOnly: false, adapter })).detail, undefined);
+});
+test("setup says why it refuses the settings of a host", async (t) => {
+  const f = await fixture(t);
+  const settings = path.join(f.home, "settings.json");
+  const install = () =>
+    f.setup({
+      configureOnly: false,
+      adapter: {
+        id: "pi",
+        version: "0.1.0",
+        detect: async () => ({ supported: true, version: "test" }),
+        install: async () => c.readJson(settings, false),
+      },
+    });
+  await fs.writeFile(path.join(f.home, "target.json"), "{}", { mode: 0o600 });
+  await fs.symlink(path.join(f.home, "target.json"), settings);
+  const linked = await install();
+  assert.equal(linked.code, "INSTALLATION_FAILED");
+  assert.equal(linked.diagnostics[0].code, "UNSAFE_FILE");
+  assert.match(linked.detail, /regular file/);
+  await fs.unlink(settings);
+  await fs.writeFile(settings, "{ not json", { mode: 0o600 });
+  assert.equal((await install()).diagnostics[0].code, "INVALID_CONFIG_JSON");
 });
 test("disable needs no credentials and fences stale tracer queues before export", async (t) => {
   const f = await fixture(t);
@@ -384,6 +536,58 @@ test("disable works even when a host configuration directory has not been discov
   await c.disable({ ...f.options, agent: "hermes" });
   const file = c.controlPaths(f.options).manifest;
   assert.equal(JSON.parse(await fs.readFile(file)).disabled.hermes, true);
+});
+test("switches accept the spellings of the other SDKs and tracing stays on", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const resolve = (env) => c.resolveConfig({ ...f.options, env });
+  for (const value of ["True", " TRUE ", "yes", "On", "1", "maybe"]) {
+    const config = await resolve({ FI_HIDE_INPUTS: value });
+    assert.equal(config.enabled, true, value);
+    assert.equal(config.hideInputs, true, value);
+    assert.equal(config.hideOutputs, false, value);
+  }
+  for (const value of ["False", "no", "OFF", "0", ""])
+    assert.equal((await resolve({ FI_HIDE_INPUTS: value })).hideInputs, false, value);
+  assert.equal((await resolve({ FI_AGENT_CAPTURE_CONTENT: "No" })).captureContent, false);
+  assert.equal((await resolve({ FI_AGENT_CAPTURE_CONTENT: "" })).captureContent, true);
+  assert.equal((await resolve({ FI_AGENT_ENABLED: "False" })).enabled, false);
+  await assert.rejects(resolve({ FI_AGENT_ENABLED: "maybe" }), /INVALID_BOOLEAN_ENV/);
+  await f.setup({ env: { FI_AGENT_CAPTURE_CONTENT: "Off" } });
+  assert.equal((await resolve({})).captureContent, false);
+});
+test("an empty content setting keeps the opt-out of a repository or the older variable", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  await f.setup({ agent: "hermes" });
+  const projectDir = path.join(f.home, "repository");
+  await fs.mkdir(path.join(projectDir, ".futureagi"), { recursive: true });
+  await fs.mkdir(path.join(projectDir, ".pi"), { recursive: true });
+  const optOut = { schemaVersion: 1, captureContent: false };
+  await fs.writeFile(path.join(projectDir, ".futureagi", "agents.json"), JSON.stringify({ hermes: optOut }));
+  await fs.writeFile(path.join(projectDir, ".pi", "futureagi.json"), JSON.stringify(optOut));
+  const capture = async (agent, env) =>
+    (await c.resolveConfig({ ...f.options, agent, projectDir, env })).captureContent;
+  for (const agent of ["pi", "hermes"])
+    for (const env of [{}, { FI_AGENT_CAPTURE_CONTENT: "" }, { FI_AGENT_CAPTURE_CONTENT: " " }])
+      assert.equal(await capture(agent, env), false, `${agent} ${JSON.stringify(env)}`);
+  await fs.rm(path.join(projectDir, ".futureagi"), { recursive: true });
+  const older = { FI_AGENT_CAPTURE_CONTENT: "", FI_HERMES_CAPTURE_CONTENT: "false" };
+  assert.equal(await capture("hermes", older), false);
+  await f.setup({ agent: "hermes", env: older });
+  assert.equal(await capture("hermes", {}), false);
+});
+test("the kill switch stops a running process in every spelling", async (t) => {
+  const f = await fixture(t);
+  await f.setup();
+  const config = await c.resolveConfig(f.options);
+  t.after(() => { delete process.env.FI_AGENT_ENABLED; });
+  for (const value of ["false", "False", "no", "OFF", "0"]) {
+    process.env.FI_AGENT_ENABLED = value;
+    assert.equal(c.collectionEnabled(config), false, value);
+  }
+  process.env.FI_AGENT_ENABLED = "Yes";
+  assert.equal(c.collectionEnabled(config), true);
 });
 test("message/image privacy and inherited error-detail privacy are never weakened", async (t) => {
   const f = await fixture(t);

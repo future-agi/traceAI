@@ -251,11 +251,12 @@ Vector DB instrumentation works seamlessly with LLM instrumentation for full RAG
 
 ```python
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_openai import OpenAIInstrumentor
 from traceai_pinecone import PineconeInstrumentor
 
 # Register tracing
-trace_provider = register(project_name="full-rag-app")
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="full-rag-app")
 
 # Instrument both OpenAI and Pinecone
 OpenAIInstrumentor().instrument(tracer_provider=trace_provider)

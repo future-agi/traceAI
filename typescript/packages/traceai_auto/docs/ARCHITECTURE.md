@@ -104,7 +104,8 @@ plus zstd when Node exposes it. The Node-free layer uses Web `DecompressionStrea
 for the codecs its runtime supports. Unavailable decoders
 keep request-side metadata and set `traceai.wire.undecoded_encoding`. Already-decoded
 JSON/SSE is not decoded twice. A transport failure mid-stream is ERROR with parsed
-partial output; consumer cancellation is OK with `traceai.wire.incomplete = true`.
+partial output; consumer cancellation is OK with `traceai.wire.incomplete = true`,
+except after the provider's `[DONE]` event, where the response is already complete.
 
 Wire **span creation** is skipped for OTel-suppressed contexts, nested captures, and
 LLM/EMBEDDING/RERANKER/GUARDRAIL ancestors, even through intermediate native SDK

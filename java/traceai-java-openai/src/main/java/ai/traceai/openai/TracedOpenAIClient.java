@@ -1,32 +1,27 @@
 package ai.traceai.openai;
 
 import ai.traceai.*;
+import com.google.gson.JsonElement;
 import com.openai.client.OpenAIClient;
 import com.openai.models.*;
+import com.openai.core.http.StreamResponse;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 /**
- * Instrumentation wrapper for OpenAI Java client.
- * Wraps the OpenAI client to provide automatic tracing of all API calls.
+ * Traces OpenAI Java 0.8 chat completions and embeddings.
+ * With OpenAI Java 4.x, use {@link TracingHttpClient} and the SDK's native services.
  *
  * <p>Usage:</p>
  * <pre>
- * OpenAIClient openai = OpenAI.client();
- * TracedOpenAIClient traced = new TracedOpenAIClient(openai);
- *
- * ChatCompletion response = traced.createChatCompletion(
- *     ChatCompletionCreateParams.builder()
- *         .model("gpt-4")
- *         .addMessage(ChatCompletionMessageParam.user("Hello!"))
- *         .build()
- * );
+ * // existingClient and params use the OpenAI Java 0.8 API.
+ * TracedOpenAIClient traced = new TracedOpenAIClient(existingClient);
+ * ChatCompletion response = traced.createChatCompletion(params);
  * </pre>
  */
 public class TracedOpenAIClient {
@@ -47,37 +42,10 @@ public class TracedOpenAIClient {
      * Creates a chat completion with tracing.
      */
     public ChatCompletion createChatCompletion(ChatCompletionCreateParams params) {
-        String model = params.model().toString();
-
         Span span = tracer.startSpan("OpenAI Chat Completion", FISpanKind.LLM);
 
-        try (Scope scope = span.makeCurrent()) {
-            span.setAttribute(SemanticConventions.LLM_PROVIDER, "openai");
-            span.setAttribute(SemanticConventions.LLM_MODEL_NAME, model);
-            span.setAttribute(SemanticConventions.LLM_REQUEST_MODEL, model);
-            span.setAttribute(SemanticConventions.GEN_AI_OPERATION_NAME, "chat");
-
-            // Set request parameters
-            params.temperature().ifPresent(temp ->
-                span.setAttribute(SemanticConventions.LLM_REQUEST_TEMPERATURE, temp)
-            );
-            params.topP().ifPresent(topP ->
-                span.setAttribute(SemanticConventions.LLM_REQUEST_TOP_P, topP)
-            );
-            params.maxTokens().ifPresent(maxTokens ->
-                span.setAttribute(SemanticConventions.LLM_REQUEST_MAX_TOKENS, maxTokens.longValue())
-            );
-
-            // Capture input messages as JSON blob
-            List<ChatCompletionMessageParam> messages = params.messages();
-            List<Map<String, String>> inputMessages = new ArrayList<>();
-            for (ChatCompletionMessageParam msg : messages) {
-                inputMessages.add(FITracer.message("user", extractMessageContent(msg)));
-            }
-            tracer.setInputMessages(span, inputMessages);
-
-            // Capture raw input
-            tracer.setRawInput(span, params);
+        try (Scope scope = Context.current().with(span).with(OpenAITrace.LEGACY, true).makeCurrent()) {
+            LegacyOpenAITrace.request(tracer, span, params, false);
 
             // Execute request
             ChatCompletion result = client.chat().completions().create(params);
@@ -94,38 +62,24 @@ public class TracedOpenAIClient {
 
             // Capture output messages as JSON blob
             if (result.choices() != null && !result.choices().isEmpty()) {
-                List<Map<String, String>> outputMessages = new ArrayList<>();
+                List<ChatCompletionMessage> messages = new ArrayList<>();
                 for (ChatCompletion.Choice choice : result.choices()) {
                     if (choice.message() != null) {
-                        String role = choice.message().role().toString();
-                        String content = choice.message().content().orElse(null);
-                        outputMessages.add(FITracer.message(role, content));
-
+                        messages.add(choice.message());
                         if (choice.finishReason() != null) {
                             span.setAttribute(SemanticConventions.LLM_RESPONSE_FINISH_REASON,
                                 choice.finishReason().toString());
                         }
                     }
                 }
-                tracer.setOutputMessages(span, outputMessages);
-
-                // Set primary output value
-                ChatCompletion.Choice firstChoice = result.choices().get(0);
-                if (firstChoice.message() != null && firstChoice.message().content().isPresent()) {
-                    tracer.setOutputValue(span, firstChoice.message().content().get());
-                }
+                JsonElement json = LegacyOpenAITrace.wireJson(span, messages);
+                if (json != null) LegacyOpenAITrace.outputMessages(tracer, span, OpenAITrace.messages(json));
             }
 
             // Token usage — usage() returns Optional<CompletionUsage>
-            result.usage().ifPresent(usage -> {
-                tracer.setTokenCounts(span,
-                    usage.promptTokens(),
-                    usage.completionTokens(),
-                    usage.totalTokens()
-                );
-            });
+            result.usage().ifPresent(usage -> LegacyOpenAITrace.usage(tracer, span, usage));
 
-            tracer.setRawOutput(span, result);
+            LegacyOpenAITrace.output(tracer, span, result);
             span.setStatus(StatusCode.OK);
             return result;
 
@@ -143,12 +97,13 @@ public class TracedOpenAIClient {
     public CreateEmbeddingResponse createEmbedding(EmbeddingCreateParams params) {
         Span span = tracer.startSpan("OpenAI Embedding", FISpanKind.EMBEDDING);
 
-        try (Scope scope = span.makeCurrent()) {
+        try (Scope scope = Context.current().with(span).with(OpenAITrace.LEGACY, true).makeCurrent()) {
             span.setAttribute(SemanticConventions.LLM_PROVIDER, "openai");
+            span.setAttribute(SemanticConventions.LLM_REQUEST_MODEL, params.model().toString());
             span.setAttribute(SemanticConventions.EMBEDDING_MODEL_NAME, params.model().toString());
             span.setAttribute(SemanticConventions.GEN_AI_OPERATION_NAME, "embeddings");
 
-            tracer.setRawInput(span, params);
+            LegacyOpenAITrace.input(tracer, span, params);
 
             CreateEmbeddingResponse result = client.embeddings().create(params);
 
@@ -169,7 +124,7 @@ public class TracedOpenAIClient {
                     result.usage().totalTokens());
             }
 
-            tracer.setRawOutput(span, result);
+            LegacyOpenAITrace.output(tracer, span, result);
             span.setStatus(StatusCode.OK);
             return result;
 
@@ -182,86 +137,37 @@ public class TracedOpenAIClient {
     }
 
     /**
-     * Creates a streaming chat completion with tracing.
-     * Returns an Iterable that wraps the underlying StreamResponse.
+     * Reads the whole stream, closes it and returns all chunks as a list, which can be read more than once.
+     * Use {@link #streamChatCompletionResponse} to handle each chunk while the answer is still being written.
      */
     public Iterable<ChatCompletionChunk> streamChatCompletion(ChatCompletionCreateParams params) throws Exception {
-        String model = params.model().toString();
+        List<ChatCompletionChunk> chunks = new ArrayList<>();
+        try (StreamResponse<ChatCompletionChunk> response = streamChatCompletionResponse(params)) {
+            response.stream().forEach(chunks::add);
+        }
+        return chunks;
+    }
 
+    /**
+     * Creates a lazy, closeable streaming response for the OpenAI Java 0.8 API.
+     * Always close it, including when taking only the first chunk or cancelling generation.
+     * For current SDK clients, install {@link TracingHttpClient} and use the SDK's own stream API.
+     * @param params the chat completion request
+     * @return the response, owned by the caller
+     */
+    public StreamResponse<ChatCompletionChunk> streamChatCompletionResponse(ChatCompletionCreateParams params) {
         Span span = tracer.startSpan("OpenAI Chat Completion (Stream)", FISpanKind.LLM);
-
-        try {
-            span.setAttribute(SemanticConventions.LLM_PROVIDER, "openai");
-            span.setAttribute(SemanticConventions.LLM_MODEL_NAME, model);
-            span.setAttribute(SemanticConventions.GEN_AI_OPERATION_NAME, "chat");
-
-            // Capture input messages
-            List<ChatCompletionMessageParam> messages = params.messages();
-            List<Map<String, String>> inputMessages = new ArrayList<>();
-            for (ChatCompletionMessageParam msg : messages) {
-                inputMessages.add(FITracer.message("user", extractMessageContent(msg)));
-            }
-            tracer.setInputMessages(span, inputMessages);
-
-            tracer.setRawInput(span, params);
-
-            // Get the stream response
-            var streamResponse = client.chat().completions().createStreaming(params);
-
-            // Collect chunks and finalize span when done
-            List<ChatCompletionChunk> chunks = new ArrayList<>();
-            StringBuilder content = new StringBuilder();
-
-            try {
-                streamResponse.stream().forEach(chunk -> {
-                    chunks.add(chunk);
-                    if (chunk.choices() != null && !chunk.choices().isEmpty()) {
-                        ChatCompletionChunk.Choice choice = chunk.choices().get(0);
-                        if (choice.delta() != null && choice.delta().content().isPresent()) {
-                            content.append(choice.delta().content().get());
-                        }
-                        if (choice.finishReason() != null) {
-                            span.setAttribute(SemanticConventions.LLM_RESPONSE_FINISH_REASON,
-                                choice.finishReason().toString());
-                        }
-                    }
-                    chunk.usage().ifPresent(usage -> {
-                        tracer.setTokenCounts(span,
-                            usage.promptTokens(),
-                            usage.completionTokens(),
-                            usage.totalTokens()
-                        );
-                    });
-                });
-            } finally {
-                streamResponse.close();
-            }
-
-            tracer.setOutputValue(span, content.toString());
-            tracer.setOutputMessages(span, Collections.singletonList(
-                FITracer.message("assistant", content.toString())));
-
-            span.setStatus(StatusCode.OK);
+        try (Scope scope = Context.current().with(span).with(OpenAITrace.LEGACY, true).makeCurrent()) {
+            LegacyOpenAITrace.request(tracer, span, params, true);
+            return new LegacyChatStream(client.chat().completions().createStreaming(params), span, tracer);
+        } catch (Throwable error) {
+            tracer.setError(span, error);
             span.end();
-
-            return chunks;
-
-        } catch (Exception e) {
-            tracer.setError(span, e);
-            span.end();
-            throw e;
+            throw OpenAITrace.propagate(error);
         }
     }
 
     public OpenAIClient unwrap() {
         return client;
-    }
-
-    private String extractMessageContent(ChatCompletionMessageParam msg) {
-        try {
-            return msg.toString();
-        } catch (Exception e) {
-            return "[content extraction failed]";
-        }
     }
 }

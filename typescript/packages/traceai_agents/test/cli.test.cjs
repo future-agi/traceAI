@@ -519,3 +519,86 @@ for (const accepted of [true, false]) test(`masked saved-key recovery: replaceme
   assert.equal(saved.apiKey, accepted ? 'synthetic-replacement-api' : 'synthetic-old-api');
   assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
 });
+
+test('setup prints the next step when the host still needs an approval', async t => {
+  const f = await fixture(t);
+  const server = http.createServer((q, r) => {
+    q.resume(); q.on('end', () => { r.setHeader('Content-Type', 'application/json'); r.end('{}'); });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const bin = path.join(f.home, 'bin'); await fs.mkdir(bin);
+  await fs.writeFile(path.join(bin, 'hermes'),
+    '#!/bin/sh\ncase "$*" in *--help*) echo "--enable --json";; *--version*) echo "Hermes 1.0.0";; *list*) echo "[]";; esac\n', { mode: 0o755 });
+  const vars = {
+    PATH: `${bin}:${process.env.PATH}`, HERMES_HOME: path.join(f.home, '.hermes'),
+    FI_API_KEY: 'synthetic-api', FI_SECRET_KEY: 'synthetic-secret',
+    FI_OTLP_ENDPOINT: `http://127.0.0.1:${server.address().port}/tracer/v1/traces`,
+  };
+  const setup = await f.run(['setup', 'hermes', '--project', 'coding-agents'], vars);
+  assert.equal(setup.code, 2);
+  assert.match(setup.stderr, /^Registration: \w+\. Configuration alone is not an installed integration\.$/m);
+  assert.match(setup.stderr, /^Next step: Run npx @traceai\/agents setup hermes in a terminal/m);
+  const status = await f.run(['status', 'hermes', '--json'], vars);
+  assert.match(JSON.parse(status.stdout).recovery, /setup hermes in a terminal/);
+});
+
+test('a missing agent command keeps its code and gets a reason', async t => {
+  const f = await fixture(t);
+  const result = await f.run(['setup', 'hermes', '--project', 'x'], { PATH: '/usr/bin:/bin', HERMES_HOME: '' });
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /^HERMES_COMMAND_FAILED$/m);
+  assert.match(result.stderr, /^Reason: .*on PATH/m);
+});
+
+test('setup honors FI_TRACES_URL when FI_OTLP_ENDPOINT is unset', async t => {
+  const f = await fixture(t);
+  let hits = 0;
+  const server = http.createServer((q, r) => {
+    hits += 1;
+    q.resume(); q.on('end', () => { r.statusCode = 200; r.setHeader('Content-Type', 'application/json'); r.end('{}'); });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const tracesUrl = `http://127.0.0.1:${server.address().port}/tracer/v1/traces`;
+  const res = await f.run(['setup', 'opencode', '--project', 'coding-agents', '--configure-only', '--json'], {
+    FI_API_KEY: 'synthetic-traces-api', FI_SECRET_KEY: 'synthetic-traces-secret',
+    FI_TRACES_URL: tracesUrl,
+    FI_BASE_URL: 'http://127.0.0.1:1',
+  });
+  assert.equal(res.code, 0, res.stderr || res.stdout);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.configured, true);
+  assert.ok(hits >= 1, 'expected verification request to FI_TRACES_URL');
+  const saved = Object.values(JSON.parse(await fs.readFile(path.join(f.env.FI_AGENT_CONFIG_DIR, 'credentials.json'))).profiles)[0];
+  assert.equal(saved.endpoint, tracesUrl);
+});
+
+test('setup shows and uses one address: FI_TRACES_URL counts until an address is approved', async t => {
+  const f = await fixture(t);
+  const posted = [];
+  const server = http.createServer((q, r) => {
+    posted.push(q.headers.host + q.url);
+    q.resume(); q.on('end', () => { r.setHeader('Content-Type', 'application/json'); r.end('{}'); });
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const { port } = server.address();
+  const keys = { FI_API_KEY: 'synthetic-traces-api', FI_SECRET_KEY: 'synthetic-traces-secret' };
+  const setup = async (agent, vars, ...options) => {
+    posted.length = 0;
+    const res = await f.run(['setup', agent, '--project', 'demo', '--configure-only', ...options], { ...keys, ...vars });
+    assert.equal(res.code, 0, res.stderr);
+    assert.equal(res.stderr.match(/^Destination: (.*)$/m)[1], `http://${posted[0]}`);
+    return posted[0];
+  };
+  const collector = `http://127.0.0.1:${port}`, api = `http://localhost:${port}`;
+  const approved = `127.0.0.1:${port}/tracer/v1/traces`;
+  // A server address gets the usual path, and wins over the address of the API.
+  assert.equal(await setup('pi', { FI_TRACES_URL: collector, FI_BASE_URL: api }), approved);
+  // The next agent on this machine keeps it, whatever FI_TRACES_URL says by then.
+  assert.equal(await setup('codex', { FI_TRACES_URL: collector, FI_BASE_URL: api }), approved);
+  assert.equal(await setup('codex', { FI_TRACES_URL: `${api}/other` }), approved);
+  // An option still chooses another one.
+  assert.equal(await setup('codex', { FI_TRACES_URL: collector }, '--base-url', api), `localhost:${port}/tracer/v1/traces`);
+});

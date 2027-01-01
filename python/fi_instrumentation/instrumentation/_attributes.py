@@ -1,8 +1,11 @@
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
-from datetime import datetime
+from dataclasses import asdict, fields as dataclass_fields
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum, Flag, IntFlag
 from json import JSONEncoder
+from pathlib import PurePath
 from types import ModuleType
 from typing import (
     TYPE_CHECKING,
@@ -15,6 +18,7 @@ from typing import (
     Tuple,
     Union,
 )
+from uuid import UUID
 
 from opentelemetry.util.types import AttributeValue
 from typing_extensions import TypeGuard
@@ -46,6 +50,7 @@ from ._types import (
     TokenCount,
     Tool,
 )
+from ._writable import key_name, unused
 from .helpers import safe_json_dumps
 
 pydantic: Optional[ModuleType]
@@ -56,6 +61,17 @@ except ImportError:
 
 if TYPE_CHECKING:
     from _typeshed import DataclassInstance
+
+# A class of the application has one of these when it does not write a repr of its own.
+_PLAIN_REPRS = frozenset(
+    cls.__repr__
+    for cls in (
+        str, int, float, bool, type(None), Enum, Flag, IntFlag,
+        date, datetime, time, timedelta, UUID, Decimal, PurePath,
+    )
+)
+_SET_REPRS = frozenset({set.__repr__, frozenset.__repr__})
+_CONTAINER_REPRS = frozenset({tuple.__repr__, frozenset.__repr__})
 
 
 def get_reranker_attributes(
@@ -248,18 +264,25 @@ def get_output_attributes(
     return attributes
 
 
+def _safe_str(obj: Any) -> str:
+    try:
+        return str(obj)
+    except Exception:
+        return f"<unprintable {type(obj).__name__}>"
+
+
 def _infer_serialized_io_value_and_mime_type(
     value: Any,
 ) -> Tuple[Any, Optional[FiMimeTypeValues]]:
     if isinstance(value, (str, bool, int, float)):
         return str(value), FiMimeTypeValues.TEXT
-    if isinstance(value, (Sequence, Mapping)):
+    if isinstance(value, (Sequence, Mapping, set, frozenset)):
         return _json_serialize(value), FiMimeTypeValues.JSON
     if _is_dataclass_instance(value):
         return _json_serialize(value), FiMimeTypeValues.JSON
     if pydantic is not None and isinstance(value, pydantic.BaseModel):
         return _json_serialize(value), FiMimeTypeValues.JSON
-    return str(value), FiMimeTypeValues.TEXT
+    return _safe_str(value), FiMimeTypeValues.TEXT
 
 
 class IOValueJSONEncoder(JSONEncoder):
@@ -271,21 +294,123 @@ class IOValueJSONEncoder(JSONEncoder):
                 return obj.model_dump()
             if isinstance(obj, datetime):
                 return obj.isoformat()
+            if isinstance(obj, (set, frozenset)):
+                return _set_value(obj)
             return super().default(obj)
         except Exception:
-            return str(obj)
+            return _safe_str(obj)
+
+
+def _set_value(obj: Any) -> Any:
+    """A set as a list. A set class with a text of its own is written with that text."""
+    cls = type(obj)
+    if cls.__repr__ not in _SET_REPRS or cls.__str__ is not object.__str__:
+        return _safe_str(obj)
+    return [_set_item(item) for item in list(obj)]
+
+
+def _set_item(item: Any) -> Any:
+    """An item of a set: a plain value as it is, any other object as its repr.
+
+    That is what the text of a set shows. A class decides with its repr what is shown of an
+    object there, so neither its str() nor its fields take the place of the repr.
+    """
+    try:
+        written_by = type(item).__repr__
+        if written_by in _PLAIN_REPRS:
+            return item
+        if written_by in _CONTAINER_REPRS or (
+            # The repr that namedtuple() makes, not one of the application.
+            isinstance(item, tuple)
+            and getattr(written_by, "__module__", None) == "collections"
+        ):
+            return [_set_item(part) for part in item]
+        return repr(item)
+    except Exception:
+        return f"<unprintable {type(item).__name__}>"
+
+
+def _coerce_json_keys(obj: Any, _seen: Optional[set] = None) -> Any:
+    if _seen is None:
+        _seen = set()
+    if isinstance(obj, Mapping):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            entries: Dict[Any, Any] = {}
+            numbers: Dict[Any, int] = {}
+            for k, v in obj.items():
+                name = k if isinstance(k, (str, int, float, bool)) or k is None else key_name(k, _safe_str)
+                entries[unused(name, entries, numbers)] = _coerce_json_keys(v, _seen)
+            return entries
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(obj, (set, frozenset)):
+        return _set_value(obj)
+    if isinstance(obj, (list, tuple)):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            return [_coerce_json_keys(item, _seen) for item in obj]
+        finally:
+            _seen.discard(obj_id)
+    if _is_dataclass_instance(obj):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            return {
+                f.name: _coerce_json_keys(getattr(obj, f.name), _seen)
+                for f in dataclass_fields(obj)
+            }
+        except Exception:
+            return _safe_str(obj)
+        finally:
+            _seen.discard(obj_id)
+    if pydantic is not None and isinstance(obj, pydantic.BaseModel):
+        obj_id = id(obj)
+        if obj_id in _seen:
+            return "<circular reference>"
+        _seen.add(obj_id)
+        try:
+            return {
+                name: _coerce_json_keys(getattr(obj, name), _seen)
+                for name, field in type(obj).model_fields.items()
+                if field.exclude is not True  # as model_dump()
+            }
+        except Exception:
+            return _safe_str(obj)
+        finally:
+            _seen.discard(obj_id)
+    return obj
 
 
 def _json_serialize(obj: Any, **kwargs: Any) -> str:
     """
-    Safely JSON dumps input and handles special types such as dataclasses and
-    pydantic models.
+    Safely JSON dumps input and handles special types such as dataclasses,
+    pydantic models, non-string dict keys, and circular references without
+    raising into the host application.
     """
-    return json.dumps(
-        obj,
-        cls=IOValueJSONEncoder,
-        ensure_ascii=False,
-    )
+    try:
+        return json.dumps(
+            obj,
+            cls=IOValueJSONEncoder,
+            ensure_ascii=False,
+        )
+    except Exception:
+        try:
+            return json.dumps(
+                _coerce_json_keys(obj),
+                cls=IOValueJSONEncoder,
+                ensure_ascii=False,
+            )
+        except Exception:  # such as a value that is nested too deep
+            return safe_json_dumps(obj)
 
 
 def get_tool_attributes(
@@ -293,6 +418,7 @@ def get_tool_attributes(
     name: str,
     description: Optional[str] = None,
     parameters: Union[str, Dict[str, Any]],
+    tool_call_id: Optional[str] = None,
 ) -> Dict[str, AttributeValue]:
     if isinstance(parameters, str):
         parameters_json = parameters
@@ -306,6 +432,8 @@ def get_tool_attributes(
     }
     if description is not None:
         attributes[GEN_AI_TOOL_DESCRIPTION] = description
+    if isinstance(tool_call_id, str) and tool_call_id:
+        attributes[GEN_AI_TOOL_CALL_ID] = tool_call_id
     return attributes
 
 
@@ -585,6 +713,7 @@ GEN_AI_CONVERSATION_ID = SpanAttributes.GEN_AI_CONVERSATION_ID
 TAG_TAGS = SpanAttributes.TAG_TAGS
 GEN_AI_TOOL_DESCRIPTION = SpanAttributes.GEN_AI_TOOL_DESCRIPTION
 GEN_AI_TOOL_NAME = SpanAttributes.GEN_AI_TOOL_NAME
+GEN_AI_TOOL_CALL_ID = SpanAttributes.GEN_AI_TOOL_CALL_ID
 TOOL_PARAMETERS = SpanAttributes.TOOL_PARAMETERS
 USER_ID = SpanAttributes.USER_ID
 

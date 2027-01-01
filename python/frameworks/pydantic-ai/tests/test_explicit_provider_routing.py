@@ -40,8 +40,14 @@ def test_explicit_provider_routing(global_state, method, hidden, use_builtin, tm
 
 def _probe(global_state, method, hidden, use_builtin):
     import asyncio
-    from importlib.metadata import version
+    from importlib.metadata import PackageNotFoundError, version
     import socket
+
+    def installed(name):
+        try:
+            return version(name)
+        except PackageNotFoundError:
+            return None
 
     # A model regression must fail locally rather than attempt an API call.
     def no_network(*args, **kwargs):
@@ -157,7 +163,7 @@ def _probe(global_state, method, hidden, use_builtin):
             "global_unchanged": True, "privacy_checked": True,
             "uninstrumented_and_teardown_controls": True,
             "instrumentation_file": traceai_pydantic_ai.__file__,
-            "versions": {name: version(name) for name in (
+            "versions": {name: installed(name) for name in (
                 "pydantic-ai", "pydantic-ai-slim", "pydantic",
                 "opentelemetry-sdk", "fi-instrumentation-otel",
             )},

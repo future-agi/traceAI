@@ -19,6 +19,8 @@ import java.util.*;
  * makes it and then completes the request from another thread; {@code /appspan} makes it under the
  * application's own span; {@code /own/...} is served by a servlet that overrides the public service
  * method; {@code /outside} (javax only) makes the AI call on the same thread outside any request.
+ * {@code /dispatch} goes asynchronous and dispatches to {@code /call} from another thread;
+ * {@code /forward} forwards to {@code /call} on the request thread. Neither makes a call of its own.
  */
 public final class ServletApp {
     static final HttpClient CLIENT = HttpClient.newHttpClient();
@@ -29,7 +31,16 @@ public final class ServletApp {
         List<String[]> requests = new ArrayList<>();
         for (int i = 2; i < args.length; i++) requests.add(args[i].split("\\|", -1));
         if (args[0].equals("tomcat")) tomcat(requests); else javax(requests);
+        if ("1".equals(System.getenv("SERVLET_APP_WRITE_PROPERTIES"))) writeProperties();
         System.out.println("DONE");
+    }
+
+    /** What applications and diagnostic tools do with the system properties; each call needs every key and value to be text. */
+    static void writeProperties() throws IOException {
+        java.io.ByteArrayOutputStream stored = new java.io.ByteArrayOutputStream(), listed = new java.io.ByteArrayOutputStream();
+        System.getProperties().store(stored, "system properties");
+        System.getProperties().list(new java.io.PrintStream(listed, true));
+        System.out.println("PROPERTIES_STORED=" + (stored.size() > 0) + " PROPERTIES_LISTED=" + (listed.size() > 0));
     }
 
     /** One chat call through the JDK HttpClient. The test orders exported spans by start time. */
@@ -40,8 +51,18 @@ public final class ServletApp {
     }
 
     static final class JakartaServlet extends jakarta.servlet.http.HttpServlet {
-        @Override protected void doGet(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) throws IOException {
+        @Override protected void doGet(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response) throws IOException, jakarta.servlet.ServletException {
             if (request.getRequestURI().equals("/appspan")) { applicationSpan(request.getParameter("label")); response.getWriter().write("ok"); return; }
+            if (request.getRequestURI().equals("/forward")) { request.getRequestDispatcher("/call").forward(request, response); return; }
+            if (request.getRequestURI().equals("/dispatch")) {
+                jakarta.servlet.AsyncContext async = request.startAsync();
+                Thread dispatcher = new Thread(() -> {
+                    try { Thread.sleep(50); } catch (InterruptedException ignored) { }
+                    async.dispatch("/call");
+                }, "async-dispatcher");
+                dispatcher.start();
+                return;
+            }
             try { callProvider(request.getParameter("label")); } catch (InterruptedException error) { throw new IOException(error); }
             switch (request.getRequestURI()) {
                 case "/throw" -> throw new IllegalStateException("handler fails after its AI call");

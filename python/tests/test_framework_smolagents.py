@@ -720,9 +720,8 @@ class TestErrorHandling:
                 raise Exception("Conversion failed")
         
         obj = ProblematicObj()
-        # Should raise the exception
-        with pytest.raises(Exception, match="Conversion failed"):
-            _to_dict(obj)
+        # Recording a value must not fail the traced call: only its name is kept
+        assert _to_dict(obj) == {"name": "ProblematicObj"}
 
     def test_agent_attributes_with_missing_attributes(self):
         """Test agent attribute extraction with missing attributes."""

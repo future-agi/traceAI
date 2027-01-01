@@ -7,7 +7,7 @@ logger = logging.getLogger(__name__)
 try:
     from fi.evals import Protect
 except ImportError:
-    logger.debug("ai-evaluation is not installed")
+    logger.debug("Optional fi.evals.Protect is unavailable; Protect calls will not be traced.")
     Protect = None
 
 from fi_instrumentation import FITracer, TraceConfig
@@ -85,7 +85,7 @@ class TogetherInstrumentor(BaseInstrumentor):
                 except (ImportError, AttributeError, KeyError):
                     continue
                 try:
-                    wrap_function_wrapper(module=module_name, name=f"{class_name}.create", wrapper=wrapper(tracer=self._tracer))
+                    wrap_function_wrapper(module_name, f"{class_name}.create", wrapper(tracer=self._tracer))
                 except Exception as e:  # noqa: BLE001
                     logger.debug(f"Could not wrap {module_name}.{class_name}.create: {e}")
                     continue
@@ -96,9 +96,9 @@ class TogetherInstrumentor(BaseInstrumentor):
         if Protect is not None:
             self._original_protect = Protect.protect
             wrap_function_wrapper(
-                module="fi.evals",
-                name="Protect.protect",
-                wrapper=GuardrailProtectWrapper(tracer=self._tracer),
+                "fi.evals",
+                "Protect.protect",
+                GuardrailProtectWrapper(tracer=self._tracer),
             )
         else:
             self._original_protect = None

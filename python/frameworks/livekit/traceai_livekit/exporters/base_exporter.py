@@ -8,7 +8,7 @@ LiveKit attributes to Future AGI conventions.
 import json
 import logging
 import threading
-from typing import Any, Dict, Iterable, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import Event
@@ -18,6 +18,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 # Import Future AGI span attribute keys
 from fi_instrumentation.fi_types import SpanAttributes
 
+from .._content_policy import ContentPolicy
 from .._recording_attributes import (
     _is_recording_snapshot, _map_recording_attributes, _recheck_recording_attributes,
     _withhold_recording_failures,
@@ -164,6 +165,32 @@ def _map_attributes_to_fi_conventions(
     LK_TRANSCRIPTION_DELAY = "lk.transcription_delay"
     LK_END_OF_TURN_DELAY = "lk.end_of_turn_delay"
 
+    # RPC (LiveKit 1.8 uses OTel rpc.method alongside lk.rpc.* co-markers)
+    LK_RPC_METHOD = "rpc.method"
+    LK_RPC_REQUEST_ID = "lk.rpc.request_id"
+    LK_RPC_CALLER_IDENTITY = "lk.rpc.caller_identity"
+    LK_RPC_DESTINATION = "lk.rpc.destination_identity"
+    LK_RPC_PAYLOAD_SIZE = "lk.rpc.payload_size"
+    LK_RPC_CO_MARKERS = (
+        LK_RPC_REQUEST_ID,
+        LK_RPC_CALLER_IDENTITY,
+        LK_RPC_DESTINATION,
+        LK_RPC_PAYLOAD_SIZE,
+    )
+    LK_RPC_PAYLOAD = ("lk.pii.rpc.payload", "lk.rpc.payload")
+    LK_RPC_RESPONSE = ("lk.pii.rpc.response", "lk.rpc.response")
+    LK_RPC_ERROR_CODE = "lk.rpc.error_code"
+
+    # SIP (LiveKit 1.8 emits camelCase attributes on session spans). The caller's number is not
+    # mapped: LiveKit marks it as personal data, so it stays in lk.pii.sip.phoneNumber alone.
+    LK_SIP_CALL_ID = "lk.sip.callID"
+    LK_SIP_TRUNK_ID = "lk.sip.trunkID"
+    LK_SIP_CALL_STATUS = "lk.sip.callStatus"
+
+    # AMD (Answering Machine Detection)
+    LK_AMD_CATEGORY = "lk.amd.category"
+    LK_AMD_REASON = "lk.amd.reason"
+
     # Standard OTel GenAI
     ATTR_GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
     ATTR_GEN_AI_USAGE_INPUT_TOKENS = "gen_ai.usage.input_tokens"
@@ -243,6 +270,34 @@ def _map_attributes_to_fi_conventions(
     if LK_SESSION_OPTIONS in attributes and raw_input_val is None:
          raw_input_val = attributes.get(LK_SESSION_OPTIONS)
 
+    # Case F: User Turn Transcript
+    found, user_transcript = _first(attributes, LK_USER_TRANSCRIPT)
+    if found and _present(user_transcript) and raw_output_val is None:
+        output_val = user_transcript
+        raw_output_val = user_transcript
+
+    # Case G: RPC Span
+    found, rpc_payload = _first(attributes, LK_RPC_PAYLOAD)
+    if found and _present(rpc_payload) and raw_input_val is None:
+        input_val = rpc_payload
+        raw_input_val = rpc_payload
+    found, rpc_response = _first(attributes, LK_RPC_RESPONSE)
+    if found and _present(rpc_response) and raw_output_val is None:
+        output_val = rpc_response
+        raw_output_val = rpc_response
+
+    # Case H: SIP attributes (emitted on session spans in LiveKit 1.8)
+    sip_status = attributes.get(LK_SIP_CALL_STATUS)
+    if _present(sip_status) and raw_output_val is None:
+        output_val = sip_status
+        raw_output_val = sip_status
+
+    # Case I: AMD (Answering Machine Detection)
+    amd_category = attributes.get(LK_AMD_CATEGORY)
+    if _present(amd_category) and raw_output_val is None:
+        output_val = amd_category
+        raw_output_val = amd_category
+
     # --- Set Input/Output Attributes ---
     if raw_input_val is not None:
         mapped[SpanAttributes.INPUT_VALUE] = _ensure_json_string(raw_input_val)
@@ -280,10 +335,16 @@ def _map_attributes_to_fi_conventions(
     except Exception:
         pass
 
-    # 4. Tools
+    # 4. Tools & LiveKit RPC (require a LiveKit RPC co-marker so unrelated gRPC spans are not typed as TOOL)
+    is_lk_rpc = any(marker in attributes for marker in LK_RPC_CO_MARKERS)
     if LK_FUNCTION_TOOL_NAME in attributes:
         mapped[SpanAttributes.GEN_AI_TOOL_NAME] = attributes.get(LK_FUNCTION_TOOL_NAME)
         mapped["tool_call.function.name"] = attributes.get(LK_FUNCTION_TOOL_NAME) # Standardize
+    elif is_lk_rpc:
+        rpc_method = attributes.get(LK_RPC_METHOD)
+        if _present(rpc_method):
+            mapped[SpanAttributes.GEN_AI_TOOL_NAME] = rpc_method
+            mapped["tool_call.function.name"] = rpc_method
 
     if LK_FUNCTION_TOOLS in attributes:
         # List of available tools provided to LLM
@@ -314,8 +375,13 @@ def _map_attributes_to_fi_conventions(
         LK_TTS_STREAMING, LK_TTS_LABEL,
         LK_EOU_DELAY, LK_EOU_LANGUAGE, LK_TRANSCRIPT_CONFIDENCE, LK_TRANSCRIPTION_DELAY, LK_END_OF_TURN_DELAY,
         LK_USER_TRANSCRIPT, # Might be redundant with input, but good context
-        LK_FUNCTION_TOOL_IS_ERROR
+        LK_FUNCTION_TOOL_IS_ERROR,
+        LK_RPC_REQUEST_ID, LK_RPC_CALLER_IDENTITY, LK_RPC_DESTINATION, LK_RPC_PAYLOAD_SIZE, LK_RPC_ERROR_CODE,
+        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS,
+        LK_AMD_CATEGORY, LK_AMD_REASON,
     ]
+    if is_lk_rpc:
+        metadata_keys.append(LK_RPC_METHOD)
 
     for key in metadata_keys:
         # A renamed key is a (new name, earlier name) tuple; each name present is recorded as is.
@@ -347,7 +413,9 @@ def _map_attributes_to_fi_conventions(
         # Check based on attribute presence or span name (if available in attributes? No, span name is on the Span object)
         # We infer from unique attributes.
         
-        if LK_FUNCTION_TOOL_NAME in attributes:
+        if LK_FUNCTION_TOOL_NAME in attributes or (
+            is_lk_rpc and _present(attributes.get(LK_RPC_METHOD))
+        ):
             span_kind = "TOOL"
         elif _has(attributes, LK_CHAT_CTX) or ATTR_GEN_AI_REQUEST_MODEL in attributes:
             span_kind = "LLM"
@@ -367,7 +435,23 @@ def _map_attributes_to_fi_conventions(
 
 
 class BaseMappedSpanExporter(SpanExporter):
-    """Base class for span exporters that map LiveKit attributes to Future AGI conventions."""
+    """Base class for span exporters that map LiveKit attributes to Future AGI conventions.
+
+    ``config`` holds the content settings for the exported spans, or several of them that
+    all apply. Without it they come from the ``FI_HIDE_*`` environment variables.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        config: Union[TraceConfig, Tuple[TraceConfig, ...], None] = None,
+        **kwargs: Any,
+    ):
+        configs = config if isinstance(config, tuple) else (config,)
+        self._content_policy = ContentPolicy(
+            *([c for c in configs if c is not None] or [TraceConfig()])
+        )
+        super().__init__(*args, **kwargs)
 
     def _convert_attributes(self, attributes, *, recording_snapshot=False):
         """Convert attributes by mapping them to Future AGI conventions."""
@@ -412,6 +496,9 @@ class BaseMappedSpanExporter(SpanExporter):
                     dropped = True
                     continue
                 _warn_mapping_failed_once(exc)
+                if self._content_policy.hides_content:
+                    dropped = True
+                    continue
                 exported.append(span)
 
         result = super().export(exported)
@@ -423,12 +510,15 @@ class BaseMappedSpanExporter(SpanExporter):
         scope = span.instrumentation_scope
         recording = isinstance(scope, _RecordingScope) or _is_recording_snapshot(original, span_name=span.name)
         if not recording:
+            policy = self._content_policy
             if not original:
-                return span
-            mapped = self._convert_attributes(dict(original))
-            if isinstance(span, _TranscriptRoot):
+                return policy.withhold_events_and_status(span)
+            mapped = policy.convert(original, lambda kept: self._convert_attributes(dict(kept)))
+            if isinstance(span, _TranscriptRoot) and policy.allows_transcript:
                 mapped["fi.conversation.transcript"] = span._self_transcript
-            return span if mapped == original else _copy_span(span, attributes=mapped)
+            return policy.withhold_events_and_status(
+                span if mapped == original else _copy_span(span, attributes=mapped)
+            )
 
         policies = scope.recording_policies if isinstance(scope, _RecordingScope) else (TraceConfig(),)
         mapped = self._convert_attributes(dict(original), recording_snapshot=True)

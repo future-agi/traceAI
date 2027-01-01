@@ -130,6 +130,23 @@ for (const hidden of [undefined, 'hideInputs', 'hideInputText', 'hideInputMessag
   });
 }
 
+test('batch embedding text keeps every text part of every request', async () => {
+  await fixture({}, async (instrumentation, model) => {
+    instrumentation.manuallyInstrument(google);
+    const request = { requests: [
+      { content: { role: 'user', parts: [{ text: 'FIRST_PART' }, { text: 'SECOND_PART' }] } },
+      { content: { role: 'user', parts: [{ text: 'OTHER_REQUEST' }] } },
+    ] };
+    await model.batchEmbedContents(request);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual(bodies[0].requests.map(r => r.content.parts.map(p => p.text)),
+      [['FIRST_PART', 'SECOND_PART'], ['OTHER_REQUEST']], 'the SDK request is unchanged');
+    const [span] = memory.getFinishedSpans();
+    assert.equal(span.attributes['embedding.embeddings.0.embedding.text'], 'FIRST_PARTSECOND_PART');
+    assert.equal(span.attributes['embedding.embeddings.1.embedding.text'], 'OTHER_REQUEST');
+  });
+});
+
 for (const operation of ['generateContent', 'embedContent', 'batchEmbedContents']) {
   test(`${operation} real SDK errors preserve rejection but never export keys`, async () => {
     for (const traceConfig of [{}, { hideInputs: true }, { hideErrorDetails: false }]) {

@@ -104,6 +104,12 @@ describe("Ollama Instrumentation", () => {
       expect(traceConfigInstrumentation).toBeInstanceOf(OllamaInstrumentation);
     });
 
+    it("installs next to and loads every ollama release from 0.4.0 on", () => {
+      const { peerDependencies } = require("../../package.json");
+      expect(peerDependencies.ollama).toBe(">=0.4.0");
+      expect((instrumentation as any).init().supportedVersions).toEqual([peerDependencies.ollama]);
+    });
+
     it("should have correct instrumentation name", () => {
       expect(instrumentation.instrumentationName).toBe("@traceai/ollama");
     });

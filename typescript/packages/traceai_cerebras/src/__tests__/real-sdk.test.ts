@@ -528,7 +528,10 @@ describe("real Cerebras SDK resource contract", () => {
     );
     expect(JSON.parse(attrs[S.OUTPUT_VALUE] as string)).toEqual(messages);
     expect(attrs[S.OUTPUT_MIME_TYPE]).toBe("application/json");
-    expect(JSON.parse(attrs[S.RAW_OUTPUT] as string)).toEqual(items);
+    expect(JSON.parse(attrs[S.RAW_OUTPUT] as string)).toEqual({
+      usage,
+      choices: messages.map((message, index) => ({ index, message, finish_reason: "tool_calls" })),
+    });
   });
 
   describe("parsed reasoning", () => {
@@ -596,9 +599,11 @@ describe("real Cerebras SDK resource contract", () => {
         ).toEqual(messages);
       }
       expect(spans[1].attributes[S.OUTPUT_VALUE]).toBe("first answer");
-      expect(JSON.parse(spans[1].attributes[S.RAW_OUTPUT] as string)).toEqual(
-        items,
-      );
+      expect(
+        JSON.parse(spans[1].attributes[S.RAW_OUTPUT] as string).choices.map(
+          (choice: { message: unknown }) => choice.message,
+        ),
+      ).toEqual(messages);
       expect(spans[1].attributes[S.LLM_TOKEN_COUNT_TOTAL]).toBe(10);
     });
 

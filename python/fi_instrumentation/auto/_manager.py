@@ -12,7 +12,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from functools import wraps
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import wrapt
 from opentelemetry import context as context_api
@@ -25,9 +25,16 @@ from opentelemetry.sdk.trace.sampling import (
 )
 from opentelemetry.trace import Link, Status
 
+from fi_instrumentation.instrumentation import pii_redaction
+from fi_instrumentation.instrumentation.config import (
+    as_trace_config, error_details_are_hidden, error_texts_are_hidden, given_settings, keys_are_replaced, stricter,
+    without_key_step,
+)
 from fi_instrumentation.auto import _privacy, _registry
-from fi_instrumentation.auto._config import AutoConfig, resolve
+from fi_instrumentation.auto._config import AutoConfig, ConfigError, file_trace_config, resolve, settings_left_out
 from fi_instrumentation.auto._registry import INSTRUMENTOR, MANUAL, PLUGIN, SERVICE, SETUP, Integration
+from fi_instrumentation.instrumentation._export_settings import ContentSettings, carry_settings, lacks, settings_of
+from fi_instrumentation.instrumentation._id_marker import redact_secrets_in_identifier
 
 logger = logging.getLogger("fi_instrumentation.auto")
 
@@ -71,6 +78,10 @@ class _State:
         # Set (to the report detail) when web servers must stay off: their request spans would
         # reach a Future AGI export the agent cannot filter.
         self.web_off = ""
+        # The privacy settings that code gave to the agent; ``trace_config`` has those of the environment too.
+        self.given: Any = None
+        # The warnings about privacy settings that were given and do not hold; each is written once.
+        self.reported: set = set()
 
 
 _state = _State()
@@ -170,6 +181,8 @@ def _enable(integration: Integration, provider: Any, config: Any) -> Tuple[Integ
                 base.detail = _dependency_conflict(instrumentor) or "instrument() did not complete"
             else:
                 cleanup = instrumentor.uninstrument
+                if "config" in kwargs:
+                    _watch_settings(instrumentor)
         else:
             base.detail, cleanup = _setup_integration(integration, module, provider, config)
     except Exception as error:
@@ -177,6 +190,33 @@ def _enable(integration: Integration, provider: Any, config: Any) -> Tuple[Integ
         base.detail = f"{type(error).__name__}: {error}"
         logger.warning("traceAI: could not enable %s: %s", integration.name, error)
     return base, cleanup
+
+
+def _watch_settings(instrumentor: Any) -> None:
+    """An ``instrument(config=...)`` of the application does nothing after the agent's own; say so when it hides more.
+
+    An instrumentor class has one instance for the whole process, so the application calls the method set here.
+    """
+    original = instrumentor.instrument
+
+    @wraps(original)
+    def instrument(*args: Any, **kwargs: Any) -> Any:
+        config = kwargs.get("config")
+        if config is not None and getattr(instrumentor, "is_instrumented_by_opentelemetry", False):
+            try:
+                lost = lacks(_state.trace_config, as_trace_config(config))
+            except ValueError:
+                lost = True
+            if lost:
+                _report("traceAI: the privacy settings given to %s().instrument() are not used, because tracing had "
+                        "started and this integration was on; give them to init(trace_config=...)",
+                        type(instrumentor).__name__)
+        return original(*args, **kwargs)
+
+    try:
+        instrumentor.instrument = instrument
+    except AttributeError:
+        logger.debug("traceAI: could not watch the settings of %s", type(instrumentor).__name__)
 
 
 def _exporter_slots(processors: Any) -> List[Tuple[Any, str, Any]]:
@@ -470,7 +510,7 @@ def auto_instrument(
             provider the application registered, the same AI-only, masked filter is put in front
             of its Future AGI export as ``init()`` puts there, and web servers stay off when that
             export cannot be filtered.
-        config: ``TraceConfig`` for masking. Defaults to one read from the environment
+        config: ``TraceConfig`` for masking, or a dict of its settings. Defaults to one read from the environment
             and ``futureagi.toml``.
         instrumentations: Only enable these integrations (names from ``report()``).
         disabled_instrumentations: Never enable these.
@@ -481,6 +521,7 @@ def auto_instrument(
     """
     from fi_instrumentation import TraceConfig
 
+    named = config if settings is None else None
     overrides: Dict[str, Any] = {}
     if instrumentations is not None:
         overrides["instrumentations"] = list(instrumentations)
@@ -488,6 +529,7 @@ def auto_instrument(
         overrides["disabled_instrumentations"] = list(disabled_instrumentations)
     if settings is None:
         settings = resolve(overrides, trace_config=config)
+        config = settings.trace_config
     elif overrides:
         # An explicit configuration is the base, not permission to reread the
         # environment and discard its exclusions or credentials.
@@ -510,6 +552,11 @@ def auto_instrument(
             # Called on its own, this filters a Future AGI provider the application registered as
             # init() does, before any web server is planned. After init() it finds the work done.
             _filter_registered_export(_state.provider, _state.trace_config)
+            if named is not None:
+                _add_given(config)
+                _report_left_out(named, _state.trace_config, None)
+        elif named is not None:
+            _hold_settings(config=config)
         for integration in _registry.ALL:
             current = _state.statuses.get(integration.name)
             if current is not None and current.status in (INSTRUMENTED, PENDING):
@@ -585,6 +632,19 @@ def _masked(attributes: Mapping[str, Any], config: Any) -> Dict[str, Any]:
     return masked
 
 
+def _replace_keys(copy: ReadableSpan) -> None:
+    """Replace every key that the secret redaction knows in the checked copy of a span, which only the agent holds."""
+    def replaced(attributes: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+        return {key: pii_redaction.redact_secrets_in_value(value, None, pii_redaction.replace_keys_in_string)
+                for key, value in (attributes or {}).items()}
+
+    if copy.status.description is not None:
+        copy._status = Status(copy.status.status_code, pii_redaction.replace_keys_in_string(copy.status.description))
+    copy._attributes = replaced(copy.attributes)
+    copy._events = [Event(event.name, replaced(event.attributes), timestamp=event.timestamp) for event in copy.events]
+    copy._links = [Link(link.context, replaced(link.attributes)) for link in copy.links]
+
+
 # The OpenTelemetry event a recorded exception becomes; its message and stack trace are error details.
 _EXCEPTION_EVENT = "exception"
 # Request details a web server span records that can carry credentials or personal data: the query
@@ -647,6 +707,22 @@ def _shown_exporter(processor: Any) -> Any:
     return exporter
 
 
+def _with_more_settings(settings_for: Callable[[Any], Any], config: Any) -> Callable[[Any], Any]:
+    """``settings_for`` of a route, with ``config`` on top of what it says for a span."""
+    made: Dict[int, Tuple[Any, Any]] = {}
+
+    def settings(span: Any) -> Any:
+        first = settings_for(span)
+        known = made.get(id(first))
+        if known is None or known[0] is not first:
+            if len(made) >= 16:
+                made.clear()
+            known = made[id(first)] = (first, stricter(first, config))
+        return known[1]
+
+    return settings
+
+
 class _ResourceOverlayProcessor(SpanProcessor):
     """The agent's Future AGI export route on a tracer provider.
 
@@ -677,6 +753,10 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._delegate = delegate
         self._resource = resource
         self._config = config
+        # Keys are replaced last: their marker would change what the catalog reads in an address, or
+        # take a part out of a known secret. Made once, because the content settings are kept for it.
+        self._without_keys = without_key_step(config) if config is not None else None
+        self._content_settings: Optional[ContentSettings] = None
         # Only the sampler we installed on our own provider can restore export metadata.
         self._metadata_sampler = metadata_sampler
         # The provider's attribute value length limits: for span attributes, then for event and link
@@ -686,6 +766,8 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._ratio = TraceIdRatioBased(sample_rate) if sample_rate < 1.0 else None
         self.mappers: list = []
         self.span_mappers: list = []
+        # An integration whose mapper applied the settings says how they apply to its spans here.
+        self.settings_for: Optional[Callable[[Any], Any]] = None
         self.scopes: Tuple[str, ...] = AI_SCOPES
         self.server_scopes: Tuple[str, ...] = ()
         self._ai_traces: "OrderedDict[int, None]" = OrderedDict()
@@ -700,6 +782,32 @@ class _ResourceOverlayProcessor(SpanProcessor):
         self._shutdown_operation = threading.Lock()
         self._closed = False
         self._merged: Tuple[Any, Any] = (None, None)
+        # The provider's processors when they were last looked at, and whether this route was the only Future AGI export.
+        self._only_export: Tuple[Any, bool] = (None, False)
+
+    def add_settings(self, config: Any) -> None:
+        """Hide what ``config`` hides as well, on every span that ends from now on."""
+        if self._config is None:
+            both = config
+        else:
+            both = stricter(self._config, config)
+            if both is self._config:
+                return
+        if self.settings_for is not None:
+            self.settings_for = _with_more_settings(self.settings_for, without_key_step(config))
+        self._without_keys, self._config = without_key_step(both), both
+
+    def replaces_keys(self, processors: Tuple[Any, ...]) -> bool:
+        """Whether the tracers of the provider leave the replacement of keys to this route: it replaces them, and none
+        of the provider's other ``processors`` sends the same spans to Future AGI past it."""
+        if not self.enabled or self._config is None or not keys_are_replaced(self._config):
+            return False
+        seen, only = self._only_export
+        if seen is not processors:
+            only = not any(processor is not self and _is_future_agi_exporter(_shown_exporter(processor))
+                           for processor in processors)
+            self._only_export = (processors, only)
+        return only
 
     @property
     def span_exporter(self) -> Any:
@@ -822,8 +930,8 @@ class _ResourceOverlayProcessor(SpanProcessor):
                 # the numeric value still goes through the usual masking and privacy sanitizer.
                 attributes["fi.sampling.ratio"] = rate
         events, links, status = list(span.events), list(span.links), span.status
-        config = self._config
-        if config is not None and config.hide_error_details:
+        config = self._without_keys if self.settings_for is None else self.settings_for(span)
+        if config is not None and error_details_are_hidden(config):
             # The status keeps its ERROR code; the exception events and the description go.
             events = [event for event in events if event.name != _EXCEPTION_EVENT]
         # Decided before the hide settings change a value's length: a text as long as the provider's
@@ -833,8 +941,16 @@ class _ResourceOverlayProcessor(SpanProcessor):
                                tuple(_privacy.cut_keys(event.attributes, other_limit) for event in events),
                                tuple(_privacy.cut_keys(link.attributes, other_limit) for link in links))
         if config is not None:
+            settings = self._content_settings
+            if settings is None or settings.config is not config:
+                settings = self._content_settings = ContentSettings(config)
+            if settings.hides:
+                # Content under the names the library itself uses, before the shared names below.
+                scope, writer = getattr(span.instrumentation_scope, "name", None) or "", settings.writer(span)
+                attributes = settings.attributes(scope, attributes, writer)
+                events = [settings.event(scope, event, writer) for event in events]
             attributes = _masked(attributes, config)
-            if config.hide_error_details:
+            if error_texts_are_hidden(config):
                 if status.description is not None:
                     status = Status(status.status_code)
             elif status.description is not None:
@@ -843,6 +959,11 @@ class _ResourceOverlayProcessor(SpanProcessor):
             events = [Event(event.name, _masked(event.attributes or {}, config), timestamp=event.timestamp)
                       for event in events]
             links = [Link(link.context, _masked(link.attributes or {}, config)) for link in links]
+        if self._config is not None and keys_are_replaced(self._config):
+            # Before the catalog, so that a hand-written setup writes the same marker. It stands for the whole id.
+            for name in (_privacy.SESSION_ID, *_privacy._IDENTIFIERS):
+                if name in attributes:
+                    attributes[name] = redact_secrets_in_identifier(attributes[name])
         # A new span: the application's processors keep their own view of the original.
         resource = self._routed_resource(span.resource) if self._resource is not None else span.resource
         copy = ReadableSpan(
@@ -854,11 +975,16 @@ class _ResourceOverlayProcessor(SpanProcessor):
         # session.id is credential-like by name, but it groups sessions. It keeps its value (still
         # checked for media, URLs, known secrets and credential shapes) on spans from traceAI and
         # integration scopes, and wherever it is the value the context helpers set when the span
-        # started. Anywhere else the name rule applies.
+        # started, or its marker. Anywhere else the name rule applies.
         value = attributes.get(_privacy.SESSION_ID)
         exempt = value if type(value) is str and (
-            _scope_name(span).startswith(self.scopes) or value == session) else None
-        return _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
+            _scope_name(span).startswith(self.scopes)
+            or value in (session, redact_secrets_in_identifier(session))) else None
+        copy = _privacy.sanitize_span(copy, session_id=exempt, cut=cut)
+        if copy is not None:
+            # The provider's own settings hold in its exporter, which finds them from the span.
+            carry_settings(span, copy)
+        return copy
 
     def on_end(self, span: ReadableSpan) -> None:
         session = self._ended_session(span)
@@ -868,6 +994,8 @@ class _ResourceOverlayProcessor(SpanProcessor):
             if not self._forwards(span):
                 return
             routed = self._future_agi_copy(span, session)
+            if routed is not None and self._config is not None and keys_are_replaced(self._config):
+                _replace_keys(routed)
         except Exception as error:
             # Never fail the application's span.end(); a copy that cannot be prepared is not sent.
             if not self._warned:
@@ -932,13 +1060,18 @@ def _exporter(settings: AutoConfig, kwargs: Mapping[str, Any]) -> Any:
         headers.update({"x-api-key": settings.api_key, "x-secret-key": settings.secret_key})
     transport = kwargs.get("transport", Transport.HTTP)
     if transport == Transport.GRPC:
-        exporter = GRPCSpanExporter(headers=headers, timeout=kwargs.get("timeout"))
-        _pin_grpc_headers(exporter, headers)
+        addresses = (settings.base_url, getattr(settings, "collector_base_url", None))
+        exporter = GRPCSpanExporter(headers=headers, timeout=kwargs.get("timeout"), _fi_addresses=addresses)
+        if not exporter._fi_off:
+            _pin_grpc_headers(exporter, headers)
         return exporter
     if transport != Transport.HTTP:
         raise ValueError(f"Invalid transport: {transport}")
-    _, endpoint = _normalized_endpoint(settings.base_url)
-    exporter = HTTPSpanExporter(endpoint=endpoint, headers=headers, timeout=kwargs.get("timeout"))
+    _, endpoint = _normalized_endpoint((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
+    # The request size limit goes to the exporter built here, as register() passes it to the one it builds; the
+    # constructor validates it the same way and falls back to FI_OTLP_HTTP_MAX_REQUEST_BYTES, then 15 MiB.
+    exporter = HTTPSpanExporter(endpoint=endpoint, headers=headers, timeout=kwargs.get("timeout"),
+                                max_request_bytes=kwargs.get("max_request_bytes"))
     # The configured base URL is Future AGI, wherever it is hosted.
     _pin_http_headers(exporter, headers)
     return exporter
@@ -1012,6 +1145,23 @@ def _exports_elsewhere(provider: Any) -> bool:
     return exporter is not None and not _is_future_agi_exporter(exporter)
 
 
+def _check_text(text: str) -> str:
+    """A text that holds a key, as the export check of the agent leaves it, while the agent sends spans on. Settings and
+    integrations that replace keys in a text themselves read it before the route does."""
+    if not any(route.enabled for route in tuple(_state.overlays.values())):
+        return text
+    return _privacy.check_text(text)
+
+
+def _add_route(provider: Any, route: _ResourceOverlayProcessor) -> None:
+    """Note the route of a provider. The tracers of that provider then leave the replacement of keys to it."""
+    pii_redaction.check_texts_with_keys_first(_check_text)
+    _state.overlays[provider] = route
+    active = getattr(provider, "_active_span_processor", None)
+    if active is not None:
+        active._traceai_key_route = route
+
+
 def _route_registered_provider(provider: Any, config: Any) -> Optional[_ResourceOverlayProcessor]:
     """Put the route in front of the Future AGI export of a provider the application registered.
 
@@ -1032,7 +1182,7 @@ def _route_registered_provider(provider: Any, config: Any) -> Optional[_Resource
         route = _ResourceOverlayProcessor(processors[0], config=config, value_limits=_value_limits(provider))
         route.borrowed = True
         active._span_processors = (route,) + processors[1:]
-    _state.overlays[provider] = route
+    _add_route(provider, route)
     return route
 
 
@@ -1150,6 +1300,7 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
     """The provider to trace with, and whether the agent created (and so owns) it."""
     from fi_instrumentation import register
     from fi_instrumentation.fi_types import ProjectType
+    from fi_instrumentation.instrumentation._configured_keys import zero_code_start
     from fi_instrumentation.otel import BatchSpanProcessor, SimpleSpanProcessor
     from fi_instrumentation.otel import TracerProvider as FiTracerProvider
 
@@ -1166,8 +1317,13 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
         # Not an SDK provider, so there is no processor chain to join: trace with it as given.
         return supplied, False
     selected = kwargs.get("span_exporter")
-    if selected is None and settings.has_credentials:
-        selected = _exporter(settings, kwargs)
+    if selected is None:
+        if settings.destination == "omega":
+            if settings.has_omega_destination:
+                from fi_instrumentation.auto._omega import create_omega_exporter
+                selected = create_omega_exporter(settings, kwargs)
+        elif settings.has_credentials:
+            selected = _exporter(settings, kwargs)
     if isinstance(existing, SdkTracerProvider) and (supplied is not None or kwargs.get("set_global_tracer_provider", True)):
         # The application configured OpenTelemetry: keep its sampler and exporters, and add
         # one Future AGI route next to them.
@@ -1185,7 +1341,7 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
                                             settings.sample_rate, config=settings.trace_config,
                                             value_limits=_value_limits(existing))
         existing.add_span_processor(overlay)
-        _state.overlays[existing] = overlay
+        _add_route(existing, overlay)
         return existing, False
 
     kwargs["span_exporter"] = selected
@@ -1199,13 +1355,14 @@ def _build_provider(settings: AutoConfig, register_kwargs: Mapping[str, Any],
     kwargs.setdefault("project_version_name",
                       settings.project_version_name if project_type == ProjectType.EXPERIMENT else None)
     kwargs.setdefault("verbose", False)
-    provider = register(**kwargs)
+    with zero_code_start():
+        provider = register(**kwargs)
     active = provider._active_span_processor
     processors = tuple(active._span_processors)
     overlay = _ResourceOverlayProcessor(processors[0], config=settings.trace_config,
                                         value_limits=_value_limits(provider), metadata_sampler=metadata_sampler)
     active._span_processors = (overlay,) + processors[1:]
-    _state.overlays[provider] = overlay
+    _add_route(provider, overlay)
     # The agent flushes and closes its route at exit itself, bounded, and only once.
     atexit.unregister(provider.shutdown)
     handler = getattr(provider, "_atexit_handler", None)
@@ -1295,12 +1452,125 @@ def _flush_on_sigterm(provider: Any, timeout_millis: int = 5000) -> None:
         pass
 
 
+def _report(text: str, *values: Any) -> None:
+    """Warn once about privacy settings that were given and do not hold. Names settings, never what they hide."""
+    if (text, values) not in _state.reported and len(_state.reported) < 32:
+        _state.reported.add((text, values))
+        logger.warning(text, *values)
+
+
+def _add_given(config: Any) -> None:
+    """Remember privacy settings that code gave to the agent, apart from those of the environment and the config file."""
+    try:
+        _state.given = config if _state.given is None else stricter(_state.given, config)
+    except ValueError:  # too many settings objects, which was reported
+        pass
+
+
+def _hold_settings(**arguments: Any) -> None:
+    """Privacy settings from a call after the start (``config``, ``trace_config``, ``config_file``) hold as well.
+
+    What they hide is hidden on every span that ends from now on, and nothing that is hidden becomes readable.
+    The call itself never fails for them, as without them.
+    """
+    state = _state
+    if state.provider is None:
+        return  # tracing is off
+    for argument, value in arguments.items():
+        if value is None:
+            continue
+        try:
+            given = file_trace_config(value) if argument == "config_file" else as_trace_config(value, argument)
+            with state.lock:
+                before = state.trace_config
+                state.trace_config = given if before is None else stricter(before, given)
+                for traced, route in tuple(state.overlays.items()):
+                    route.add_settings(given)
+                    uploads = getattr(getattr(traced, "attachment_manager", None), "policy", None)
+                    if uploads is not None:
+                        uploads.trace_config = stricter(uploads.trace_config, given)
+        except Exception as error:
+            reason = str(error) if isinstance(error, ValueError) else type(error).__name__
+            _report("traceAI: tracing had started, and the privacy settings of a later call are not used: %s", reason)
+            continue
+        if state.trace_config is not before and not state.overlays:
+            _report("traceAI: tracing had started, and the privacy settings of a later call reach only the "
+                    "integrations that start after it: the agent has no export of its own on this provider")
+        else:
+            _add_given(given)
+            _report_out_of_reach(state.provider, state.trace_config)
+        ignored = sorted(name for name in given_settings(given) if argument != "config_file"
+                         and getattr(given, name, None) is False and getattr(state.trace_config, name, False) is True)
+        if ignored:
+            _report("traceAI: tracing had started with %s on; a later call cannot turn it off", ", ".join(ignored))
+
+
+def _report_left_out(config: Any, used: Any, config_file: Optional[str]) -> None:
+    """Settings in code replace the privacy settings of the config file: name the ones that are lost with them."""
+    path, names = settings_left_out(config, used, config_file)
+    if names:
+        _report("traceAI: %s is on in %s, but config=, given in code, replaces the privacy settings of the file. "
+                "Set it in the TraceConfig too, or to False there if it should be off", ", ".join(names), path)
+
+
+def _exports_past_the_agent(provider: Any) -> bool:
+    """Whether a processor of ``provider`` sends to Future AGI without a route of the agent in front of it."""
+    processors = tuple(getattr(getattr(provider, "_active_span_processor", None), "_span_processors", ()))
+    return any(_is_future_agi_exporter(_shown_exporter(processor)) for processor in processors
+               if not getattr(processor, "_traceai_route", False))
+
+
+def _report_own_exports(providers: Iterable[Any]) -> None:
+    if _state.given is not None and any(lacks(settings_of(provider), _state.given) for provider in providers):
+        _report("traceAI: the application's own export to Future AGI does not use the privacy settings given to init(); "
+                "give them to register(trace_config=...), or set the FI_HIDE_* variables")
+
+
+def _report_out_of_reach(provider: Any, config: Any) -> None:
+    """Say so when spans reach Future AGI, next to the agent's route, without privacy settings that code gave."""
+    from fi_instrumentation.otel import get_registered_tracer_providers
+
+    others = [other for other in get_registered_tracer_providers() if other is not provider]
+    if _state.given is not None:
+        _report_own_exports([other for other in others if _exports_past_the_agent(other)]
+                            + [provider] * (bool(_state.web_off) or _exports_past_the_agent(provider)))
+        if not isinstance(provider, SdkTracerProvider):
+            _report("traceAI: the privacy settings given to init() hold for the spans of the automatic instrumentation "
+                    "only: the tracer provider is not one of the OpenTelemetry SDK, so the agent cannot filter its export")
+    for other in others:
+        wanted = settings_of(other)
+        if wanted is not None and lacks(config, wanted):
+            _report("traceAI: the privacy settings given to register() hold for its own provider only, and the automatic "
+                    "instrumentation uses another one; give them to init(trace_config=...) too")
+
+
+def settings_of_register(provider: Any, config: Any) -> bool:
+    """``register()`` made ``provider``, with the settings ``config`` or None, while the agent runs. False when it does not.
+
+    A start from outside (``fi-instrument``, ``FI_AUTO_INSTRUMENT``) comes before any line of the application, so
+    these settings hold for the agent too. After ``init()`` the application has two setups with settings of their own.
+    """
+    if _state.provider is None or _state.stopped:
+        return False
+    if config is None:
+        pass
+    elif getattr(sys.modules.get("fi_instrumentation.auto._bootstrap"), "_started", False):
+        _hold_settings(trace_config=config)
+    elif lacks(_state.trace_config, config):
+        _report("traceAI: the privacy settings given to register() hold for its own provider only, and the automatic "
+                "instrumentation uses another one; give them to init(trace_config=...) too")
+    if _exports_past_the_agent(provider):
+        _report_own_exports([provider])
+    return True
+
+
 def _once(function: Any) -> Any:
     @wraps(function)
     def initialize(*args: Any, **kwargs: Any) -> Any:
         with _state.init_lock:
             if _state.initialized:
                 logger.info("traceAI: already initialized; returning the existing provider")
+                _hold_settings(**{name: kwargs.get(name) for name in ("config", "trace_config", "config_file")})
                 return _state.provider
             return function(*args, **kwargs)
     return initialize
@@ -1309,12 +1579,17 @@ def _once(function: Any) -> Any:
 @_once
 def init(
     *,
+    destination: Optional[str] = None,
+    omega_endpoint: Optional[str] = None,
+    omega_token: Optional[str] = None,
+    omega_token_header: Optional[str] = None,
     project_name: Optional[str] = None,
     project_type: Optional[str] = None,
     project_version_name: Optional[str] = None,
     api_key: Optional[str] = None,
     secret_key: Optional[str] = None,
     base_url: Optional[str] = None,
+    traces_url: Optional[str] = None,
     instrumentations: Optional[Iterable[str]] = None,
     disabled_instrumentations: Optional[Iterable[str]] = None,
     sample_rate: Optional[float] = None,
@@ -1325,25 +1600,32 @@ def init(
     lazy: bool = True,
     **register_kwargs: Any,
 ) -> Any:
-    """Trace everything in one line: set up export to Future AGI and enable every installed integration.
+    """Trace everything in one line: set up export to Future AGI (or Omega) and enable every installed integration.
 
-    ``fi_instrumentation.init()`` reads ``FI_API_KEY``/``FI_SECRET_KEY`` and the rest of its
-    settings once, from arguments, then the environment, then ``futureagi.toml``. It defaults to
-    an ``observe`` project, enables every installed traceAI integration when its library is first
-    imported, leaves the application's signal handlers alone, and flushes spans at exit. Other
-    keyword arguments are passed to ``register()``. Only the first call in a process configures
-    anything; later calls return the same provider.
+    ``fi_instrumentation.init()`` reads ``FI_API_KEY``/``FI_SECRET_KEY`` (or ``OMEGA_OTLP_ENDPOINT``/
+    ``OMEGA_OTLP_TOKEN`` when ``destination="omega"``) and the rest of its settings once, from
+    arguments, then the environment, then ``futureagi.toml``. It defaults to an ``observe`` project,
+    enables every installed traceAI integration when its library is first imported, leaves the
+    application's signal handlers alone, and flushes spans at exit. Other keyword arguments are passed
+    to ``register()``. Only the first call in a process configures anything; later calls return the
+    same provider, and only the privacy settings they give (``config``, ``trace_config``, ``config_file``)
+    are added: what they hide is hidden from then on.
+
+    ``config`` replaces the privacy settings of ``futureagi.toml``. ``trace_config`` hides what it says in
+    addition to them, to ``config`` and to the settings of the environment, whoever made the provider.
 
     Returns the tracer provider, or None when tracing is off (``OTEL_SDK_DISABLED=true``, or
-    no keys and no ``span_exporter``/``tracer_provider``).
+    no destination credentials and no ``span_exporter``/``tracer_provider``).
 
     Raises:
         ConfigError: an argument, variable or config-file value is invalid.
     """
     global _warned_credentials, _exit_hook_registered
     overrides = {
+        "destination": destination, "omega_endpoint": omega_endpoint,
+        "omega_token": omega_token, "omega_token_header": omega_token_header,
         "project_name": project_name, "project_type": project_type, "api_key": api_key,
-        "secret_key": secret_key, "base_url": base_url, "sample_rate": sample_rate, "debug": debug,
+        "secret_key": secret_key, "base_url": base_url, "traces_url": traces_url, "sample_rate": sample_rate, "debug": debug,
         "project_version_name": project_version_name,
         "instrumentations": list(instrumentations) if instrumentations is not None else None,
         "disabled_instrumentations": list(disabled_instrumentations) if disabled_instrumentations is not None else None,
@@ -1353,18 +1635,40 @@ def init(
         logger.info("traceAI: OTEL_SDK_DISABLED is set; tracing is off")
         _state.initialized = True
         return None
-    if tracer_provider is None and not settings.has_credentials and "span_exporter" not in register_kwargs:
+    if tracer_provider is None and not settings.has_export_route and "span_exporter" not in register_kwargs:
         if not _warned_credentials:
             _warned_credentials = True
             # An incomplete pair, or a config file that turned export off, was already reported
             # with its reason: warn once in all.
-            if not settings.incomplete_key_pair and not settings.export_off:
+            if settings.destination == "omega":
+                if not settings.export_off:
+                    logger.warning("traceAI: OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN are required when destination='omega'; tracing is off")
+            elif not settings.incomplete_key_pair and not settings.export_off:
                 logger.warning("traceAI: FI_API_KEY and FI_SECRET_KEY are not set; tracing is off")
         _state.initialized = True
         return None
-    # Before any span can reach Future AGI: its keys and credential-named environment values.
-    _privacy.seed_known_secrets(settings.api_key, settings.secret_key)
+    if settings.destination == "omega" and settings.has_omega_destination and "span_exporter" not in register_kwargs:
+        from fi_instrumentation.auto._omega import validate_omega_settings
+        validate_omega_settings(settings)
+    # Before any span can reach the destination: its keys/tokens and credential-named environment values.
+    _privacy.seed_known_secrets(settings.api_key, settings.secret_key, settings.omega_token)
+    trace_config = register_kwargs.get("trace_config")
+    if trace_config is not None:
+        try:
+            trace_config = register_kwargs["trace_config"] = as_trace_config(trace_config, "trace_config")
+            settings.trace_config = stricter(settings.trace_config, trace_config)
+        except ValueError as error:
+            raise ConfigError(str(error)) from None
+    if config is not None:
+        _report_left_out(config, settings.trace_config, config_file)
     provider, owned = _build_provider(settings, register_kwargs, tracer_provider)
+    if _state.provider is not None:
+        # auto_instrument() came first: what it set up takes these settings as well.
+        _hold_settings(config=config, trace_config=trace_config)
+    for given in (config, trace_config):
+        if given is not None:
+            _add_given(as_trace_config(given))
+    _report_out_of_reach(provider, settings.trace_config)
     _state.owned_provider = owned
     _state.initialized = True
     if not _exit_hook_registered:

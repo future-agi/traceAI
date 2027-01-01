@@ -146,6 +146,7 @@ public class TracedTextEmbeddingGenerationService implements TextEmbeddingGenera
             span.setAttribute(SemanticConventions.LLM_PROVIDER, provider);
         }
         if (modelName != null) {
+            span.setAttribute(SemanticConventions.LLM_REQUEST_MODEL, modelName);
             span.setAttribute(SemanticConventions.EMBEDDING_MODEL_NAME, modelName);
         }
     }

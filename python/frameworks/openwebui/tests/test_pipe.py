@@ -304,11 +304,31 @@ async def test_export_configuration_fail_open(setup_pipe, monkeypatch, caplog):
     assert "private-error" not in caplog.text
 
 
-@pytest.mark.parametrize("version", ["0.11.3", "0.13.0", "1.0"])
+@pytest.mark.parametrize("version", ["0.11.3", "0.15.0", "1.0"])
 async def test_unsupported_host_fails_clearly(setup_pipe, monkeypatch, version):
     monkeypatch.setattr("traceai_openwebui.version", lambda name: version)
     with pytest.raises(RuntimeError, match="requires Open WebUI"):
         await invoke(setup_pipe)
+
+
+@pytest.mark.parametrize("version", ["0.12.5", "0.13.0", "0.14.0"])
+async def test_supported_host_versions_pass_check(setup_pipe, monkeypatch, version):
+    monkeypatch.setattr("traceai_openwebui.version", lambda name: version)
+    result = await invoke(setup_pipe)
+    assert result is setup_pipe.delegate.return_value
+
+
+async def test_router_model_target_is_rejected(setup_pipe, monkeypatch):
+    """Open WebUI 0.13/0.14 router models dynamically dispatch and cannot be Pipe targets."""
+    s = setup_pipe
+    monkeypatch.setattr("traceai_openwebui.version", lambda name: "0.14.0")
+    s.request.app.state.MODELS["router-model"] = {
+        "id": "router-model",
+        "owned_by": "router",
+    }
+    s.pipe.valves.target_model = "router-model"
+    with pytest.raises(ValueError, match="Router"):
+        await invoke(s)
 
 
 @pytest.mark.parametrize(

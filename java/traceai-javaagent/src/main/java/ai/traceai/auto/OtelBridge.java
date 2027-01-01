@@ -23,6 +23,11 @@ final class OtelBridge {
         Snapshot(Context parent, Map<String, String> attributes, boolean suppressed, long startEpochNanos, long startNanos, Integer attributeLimit, io.opentelemetry.sdk.resources.Resource resource) {
             this(parent, attributes, suppressed, startEpochNanos, startNanos, attributeLimit, resource, "", "");
         }
+        /** The same context for a request that starts now. */
+        Snapshot startingNow() {
+            java.time.Instant instant = java.time.Instant.now();
+            return new Snapshot(parent, attributes, suppressed, instant.getEpochSecond() * 1_000_000_000L + instant.getNano(), System.nanoTime(), attributeLimit, resource, appSpanId, adkSpanId);
+        }
     }
     private static final Set<String> LIBRARY = Set.of("LLM", "EMBEDDING", "RERANKER", "GUARDRAIL");
     static Snapshot snapshot() { return snapshot(true); }

@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: spring-ai-${{ github.ref }}
-  cancel-in-progress: true
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || format('{0}-{1}', github.sha, github.run_id) }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
 
 jobs:
   compatibility:
@@ -70,3 +70,4 @@ jobs:
           path: |
             java/traceai-spring-ai/target/surefire-reports/
             java/compatibility/spring-ai/target/surefire-reports/
+          retention-days: 1

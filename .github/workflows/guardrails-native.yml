@@ -12,6 +12,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   guardrails:
     runs-on: ubuntu-latest
@@ -30,7 +34,8 @@ jobs:
       - name: Install declared floor or native SDK
         run: |
           python -m venv "$RUNNER_TEMP/guardrails-venv"
-          "$RUNNER_TEMP/guardrails-venv/bin/pip" install -e python/frameworks/guardrails \
+          # The core comes from this commit too: the adapter can need a version that is not on PyPI yet.
+          "$RUNNER_TEMP/guardrails-venv/bin/pip" install ./python -e python/frameworks/guardrails \
             "guardrails-ai==${{ matrix.guardrails }}" \
             pytest==8.4.2 pytest-asyncio==0.24.0 pytest-mock==3.14.0
           # Guardrails 0.6 imports pkg_resources without declaring setuptools.

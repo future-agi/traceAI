@@ -26,7 +26,7 @@ classifiers = [
 
 [tool.poetry.dependencies]
 python = ">3.9,<3.14"
-fi-instrumentation-otel = ">=0.1.11"
+fi-instrumentation-otel = ">=1.1.0"
 qdrant-client = ">=1.6.0"
 wrapt = ">=1.0.0"
 

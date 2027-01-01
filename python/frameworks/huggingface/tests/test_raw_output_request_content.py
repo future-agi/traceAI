@@ -12,6 +12,9 @@ from traceai_huggingface import HuggingFaceInstrumentor
 PROMPT_SENTINEL = "SENTINEL_PREFILL_TOKEN_6612"
 REPLY = "synthetic generated reply"
 
+# The typed outputs these tests build are absent from huggingface-hub 0.20.0 (the floor CI job).
+pytest.importorskip("huggingface_hub.inference._generated.types")
+
 
 def _run_text_generation(config, monkeypatch):
     from huggingface_hub import InferenceClient

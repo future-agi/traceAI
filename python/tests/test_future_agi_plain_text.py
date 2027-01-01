@@ -1,4 +1,4 @@
-"""Future AGI keys over a plain channel: loopback is allowed, Future AGI hosts use TLS, any other host needs an opt-in."""
+"""Future AGI keys over a plain channel: loopback and private hosts are allowed, Future AGI hosts use TLS, other hosts need an opt-in."""
 import logging
 import socket
 import threading
@@ -114,40 +114,56 @@ def test_loopback_http_with_keys_is_allowed_without_an_opt_in_or_a_warning(site,
 
 @pytest.mark.parametrize("site", list(HTTP_SITES))
 def test_self_hosted_http_is_refused_by_default_with_one_value_free_error_that_names_the_opt_in(site, monkeypatch, sent):
-    _set_base(monkeypatch, "http://collector.internal:8080/path?token=secret-value")
+    _set_base(monkeypatch, "http://collector.example:8080/path?token=secret-value")
     with pytest.raises(otel.UnsupportedFutureAGIEndpointError) as raised:
         HTTP_SITES[site]()
     message = str(raised.value)
-    assert OPT_IN in message
-    for hidden in (FI_KEY, FI_SECRET, "secret-value", "/path", "collector.internal"):
+    assert OPT_IN in message and f"{OPT_IN}=1" in message and f"{OPT_IN}=0" in message and "allow_insecure_http" in message
+    assert raised.value.code == "insecure_self_hosted_target"
+    for hidden in (FI_KEY, FI_SECRET, "secret-value", "/path", "collector.example"):
         assert hidden not in message
     assert sent == []
 
 
 @pytest.mark.parametrize("site", list(HTTP_SITES))
 def test_the_opt_in_allows_self_hosted_http_with_one_warning_naming_the_setting_and_the_origin(site, monkeypatch, sent, caplog):
-    _set_base(monkeypatch, "http://collector.internal:8080/path?token=secret-value")
+    _set_base(monkeypatch, "http://collector.example:8080/path?token=secret-value")
     monkeypatch.setenv(OPT_IN, "1")
     with caplog.at_level(logging.WARNING, logger=otel.logger.name):
         for _ in range(2):
             HTTP_SITES[site]()
     warnings = [r.getMessage() for r in caplog.records if OPT_IN in r.getMessage()]
     assert len(warnings) == 1, caplog.text
-    assert "http://collector.internal:8080" in warnings[0]
+    assert "http://collector.example:8080" in warnings[0]
     for hidden in (FI_KEY, FI_SECRET, "secret-value", "/path"):
         assert hidden not in warnings[0]
 
 
 @pytest.mark.parametrize("value", ["true", "yes", "0", " 1", "1 ", ""])
 def test_only_the_exact_value_one_opts_in(value, monkeypatch, sent):
-    _set_base(monkeypatch, "http://collector.internal:8080")
+    _set_base(monkeypatch, "http://collector.example:8080")
     monkeypatch.setenv(OPT_IN, value)
     with pytest.raises(otel.UnsupportedFutureAGIEndpointError):
         _http(None)
 
 
-def test_the_constructor_option_opts_in_for_that_exporter(monkeypatch, sent, caplog):
+@pytest.mark.parametrize("value", ["true", "yes", " 1", "1 ", " 0", "0 ", ""])
+def test_other_environment_values_behave_as_unset_for_private_hosts(value, monkeypatch, sent):
     _set_base(monkeypatch, "http://collector.internal:8080")
+    monkeypatch.setenv(OPT_IN, value)
+    _http(None)
+
+
+def test_setting_zero_refuses_private_hosts(monkeypatch, sent):
+    _set_base(monkeypatch, "http://collector.internal:8080")
+    monkeypatch.setenv(OPT_IN, "0")
+    with pytest.raises(otel.UnsupportedFutureAGIEndpointError) as raised:
+        _http(None)
+    assert raised.value.code == "insecure_self_hosted_target" and f"{OPT_IN}=0" in str(raised.value)
+
+
+def test_the_constructor_option_opts_in_for_that_exporter(monkeypatch, sent, caplog):
+    _set_base(monkeypatch, "http://collector.example:8080")
     with caplog.at_level(logging.WARNING, logger=otel.logger.name):
         _http(None, allow_insecure_http=True)
     assert len([r for r in caplog.records if OPT_IN in r.getMessage()]) == 1
@@ -206,7 +222,7 @@ def test_the_opt_in_is_refused_when_the_callers_session_names_a_proxy(monkeypatc
 
 
 @needs_non_loopback
-def test_no_key_bytes_reach_a_self_hosted_http_listener_by_default(monkeypatch):
+def test_no_key_bytes_reach_a_self_hosted_http_listener_under_strict_mode(monkeypatch):
     received = bytearray()
     server = socket.socket()
     server.bind((NON_LOOPBACK, 0))
@@ -223,6 +239,7 @@ def test_no_key_bytes_reach_a_self_hosted_http_listener_by_default(monkeypatch):
 
     threading.Thread(target=accept, daemon=True).start()
     _set_base(monkeypatch, f"http://{NON_LOOPBACK}:{port}")
+    monkeypatch.setenv(OPT_IN, "0")
     with pytest.raises(otel.UnsupportedFutureAGIEndpointError):
         otel.HTTPSpanExporter(timeout=2)
     with pytest.raises(otel.UnsupportedFutureAGIEndpointError):
@@ -261,12 +278,13 @@ PLAINTEXT_REQUESTS = {
 @pytest.mark.parametrize("name", list(PLAINTEXT_REQUESTS))
 def test_self_hosted_grpc_plaintext_is_refused_by_default_and_names_the_opt_in(name, monkeypatch):
     target, kwargs, env = PLAINTEXT_REQUESTS[name]
-    monkeypatch.setenv("FI_GRPC_URL", target)
+    monkeypatch.setenv("FI_GRPC_URL", target.replace("collector.internal", "collector.example"))
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     with pytest.raises(otel.UnsupportedFutureAGIEndpointError) as raised:
         _grpc(**kwargs)
-    assert OPT_IN in str(raised.value) and FI_KEY not in str(raised.value) and "collector.internal" not in str(raised.value)
+    assert raised.value.code == "insecure_self_hosted_target"
+    assert OPT_IN in str(raised.value) and FI_KEY not in str(raised.value) and "collector.example" not in str(raised.value)
 
 
 def test_self_hosted_grpc_without_a_plaintext_request_uses_tls(monkeypatch):
@@ -301,7 +319,7 @@ def test_the_opt_in_allows_self_hosted_grpc_plaintext_with_one_warning(name, mon
 
 @pytest.mark.parametrize("name", ["http-scheme", "insecure-argument", "insecure-env"])
 def test_the_opt_in_never_makes_a_future_agi_grpc_host_plaintext(name, monkeypatch):
-    target, kwargs, env = PLAINTEXT_REQUESTS[name]
+    _target, kwargs, env = PLAINTEXT_REQUESTS[name]
     host = "grpc.futureagi.com"
     monkeypatch.setenv(OPT_IN, "1")
     for key, value in env.items():

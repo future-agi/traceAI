@@ -213,7 +213,7 @@ export function observeStream<T extends StreamChunk>(
 
   const observeIterator = (
     factory: () => AsyncIterator<T>,
-    captureValues = true,
+    captureValues: () => boolean = () => true,
   ) =>
     function (this: Stream<T>): AsyncIterableIterator<T> {
       const iterator = factory.call(this);
@@ -226,7 +226,13 @@ export function observeStream<T extends StreamChunk>(
           try {
             const result = await iterator.next(...args);
             if (result.done) end(undefined, !stream.controller?.signal.aborted);
-            else if (captureValues) capture(result.value);
+            else if (captureValues()) {
+              try {
+                capture(result.value);
+              } catch {
+                /* Capture must not change what the SDK delivers. */
+              }
+            }
             return result;
           } catch (error) {
             end(error);
@@ -264,13 +270,19 @@ export function observeStream<T extends StreamChunk>(
     };
   // Modern tee()/toReadableStream() use iterator; the 4.0 floor only exposes Symbol.asyncIterator.
   if (stream.iterator) {
-    stream.iterator = observeIterator(stream.iterator);
-    // Newer Chat resources add a normalization generator over the native iterator.
-    // Observe its early return too, without capturing its chunks a second time.
+    const factory = stream.iterator;
+    let factoryOpened = false;
+    stream.iterator = observeIterator(function (this: Stream<T>) {
+      factoryOpened = true;
+      return factory.call(this);
+    });
+    // Newer Chat resources install a normalizing iterator on the instance. Some
+    // releases read the factory above, which then captures the chunks; later ones
+    // decode the response without it, so capture here whenever it was not opened.
     if (Object.prototype.hasOwnProperty.call(stream, Symbol.asyncIterator)) {
       stream[Symbol.asyncIterator] = observeIterator(
         stream[Symbol.asyncIterator],
-        false,
+        () => !factoryOpened,
       );
     }
   } else

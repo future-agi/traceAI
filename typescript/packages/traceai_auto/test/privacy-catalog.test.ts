@@ -1,11 +1,18 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { credentialSecrets, discoverSecrets, discoverProviderResponseSecrets, indexPrivacyHints, isCredentialName, scrubValue } from "../src/wire/privacy-runtime";
+import { exportValue } from "@traceai/fi-core/privacy";
+import { credentialSecrets, discoverSecrets, discoverProviderResponseSecrets, indexPrivacyHints, isCredentialName } from "../src/wire/privacy-runtime";
 import { privacyFilter } from "../src/export-privacy";
+import { textRule } from "../../fi-core/dist/src/privacy-text-rule";
+
+afterEach(() => { textRule.on = false; });
 
 const wire = resolve(__dirname, "../src/wire"), spec = resolve(__dirname, "../../../../spec/auto-instrumentation");
 const fixtures = JSON.parse(readFileSync(resolve(wire, "privacy-fixtures.json"), "utf8"));
-test("S6 runs EVERY shared golden privacy fixture, byte identity and idempotence", () => {
+// The fixtures of texts that the credential pair rule reads to the end of a value; the exported rule keeps what follows it.
+const PAIR_RULE = /^(?:pair-rule-|signed-|apostrophe-|fragment-preserved|url-prefixed-prose|url-query-trailing|escaped-spelling-joined|secret-ending-at|empty-query-secret|already-redacted-query|relative-query-reference|multiple-url-fragments|mime-query-media-and-credentials)/;
+test.each([true, false])("S6 runs EVERY shared golden privacy fixture, byte identity and idempotence (text rule on: %s)", on => {
+  textRule.on = on;
   for (const name of ["privacy.json", "privacy-fixtures.json"]) {
     expect(readFileSync(resolve(wire, name))).toEqual(readFileSync(resolve(spec, name)));
     for (const dir of ["dist/src/wire", "dist/esm/wire", "dist/esnext/wire"]) expect(readFileSync(resolve(__dirname, "..", dir, name))).toEqual(readFileSync(resolve(spec, name)));
@@ -15,11 +22,15 @@ test("S6 runs EVERY shared golden privacy fixture, byte identity and idempotence
   for (const dir of ["src", "dist/src", "dist/esm", "dist/esnext"]) {
     expect(readFileSync(resolve(__dirname, "../../fi-core", dir, "privacy.json"))).toEqual(readFileSync(resolve(spec, "privacy.json")));
   }
-  for (const fixture of fixtures.cases) {
+  const cases = on ? fixtures.cases : fixtures.cases.filter((fixture: { name: string }) => !PAIR_RULE.test(fixture.name));
+  expect(cases.length).toBeGreaterThan(on ? 8000 : 5600);
+  for (const fixture of cases) {
     const { value, path, siblings, known_secrets, site } = fixture.input;
     const hints = indexPrivacyHints(Object.entries(siblings ?? {}));
-    const run = (value: unknown) => scrubValue(value, known_secrets ?? [], path, 0, false, undefined, hints, site !== "free_text_urls");
-    try { expect(run(value)).toEqual(fixture.expected); expect(run(fixture.expected)).toEqual(fixture.expected); }
+    const run = (value: unknown) => exportValue(value, known_secrets ?? [], path, 0, false, undefined, hints, site !== "free_text_urls");
+    const byLanguage = fixture.expected_by_language;
+    const expected = byLanguage && "typescript" in byLanguage ? byLanguage.typescript : fixture.expected;
+    try { const first = run(value); expect(first).toEqual(expected); expect(run(first)).toEqual(first); }
     catch (error) { throw new Error(`S6 fixture ${fixture.name}: ${String(error)}`); }
   }
 });
@@ -44,6 +55,40 @@ function span(attributes: any): any {
   const ctx = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: 1 };
   return { _spanContext: ctx, name: "application", kind: 2, startTime: [1, 2], endTime: [3, 4], _duration: [2, 2], attributes, status: { code: 1 }, events: [{ name: "event", attributes }], links: [{ context: ctx, attributes }], resource: { attributes }, instrumentationScope: { name: "app", attributes } };
 }
+test.each([
+  { on: true, prefix: "log password" + "\\" + "u003d", mark: "<redacted>" },
+  { on: false, prefix: "log password: ", mark: '"<redacted>"' },
+])("auto export sweeps the final maps, resource overlay and tracestate without changing the source (text rule on: $on)", ({ on, prefix, mark }) => {
+  textRule.on = on;
+  const raw = prefix + "TAILV", clean = prefix + mark;
+  const original = span({ note: [raw], [prefix + "first"]: 1 });
+  original.name = original.status.message = original.events[0].name = raw;
+  original.instrumentationScope.version = original.instrumentationScope.schemaUrl = raw;
+  original._spanContext.traceState = { _rawTraceState: "vendor=" + raw };
+  const boundary = privacyFilter();
+  const result = boundary.span(original, [], { [prefix + "second"]: 2 });
+  for (const attrs of [result.attributes, result.resource.attributes, (result.instrumentationScope as any).attributes,
+    result.events[0].attributes!, result.links[0].attributes!]) expect(attrs.note).toEqual([clean]);
+  expect(result.resource.attributes[clean]).toBe("<redacted>");
+  expect([result.name, result.status.message, result.events[0].name, result.instrumentationScope.version, result.instrumentationScope.schemaUrl]).toEqual(Array(5).fill(clean));
+  expect(result.spanContext().traceState?.serialize()).toBe("vendor=" + clean);
+  expect(boundary.span(result).attributes).toEqual(result.attributes);
+  expect(original.attributes.note).toEqual([raw]);
+});
+
+test.each([true, false])("trace-state validates both the BASE and emitted member, never just the shorter text (text rule on: %s)", on => {
+  textRule.on = on;
+  const eq = "\\" + "u003d";
+  const emitted = (value: string) => {
+    const original = span({});
+    original._spanContext.traceState = { _rawTraceState: "vendor=" + value + ",ok=keep" };
+    return privacyFilter().span(original).spanContext().traceState?.serialize();
+  };
+  for (const value of on ? ["log token" + eq + "many words ".repeat(26) + "x", "ab ".repeat(80) + "token" + eq + "x"] : ["ab ".repeat(80) + "token: x"]) expect(emitted(value)).toBe("ok=keep");
+  // With the rule off the BASE member is the emitted one.
+  if (!on) expect(emitted("log token: " + "x".repeat(260))).toBe('vendor=log token: "<redacted>",ok=keep');
+});
+
 test.each(["mimeType", "mime_type", "mediaType", "media_type", "contentType", "content_type"])("S6 %s array/indexed MIME hints scrub every detached export surface with exact index isolation", mime => {
   for (const hintKey of [`input.parts.0.inlineData.${mime}`, `input.parts[0].inlineData.${mime}[0]`]) for (const hint of ["audio/wav", ["text/plain", "audio/wav"]]) {
     const attrs = { "input.parts.0.inlineData.data.0": ["U0VDUkVU"], [hintKey]: hint, "input.parts.1.inlineData.data.0": "U0VDUkVU", safe: "ordinary text" };

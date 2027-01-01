@@ -33,20 +33,28 @@ versions and runs the full suite on Python 3.11, 3.12 and 3.13.
 ## Usage
 
 ```python
+import asyncio
+
 from fi_instrumentation import register
 from fi_instrumentation.fi_types import ProjectType
+from langchain_openai import ChatOpenAI  # pip install langchain-openai
 from mcp_use import MCPAgent, MCPClient
 from traceai_mcp_use import FutureAGICallback
 
 trace_provider = register(project_type=ProjectType.OBSERVE, project_name="mcp-use-agent")
 
-client = MCPClient.from_dict({"mcpServers": {"calculator": {"command": "python", "args": ["server.py"]}}})
-agent = MCPAgent(
-    llm=llm,  # any LangChain chat model
-    client=client,
-    callbacks=[FutureAGICallback(tracer_provider=trace_provider)],
-)
-result = await agent.run("What is 2 + 3?")
+async def main():
+    # server.py is your MCP server; any LangChain chat model works as llm.
+    client = MCPClient.from_dict({"mcpServers": {"calculator": {"command": "python", "args": ["server.py"]}}})
+    agent = MCPAgent(
+        llm=ChatOpenAI(model="gpt-4o-mini"),
+        client=client,
+        callbacks=[FutureAGICallback(tracer_provider=trace_provider)],
+    )
+    print(await agent.run("What is 2 + 3?"))
+    await client.close_all_sessions()
+
+asyncio.run(main())
 ```
 
 Pass the provider `register()` returns: `register()` does not set the
@@ -369,3 +377,30 @@ path is exported either way.
 The example test runs `examples/agent_with_tools.py` as its own process,
 once alone and once with `traceai_mcp` instrumented. The suite turns off
 mcp-use's usage telemetry.
+
+## Tool media (attachments)
+
+`FutureAGICallback(attachments=manager)` (default: the tracer provider's
+`attachment_manager`) uploads the typed base64 blocks mcp-use 1.7 makes from
+an MCP tool result: `image` and `file` (inline resource blob), on the tool
+span as `tool_result` occurrences with the tool call id (an `audio` block is
+captured when it reaches the callback as a typed block; LangChain 1.x turns
+audio tool content into a string first, so nothing is uploaded for it). At
+most 64 blocks and 256 KiB of decoded bytes per result.
+`attachment_capture=` only adds restrictions.
+
+Attachments are off unless the provider's attachment manager is enabled
+(`fi_instrumentation.register(..., attachment_config=AttachmentConfig(enabled=True))`
+or `traceai.init(attachment_config=...)`). Tool media is tool output and
+potential model input, so every input and output hide flag
+(`hide_inputs`, `hide_outputs` and their message/text variants),
+`hide_input_images` for images, and `pii_redaction` deny the upload; they
+cannot be relaxed by the server or the core. Uploads follow the
+`trace_config=` of the call that gets `attachment_config=`, and the
+`FI_HIDE_*` and `FI_PII_REDACTION` variables: give `register()` the same
+`trace_config` that you give `init()`. Only typed inline bytes are
+read, and only after the manager admitted them; URLs, file IDs, resource URIs
+and local paths are never fetched or opened. Call the manager's `flush()`
+before a short process exits. Upload completion means "transferred for
+validation"; playback needs an authorized occurrence through the media
+gateway.

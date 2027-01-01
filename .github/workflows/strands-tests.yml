@@ -16,6 +16,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   compatibility:
     runs-on: ubuntu-latest
@@ -45,7 +49,8 @@ jobs:
           else
             artifact=$(find "$RUNNER_TEMP/dist" -name '*.tar.gz' -print -quit)
           fi
-          python -m pip install "${artifact}[dev]" "strands-agents[otel,openai]==$STRANDS_VERSION"
+          # The core comes from this commit too: the adapter can need a version that is not on PyPI yet.
+          python -m pip install ./python "${artifact}[dev]" "strands-agents[otel,openai]==$STRANDS_VERSION"
       - name: Test real Strands with only loopback networking
         run: |
           # Isolate only the tests; runner-wide firewall rules also disconnect

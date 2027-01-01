@@ -4,6 +4,11 @@ import ai.traceai.*;
 import com.google.cloud.vertexai.api.*;
 import com.google.cloud.vertexai.generativeai.GenerativeModel;
 import com.google.cloud.vertexai.generativeai.ResponseStream;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonParser;
+import com.google.protobuf.MessageOrBuilder;
+import com.google.protobuf.util.JsonFormat;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Scope;
@@ -117,7 +122,14 @@ public class TracedGenerativeModel {
             }
             tracer.setInputMessages(span, inputMessages);
 
-            tracer.setRawInput(span, contents);
+            if (!tracer.getConfig().isHideInputs()) {
+                JsonArray raw = new JsonArray();
+                for (Content content : contents) {
+                    JsonElement json = protobufJson(content);
+                    if (json != null) raw.add(json);
+                }
+                tracer.setBoundedRawInput(span, raw);
+            }
 
             // Execute request
             GenerateContentResponse response = model.generateContent(contents);
@@ -139,6 +151,11 @@ public class TracedGenerativeModel {
     /**
      * Generates content with streaming and tracing.
      *
+     * <p>The span ends on exhaustion or an iteration failure. When you stop early,
+     * use {@code response.stream()} in try-with-resources to end it at once; otherwise it
+     * ends when the stream is garbage collected, and in {@link TraceAI#shutdown()} at the latest.
+     * Closing the Java stream does not cancel the legacy SDK's underlying RPC.</p>
+     *
      * @param text the input text
      * @return a stream of generate content responses
      * @throws IOException if an I/O error occurs
@@ -146,7 +163,7 @@ public class TracedGenerativeModel {
     public ResponseStream<GenerateContentResponse> generateContentStream(String text) throws IOException {
         Span span = tracer.startSpan("Vertex AI Generate Content (Stream)", FISpanKind.LLM);
 
-        try {
+        try (Scope scope = span.makeCurrent()) {
             // Set system attributes
             span.setAttribute(SemanticConventions.LLM_SYSTEM, "vertexai");
             span.setAttribute(SemanticConventions.LLM_PROVIDER, "google");
@@ -159,13 +176,7 @@ public class TracedGenerativeModel {
             // Get the stream
             ResponseStream<GenerateContentResponse> stream = model.generateContentStream(text);
 
-            // Note: Stream wrapping requires custom implementation
-            // For now, we return the original stream and end the span
-            // A complete implementation would wrap the stream to capture chunks
-            span.setStatus(StatusCode.OK);
-            span.end();
-
-            return stream;
+            return TracedResponseStream.wrap(stream, span, tracer);
 
         } catch (Exception e) {
             tracer.setError(span, e);
@@ -186,6 +197,7 @@ public class TracedGenerativeModel {
 
         try (Scope scope = span.makeCurrent()) {
             span.setAttribute(SemanticConventions.LLM_SYSTEM, "vertexai");
+            span.setAttribute(SemanticConventions.LLM_PROVIDER, "google");
             span.setAttribute(SemanticConventions.LLM_MODEL_NAME, modelName);
 
             tracer.setInputValue(span, text);
@@ -225,9 +237,9 @@ public class TracedGenerativeModel {
 
             // Capture content
             if (firstCandidate.hasContent()) {
-                String text = extractContentText(firstCandidate.getContent());
-                tracer.setOutputValue(span, text);
-                tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("model", text)));
+                Content content = firstCandidate.getContent();
+                tracer.setOutputMessage(span,
+                    FITracer.toolCallMessage("model", extractContentText(content), toolCalls(content)));
             }
 
             // Capture finish reason (enum fields don't have has*() in protobuf)
@@ -248,10 +260,33 @@ public class TracedGenerativeModel {
             );
         }
 
-        tracer.setRawOutput(span, response);
+        if (!tracer.getConfig().isHideOutputs()) {
+            tracer.setBoundedRawOutput(span, protobufJson(response));
+        }
     }
 
-    private String extractContentText(Content content) {
+    // Protobuf internals are not the API payload. Serialization is best effort:
+    // a telemetry conversion failure must never fail the customer's request.
+    static JsonElement protobufJson(MessageOrBuilder message) {
+        try {
+            return JsonParser.parseString(JsonFormat.printer().omittingInsignificantWhitespace().print(message));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static List<Map<String, Object>> toolCalls(Content content) {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        for (Part part : content.getPartsList()) {
+            if (part.hasFunctionCall()) {
+                FunctionCall call = part.getFunctionCall();
+                calls.add(FITracer.toolCall(null, call.getName(), String.valueOf(protobufJson(call.getArgs()))));
+            }
+        }
+        return calls;
+    }
+
+    static String extractContentText(Content content) {
         if (content == null || content.getPartsList() == null) {
             return "";
         }
