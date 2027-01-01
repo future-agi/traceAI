@@ -18,6 +18,7 @@ Release history of `github.com/future-agi/traceAI/go/auto`. Each version is publ
 - An `http://` address of Future AGI is used as `https://`, and is refused with a port other than 80.
 - In URLs, credential-named pairs after `#`, after a second `?` and, in addresses that begin with `http://` or `https://`, in a path segment are replaced like those in the query. In the spans of `go/eino/auto`, credentials given by name in any text (`password=value`, `--token value`) are replaced too.
 - Credential value shapes are scanned in time linear in the text, and a token is replaced whole whatever its length.
+
 ## [0.2.1] - 2026-11-25
 
 ### Changed
