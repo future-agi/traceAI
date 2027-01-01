@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.1.2] - 2027-01-02
+
+### Added
+
+- `stream_answer_query`, `converse_conversation`, `rank` and `check_grounding`
+  of the v1 clients are traced, synchronous and asynchronous.
+- `DiscoveryEngineInstrumentor().instrument(capture_content=True)` records the
+  content of responses, with a size limit. It is off by default, and hiding
+  inputs or outputs switches it off.
+
 ## [0.1.1](https://github.com/future-agi/traceAI/compare/traceai-discoveryengine-v0.1.0...traceai-discoveryengine-v0.1.1) (2026-11-05)
 
 

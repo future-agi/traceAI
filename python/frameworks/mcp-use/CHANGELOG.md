@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.2] - 2027-01-02
+
+### Added
+
+- `FutureAGICallback(attachments=...)` uploads images and files that a tool
+  returns as inline data, when attachments are switched on in `register()`.
+  They are off by default, and the settings that hide inputs or outputs also
+  stop the upload.
+
 ## [0.1.1](https://github.com/future-agi/traceAI/compare/traceai-mcp-use-v0.1.0...traceai-mcp-use-v0.1.1) (2026-11-05)
 
 
