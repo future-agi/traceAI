@@ -88,7 +88,8 @@ def test_version_matches_pyproject_and_changelog():
     version = re.search(r'^version\s*=\s*"([^"]+)"', PYPROJECT.read_text(), re.M).group(1)
     assert traceai_mcp_use.__version__ == version
     # Hand-written "## x.y.z" or release-please "## [x.y.z](compare-url) (date)".
-    assert re.search(r"^## \[?([^\]\s(]+)", CHANGELOG.read_text(), re.M).group(1) == version
+    # The section can be there before the release pull request raises the version.
+    assert version in re.findall(r"^## \[?([^\]\s(]+)", CHANGELOG.read_text(), re.M)[:2]
     assert re.search(r'^name\s*=\s*"traceAI-mcp-use"', PYPROJECT.read_text(), re.M)
 
 
