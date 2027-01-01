@@ -5,7 +5,7 @@ import {
   type UsageInput,
 } from "@traceai/agent-core/hook-state";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const FIXTURE_HOST_VERSION = "3.24.18";
 /** Qualified 3.x hook schema, observed on 3.24.18 and 3.26.13. */
 export const supportedHostVersion = (v: unknown): v is string =>

@@ -8,7 +8,7 @@ module TraceAI
   # Opt-in OpenTelemetry instrumentation for the official openai Ruby SDK.
   # Request and response bodies are never recorded.
   module OpenAI
-    VERSION = '0.1.0' # x-release-please-version
+    VERSION = '0.1.1' # x-release-please-version
 
     def self.install!
       unless Gem::Version.new(::OpenAI::VERSION) >= Gem::Version.new('0.115.0')

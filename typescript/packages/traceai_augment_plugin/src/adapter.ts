@@ -9,7 +9,7 @@ import {
   safeParents, type CoreAdapter, type AdapterContext, type AdapterInspection,
 } from "@traceai/agent-core";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const HOST_VERSION = "0.37.0";
 export const EVENTS = ["SessionStart", "PostToolUse", "Stop", "SessionEnd"] as const;
 const exec = promisify(execFile);

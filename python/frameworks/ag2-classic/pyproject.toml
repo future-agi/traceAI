@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "traceAI-ag2-classic"
-version = "0.1.0"
+version = "0.1.1"
 description = "Future AGI tracing for AG2 Classic (autogen 0.14.x) through its built-in autogen.opentelemetry"
 authors = ["Future AGI <no-reply@futureagi.com>"]
 license = "Apache-2.0"

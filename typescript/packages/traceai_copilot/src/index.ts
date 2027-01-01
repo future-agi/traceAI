@@ -21,7 +21,7 @@ import { NativeLines, NativeSpans } from "./native.js";
 export { nativeSpan, NativeLines, NativeSpans } from "./native.js";
 export { createVscodeAdapter, vscodeAdapter } from "./vscode/index.js";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const HOST_VERSION = "1.0.106";
 /** Qualified major line; every record is independently shape-checked before export. */
 export const supportedHostVersion = (version: string | undefined): boolean =>

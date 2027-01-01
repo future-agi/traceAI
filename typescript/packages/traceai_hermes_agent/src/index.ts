@@ -3,7 +3,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { readJson, readProtected, contentHash, updateJson, type CoreAdapter, type AdapterContext, type AdapterInspection } from "@traceai/agent-core";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const PYTHON_VERSION = "0.1.1";
 export const NATIVE_SOURCE = "future-agi/traceAI/python/frameworks/hermes-agent/hermes-plugin/futureagi";
 export const TESTED_HOST_COMMIT = "90d6b98fd86d20981ee06ddd5b7d93e4320f26a4";

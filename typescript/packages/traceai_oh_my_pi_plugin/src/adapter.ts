@@ -11,7 +11,7 @@ import {
   type AdapterContext,
   type AdapterInspection,
 } from "@traceai/agent-core";
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const HOST_VERSION = "18.17.0";
 export const PACKAGE_NAME = "@traceai/oh-my-pi-plugin";
 export const PACKAGE_SOURCE = `npm:${PACKAGE_NAME}@${VERSION}`;

@@ -2,7 +2,7 @@ import { Plugin } from "@opencode/plugin";
 import { createTurnTracer, resolveConfig } from "@traceai/agent-core";
 import { Observer } from "./observer.js";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 const KEY = Symbol.for("@traceai/opencode-plugin/v2/runtime");
 type Runtime = { observer: Observer; refs: number };
 const globals = globalThis as typeof globalThis & { [KEY]?: Map<string, Promise<Runtime>> };

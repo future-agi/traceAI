@@ -8,7 +8,7 @@ import {
 } from "@traceai/agent-core";
 import { EVENTS } from "./events.js";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const HOST_VERSION = "3.0.0";
 const exec = promisify(execFile);
 const quote = (v: string): string => `'${v.replace(/'/g, `'\\''`)}'`;
