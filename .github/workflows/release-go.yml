@@ -16,7 +16,7 @@ defaults:
 jobs:
   module:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -65,7 +65,9 @@ jobs:
           module = re.sub(r'[A-Z]', lambda m: '!' + m.group().lower(), os.environ['NAME'])
           version = 'v' + os.environ['VERSION']
           url = f'https://proxy.golang.org/{module}/@v/{version}.info'
-          for attempt in range(30):
+          # The release plan asks for the version before the tag exists, and the proxy keeps
+          # that "not found" for 30 minutes: wait 37 minutes.
+          for attempt in range(110):
               try:
                   with urllib.request.urlopen(url, timeout=30) as response: data = json.load(response)
                   assert data['Version'] == version, data

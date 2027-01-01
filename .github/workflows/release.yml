@@ -273,7 +273,8 @@ jobs:
       && needs.plan.outputs.publish_typescript == 'true'
     runs-on: ubuntu-latest
     environment: npm-publish
-    timeout-minutes: 180
+    # npm serves a new version about 4 minutes after its upload, and the packages go out one after another.
+    timeout-minutes: 355
     permissions:
       contents: write
       id-token: write
