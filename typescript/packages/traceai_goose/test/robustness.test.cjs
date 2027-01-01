@@ -18,13 +18,13 @@ const attrs = (s) =>
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "goose-recovery-"));
   const original = { ...process.env };
-  const received = [];
+  const received = [], answer = { status: 200 };
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (b) => (body += b));
     req.on("end", () => {
       received.push(body);
-      res.setHeader("Content-Type", "application/json");
+      res.writeHead(answer.status, { "Content-Type": "application/json" });
       res.end("{}");
     });
   });
@@ -71,6 +71,7 @@ async function fixture(t) {
     root,
     config,
     received,
+    answer,
     stateFile,
     hook: (event, rest = {}) =>
       handleHook({
@@ -387,6 +388,72 @@ test("missing terminal response stays incomplete and returns within the hook bud
   assert.equal(roots.length, 1);
   assert.equal(attrs(roots[0])["fi.agent.outcome"], "incomplete");
   assert.equal((await core.readJson(f.stateFile)).pending, false);
+});
+
+/** A turn with that many steps, whose time for content is over once the first request has arrived. */
+async function longTurn(t, f, steps) {
+  await f.hook("UserPromptSubmit");
+  f.add([
+    simpleRows()[0],
+    ...Array.from({ length: steps }, (_, i) => [
+      row(2 + 2 * i, "assistant", [{ type: "toolRequest", id: "call-" + i, toolCall: {
+        status: "success", value: { name: "write", arguments: { path: `file-${i}` } },
+      } }], inference),
+      row(3 + 2 * i, "user", [{ type: "toolResponse", id: "call-" + i, toolResult: {
+        status: "success", value: { content: [{ type: "text", text: `result-${i}` }] },
+      } }]),
+    ]).flat(),
+    row(2 + 2 * steps, "assistant", [{ type: "text", text: "completed" }], inference),
+  ]);
+  await f.hook("Stop");
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + (f.received.length ? 7900 : 0));
+  await f.hook("SessionEnd");
+  t.mock.restoreAll();
+}
+for (const [status, reason] of [[401, "DISABLED"], [500, "UNVERIFIED"]])
+  test(`a refused delivery (${status}) names its own reason when the time for content is over too`, async (t) => {
+    const f = await fixture(t);
+    f.answer.status = status;
+    await longTurn(t, f, 30);
+    const state = await core.readJson(core.deliveryStatePath(f.config));
+    assert.equal(state.exported, 0);
+    assert.equal(state.dropped, 62);
+    assert.equal(state.lastError, reason);
+  });
+test("the reason of an earlier turn does not hide that this one was sent without some text", async (t) => {
+  const f = await fixture(t);
+  await core.updateJson(core.deliveryStatePath(f.config), (old) => ({
+    ...old, pending: 0, exported: 0, dropped: 1, lastError: "DISABLED",
+  }));
+  await longTurn(t, f, 30);
+  const state = await core.readJson(core.deliveryStatePath(f.config));
+  assert.equal(state.exported, 62);
+  assert.equal(state.lastError, "CONTENT_TIME_LIMIT");
+});
+test("a turn that needs more than the hook's time for content still sends every step, its usage and itself", async (t) => {
+  const f = await fixture(t);
+  const steps = 30;
+  await longTurn(t, f, steps);
+  const spans = f.spans();
+  const root = spans.find((s) => !s.parentSpanId);
+  const children = spans.filter((s) => s.parentSpanId).map(attrs);
+  assert.equal(children.length, 2 * steps + 1);
+  assert.equal(attrs(root)["fi.agent.outcome"], "success");
+  assert.equal(attrs(root)["fi.agent.gap"], "CONTENT_TIME_LIMIT");
+  assert.equal(attrs(root)["input.value"], "request");
+  assert.equal(attrs(root)["output.value"], "completed");
+  const late = children.filter((a) => a["fi.agent.gap"] === "CONTENT_TIME_LIMIT");
+  assert.ok(late.length > 0 && late.length < children.length);
+  for (const a of children)
+    assert.equal("output.value" in a, !late.includes(a));
+  assert.equal(
+    children.reduce((n, a) => n + (a["gen_ai.usage.input_tokens"] || 0), 0),
+    8 * (steps + 1),
+  );
+  const status = await core.readJson(core.deliveryStatePath(f.config));
+  assert.equal(status.dropped, 0);
+  assert.equal(status.lastError, "CONTENT_TIME_LIMIT");
 });
 
 test("a disable during terminal persistence wait prevents export", async (t) => {

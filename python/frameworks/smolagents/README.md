@@ -46,6 +46,9 @@ from traceai_smolagents import SmolagentsInstrumentor
 SmolagentsInstrumentor().instrument(tracer_provider=trace_provider)
 ```
 
+### One instrumentor per model call
+This package already records every chat model call Smolagents makes, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted once more in the trace. Use `SmolagentsInstrumentor` for an application that calls its models through Smolagents, and the provider's instrumentor for one that calls the provider directly.
+
 ### Create Smolagents Components
 Set up your Smolagents client with built-in observability.
 
@@ -80,3 +83,37 @@ manager_agent.run(
 )
 ```
 
+## Image observations (attachments)
+
+Pass the shared manager: `SmolagentsInstrumentor().instrument(tracer_provider=..., attachments=manager)`.
+
+- Images smolagents hands to a model (`{"type": "image", "image": <PIL image>}`
+  blocks: task images and `ActionStep.observations_images`, such as a browser
+  screenshot a step callback stored) are uploaded on the model span as
+  `model_input`, once per image object (memory replays are not re-uploaded).
+  Every model call that carries a captured image, new or replayed, tells
+  provider instrumentors below it that the call's media is already owned, so
+  a replayed image is never uploaded again from the provider request.
+- A tool's returned in-memory PIL image or `AgentImage` is uploaded on the
+  tool span as `tool_result`.
+
+Images are PNG-encoded only after the manager admitted them, up to
+2048 x 2048 pixels. File-backed images that are not loaded yet, image URLs
+and every `AgentAudio` are never read.
+
+Attachments are off unless the provider's attachment manager is enabled
+(`fi_instrumentation.register(..., attachment_config=AttachmentConfig(enabled=True))`
+or `traceai.init(attachment_config=...)`). An image that a tool returns is tool output and
+potential model input, so every input and output hide flag
+(`hide_inputs`, `hide_outputs` and their message/text variants),
+`hide_input_images` and `pii_redaction` deny the upload. An image that is
+handed to a model is input: the output flags do not deny it, the others do.
+They cannot be relaxed by the server or the core. Uploads follow the
+`trace_config=` of the call that gets `attachment_config=`, and the
+`FI_HIDE_*` and `FI_PII_REDACTION` variables: give `register()` the same
+`trace_config` that you give `init()`. Only typed inline bytes are
+read, and only after the manager admitted them; URLs, file IDs, resource URIs
+and local paths are never fetched or opened. Call the manager's `flush()`
+before a short process exits. Upload completion means "transferred for
+validation"; playback needs an authorized occurrence through the media
+gateway.

@@ -42,6 +42,11 @@ export function streamFrames(data: Uint8Array, sse: boolean, limit = Infinity, a
   // without that delimiter is not an observed event or usage snapshot.
   return result;
 }
+/** Whether the last complete SSE event is `[DONE]`, the provider's own end marker.
+ * Clients may stop reading there, so the transport's EOF is not always observed. */
+export function endsWithDoneEvent(data: Uint8Array): boolean {
+  return /(?:^|\r\n|\r|\n)data: ?\[DONE\](?:\r\n|\r|\n){2,}$/.test(decodeBytes(data.subarray(-64)));
+}
 /** Complete JSON objects (or array members) only; a partial later member never
  * erases earlier observed output/usage. Byte offsets include split UTF-8 safely. */
 export function jsonFrames(data: Uint8Array, limit = Infinity): Frame[] {

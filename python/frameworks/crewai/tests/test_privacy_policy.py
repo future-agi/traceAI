@@ -349,6 +349,25 @@ def test_context_is_redacted_before_sampler_and_at_final_setters():
     provider.shutdown()
 
 
+def test_context_session_is_kept_and_captured_session_fields_are_not():
+    from fi_instrumentation import using_attributes
+
+    tracer, exporter, provider = tracer_for(TraceConfig())
+    instance = SimpleNamespace(
+        description="task", expected_output="answer", key="safe-key", id="safe-id"
+    )
+
+    def execute(agent=None, context=None):
+        return {"session_id": SECRET, "answer": "business output"}
+
+    with using_attributes(session_id="chat-42", metadata={"session_id": SECRET}):
+        _ExecuteCoreWrapper(tracer)(execute, instance, (), {})
+    (span,) = exporter.get_finished_spans()
+    provider.shutdown()
+    assert span.attributes["session.id"] == "chat-42"
+    assert SECRET not in json.dumps(dict(span.attributes))
+
+
 def test_unparseable_or_oversized_structured_data_fails_closed():
     deeply_nested = "[" * 1100 + json.dumps({"api_key": SECRET}) + "]" * 1100
     malformed = '{"api_key": "' + SECRET

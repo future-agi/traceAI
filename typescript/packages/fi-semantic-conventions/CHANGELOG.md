@@ -1,3 +1,8 @@
+## Unreleased
+
+### Added
+- `SkillLoadVia`, `SkillLoadEvidence` and `SkillLoadErrorType` list the values of `fi.skill.load.via`, `fi.skill.load.evidence` and a failed `skill.load`'s `error.type`. New values: `host.claude-code` and `host.codex` (a coding-agent host read a managed skill file), `agent_read` evidence, and the `local_modification` error type (the installed files no longer match the installed version).
+
 ## [1.3.0] - 2026-11-12
 
 ### Changed

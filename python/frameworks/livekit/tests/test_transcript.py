@@ -96,6 +96,20 @@ def test_any_hide_flag_skips_history_and_preserves_root(call, monkeypatch, flag)
     assert root.attributes["ordinary"] == "kept" and KEY not in root.attributes
 
 
+@pytest.mark.parametrize("flag", FLAGS)
+def test_settings_given_to_register_omit_the_transcript(call, monkeypatch, flag):
+    # register(trace_config=) keeps the settings on the provider; FI_HIDE_* stays unset.
+    make = call.setup.__closure__[call.setup.__code__.co_freevars.index("make_provider")].cell_contents
+    provider = make(batch=False)
+    provider.trace_config = TraceConfig(**{flag: True})
+    assert enable_http_attribute_mapping()
+    monkeypatch.setattr(agents, "get_job_context", lambda *, required: call.ctx)
+    provider.get_tracer("livekit-agents").start_span("job_entrypoint", attributes=ATTRS).end()
+    call.messages.assert_not_called()
+    root, = call.received
+    assert root.attributes["ordinary"] == "kept" and KEY not in root.attributes
+
+
 @pytest.mark.parametrize("allowed", [False, True])
 def test_policy_precedes_history_and_empty_history_writes_nothing(call, monkeypatch, allowed):
     policy = Mock(return_value=allowed)
@@ -187,6 +201,33 @@ def test_every_applicable_policy_masks_each_turn(call, monkeypatch):
     root, = call.received
     assert [row["content"] for row in json.loads(root.attributes[KEY])] == [
         "route(Hello)", "route(One moment)", "route(Thanks)"]
+
+
+@pytest.mark.parametrize("source", ["environment", "register", "automatic"])
+@pytest.mark.parametrize("setting, first", [("hide_input_images", "Hello"),
+                                            ("pii_redaction", "Call me on <PHONE_NUMBER>")])
+def test_settings_that_keep_text_keep_the_turns(call, monkeypatch, source, setting, first, make_provider):
+    config = TraceConfig(**{setting: True})
+    if source == "environment":
+        name = "FI_PII_REDACTION" if setting == "pii_redaction" else "FI_HIDE_INPUT_IMAGES"
+        monkeypatch.setenv(name, "true")
+    elif source == "automatic":
+        manager = SimpleNamespace(_state=SimpleNamespace(trace_config=config))
+        monkeypatch.setitem(sys.modules, "fi_instrumentation.auto._manager", manager)
+    if setting == "pii_redaction":
+        history = agents.llm.ChatContext()
+        history.add_message(role="user", content="Call me on 415-555-0132")
+        call.session.history = SimpleNamespace(messages=history.messages)
+    provider = make_provider(batch=False)
+    if source == "register":
+        provider.trace_config = config
+    assert enable_http_attribute_mapping()
+    monkeypatch.setattr(agents, "get_job_context", lambda *, required: call.ctx)
+    provider.get_tracer("livekit-agents").start_span("job_entrypoint", attributes=ATTRS).end()
+    root, = call.received
+    turns = json.loads(root.attributes[KEY])
+    assert turns[0] == {"role": "user", "content": first}
+    assert "__REDACTED__" not in root.attributes[KEY]
 
 
 @pytest.mark.parametrize("limit", [10, None])

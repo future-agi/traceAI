@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   contracts:
     name: DeepSeek (OpenAI ${{ matrix.openai }})
@@ -30,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        openai: ['4.0.0', '5.23.2', '7.47.0']
+        openai: ['4.0.0', '5.23.2', '7.47.0', '7.82.1']
     env:
       SDK_VERSION: ${{ matrix.openai }}
     steps:

@@ -171,9 +171,10 @@ history, so the prompt also appears there unless `FI_HIDE_OUTPUTS` is set.
 Never exported in either mode: local paths, user names, host names, e-mail
 addresses and stack traces (spans carry the exception class in `error.type` and
 OpenTelemetry's status; checked on a real run). Exception messages from the
-model provider or your tool do appear in the span status text, as with any
-OpenTelemetry instrumentation; hide them by not putting secrets in exception
-messages.
+model provider or your tool appear in the span status text and in the exception
+event. Any of the variables above, `FI_HIDE_ERROR_DETAILS=true` or
+`register(trace_config=...)` hides them; the `config` argument of `setup()` does
+not.
 
 The filtering lives in `AG2ClassicSpanProcessor`, which must run before any
 exporting processor. `setup()` keeps it first on the provider:

@@ -11,7 +11,7 @@ from opentelemetry import context as context_api
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
-from ._privacy import _credential_key, _safe_data
+from ._privacy import _credential_attribute, _safe_data
 
 
 def _flatten(
@@ -47,7 +47,7 @@ def _hide_input_content(tracer: Any) -> bool:
 
 def _safe_context_attributes() -> dict:
     return {
-        key: ("__REDACTED__" if _credential_key(key) else _safe_data(value))
+        key: ("__REDACTED__" if _credential_attribute(key) else _safe_data(value))
         for key, value in get_attributes_from_context()
     }
 

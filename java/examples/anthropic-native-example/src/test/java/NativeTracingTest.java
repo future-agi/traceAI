@@ -110,13 +110,16 @@ class NativeTracingTest {
         OpenTelemetrySdk.builder().setTracerProvider(provider)
             .setPropagators(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))
             .buildAndRegisterGlobal();
-        client = AnthropicOkHttpClient.builder().apiKey("synthetic-anthropic-key")
+        var builder = AnthropicOkHttpClient.builder().apiKey("synthetic-anthropic-key")
             .baseUrl(baseUrl()).maxRetries(0)
             .openTelemetry(OpenTelemetryOptions.builder()
                 .traces(OpenTelemetryTraces.builder().enabled(nativeTracing)
                     .contentMode(content ? OpenTelemetryContentMode.CONTENT : OpenTelemetryContentMode.METADATA_ONLY)
-                    .build()).build())
-            .build();
+                    .build()).build());
+        if (nativeTracing) {
+            builder.addInterceptor(AnthropicServerToolUsageInterceptor.create());
+        }
+        client = builder.build();
     }
 
     MessageCreateParams params() {
@@ -399,6 +402,152 @@ class NativeTracingTest {
             assertEquals(1, resource.getScopeSpans(0).getSpansCount());
             assertEquals("anthropic.messages.create", resource.getScopeSpans(0).getSpans(0).getName());
         } finally { process.destroyForcibly(); }
+    }
+
+    @Test
+    void syncServerToolUsageRecordedInMetadataOnlyMode() {
+        configure(false, true, false);
+        response = MESSAGE.replace(
+            "\"cache_creation_input_tokens\":2}",
+            "\"cache_creation_input_tokens\":2,\"server_tool_use\":{\"web_search_requests\":2,\"web_fetch_requests\":3}}");
+        var message = client.messages().create(params());
+        assertEquals("msg_synthetic", message.id());
+        var all = spans();
+        assertEquals(1, all.size());
+        Span span = all.get(0);
+        assertEquals("anthropic.messages.create", span.getName());
+        assertEquals(2L, attr(span, AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertEquals(3L, attr(span, AnthropicServerToolUsageInterceptor.WEB_FETCH_REQUESTS.getKey()));
+        assertEquals(16L, attr(span, "gen_ai.usage.input_tokens"));
+        assertEquals(7L, attr(span, "gen_ai.usage.output_tokens"));
+        assertFalse(exports.toString().contains(INPUT));
+        assertFalse(exports.toString().contains(OUTPUT));
+    }
+
+    @Test
+    void serverToolUsagePreservesZeroAbsentAndLongPrecision() {
+        configure(false, true, false);
+        // 1. Absent server_tool_use: neither attribute is emitted.
+        client.messages().create(params());
+        var first = spans();
+        assertEquals(1, first.size());
+        assertNull(attr(first.get(0), AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertNull(attr(first.get(0), AnthropicServerToolUsageInterceptor.WEB_FETCH_REQUESTS.getKey()));
+
+        // 2. Explicit zero is preserved distinctly from absent.
+        exports.clear();
+        response = MESSAGE.replace(
+            "\"cache_creation_input_tokens\":2}",
+            "\"cache_creation_input_tokens\":2,\"server_tool_use\":{\"web_search_requests\":0,\"web_fetch_requests\":0}}");
+        client.messages().create(params());
+        var zeroSpans = spans();
+        assertEquals(1, zeroSpans.size());
+        assertEquals(0L, attr(zeroSpans.get(0), AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertEquals(0L, attr(zeroSpans.get(0), AnthropicServerToolUsageInterceptor.WEB_FETCH_REQUESTS.getKey()));
+
+        // 3. Long precision above Integer.MAX_VALUE is preserved.
+        exports.clear();
+        long largeSearch = 3_000_000_001L;
+        long largeFetch = 4_000_000_002L;
+        response = MESSAGE.replace(
+            "\"cache_creation_input_tokens\":2}",
+            "\"cache_creation_input_tokens\":2,\"server_tool_use\":{\"web_search_requests\":" + largeSearch
+                + ",\"web_fetch_requests\":" + largeFetch + "}}");
+        client.messages().create(params());
+        var longSpans = spans();
+        assertEquals(1, longSpans.size());
+        assertEquals(largeSearch, attr(longSpans.get(0), AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertEquals(largeFetch, attr(longSpans.get(0), AnthropicServerToolUsageInterceptor.WEB_FETCH_REQUESTS.getKey()));
+    }
+
+    @Test
+    void asyncServerToolUsageRecordedOnSingleNativeSpan() throws Exception {
+        configure(false, true, false);
+        response = MESSAGE.replace(
+            "\"cache_creation_input_tokens\":2}",
+            "\"cache_creation_input_tokens\":2,\"server_tool_use\":{\"web_search_requests\":4,\"web_fetch_requests\":1}}");
+        var message = client.async().messages().create(params()).get(5, TimeUnit.SECONDS);
+        assertEquals("msg_synthetic", message.id());
+        var all = spans();
+        assertEquals(1, all.size());
+        Span span = all.get(0);
+        assertEquals("anthropic.messages.create", span.getName());
+        assertEquals(4L, attr(span, AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertEquals(1L, attr(span, AnthropicServerToolUsageInterceptor.WEB_FETCH_REQUESTS.getKey()));
+        assertFalse(exports.toString().contains(INPUT));
+        assertFalse(exports.toString().contains(OUTPUT));
+    }
+
+    @Test
+    void streamingServerToolUsageRecordedExactlyOnce() {
+        configure(false, true, false);
+        responseType = "text/event-stream";
+        response = """
+            event: message_start
+            data: {"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":0,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"server_tool_use":{"web_search_requests":1}}}}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"synthetic-output-canary"}}
+
+            event: content_block_stop
+            data: {"type":"content_block_stop","index":0}
+
+            event: message_delta
+            data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":7,"server_tool_use":{"web_search_requests":2,"web_fetch_requests":3}}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+            """;
+        try (var stream = client.messages().createStreaming(params())) {
+            assertEquals(6, stream.stream().count());
+        }
+        var all = spans();
+        assertEquals(1, all.size());
+        Span span = all.get(0);
+        assertEquals(2L, attr(span, AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertEquals(3L, attr(span, AnthropicServerToolUsageInterceptor.WEB_FETCH_REQUESTS.getKey()));
+        assertEquals(16L, attr(span, "gen_ai.usage.input_tokens"));
+        assertEquals(7L, attr(span, "gen_ai.usage.output_tokens"));
+        assertFalse(exports.toString().contains(OUTPUT));
+    }
+
+    @Test
+    void earlyStreamCloseAndHttpErrorHandleServerToolUsageSafely() {
+        configure(false, true, false);
+        responseType = "text/event-stream";
+        response = """
+            event: message_start
+            data: {"type":"message_start","message":{"id":"msg_stream","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":11,"output_tokens":0,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"server_tool_use":{"web_search_requests":1}}}}
+
+            event: content_block_start
+            data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+            """;
+        try (var stream = client.messages().createStreaming(params())) {
+            assertTrue(stream.stream().findFirst().isPresent());
+        }
+        var earlySpans = spans();
+        assertEquals(1, earlySpans.size());
+        assertEquals(1L, attr(earlySpans.get(0), AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertNull(attr(earlySpans.get(0), AnthropicServerToolUsageInterceptor.WEB_FETCH_REQUESTS.getKey()));
+
+        // HTTP error responses must not record server-tool counts or leak error bodies.
+        exports.clear();
+        status = 500;
+        responseType = "application/json";
+        response = "{\"error\":{\"type\":\"api_error\",\"message\":\"synthetic-output-canary\"},\"usage\":{\"server_tool_use\":{\"web_search_requests\":9}}}";
+        assertThrows(RuntimeException.class, () -> client.messages().create(params()));
+        var errorSpans = spans();
+        assertEquals(1, errorSpans.size());
+        assertNull(attr(errorSpans.get(0), AnthropicServerToolUsageInterceptor.WEB_SEARCH_REQUESTS.getKey()));
+        assertFalse(exports.toString().contains(OUTPUT));
     }
 
     @AfterEach

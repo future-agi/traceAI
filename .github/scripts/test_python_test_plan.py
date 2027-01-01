@@ -649,7 +649,7 @@ class WorkflowText(unittest.TestCase):
             "install_hatch",
             "Install the package and its dev dependencies (hatch)",
             "if: matrix.package.backend == 'hatch'",
-            '.venv/bin/pip install -e ".[dev]"',
+            '.venv/bin/pip install "${core[@]}" -e ".[dev]"',
         ),
         (
             "core_install",
@@ -679,7 +679,9 @@ class WorkflowText(unittest.TestCase):
         ],
         "install_hatch": [
             "python -m venv .venv",
-            '.venv/bin/pip install -e ".[dev]"',
+            "core=()",
+            """grep -q 'fi-instrumentation-otel>=1.5.3' pyproject.toml && core=("$GITHUB_WORKSPACE/python")""",
+            '.venv/bin/pip install "${core[@]}" -e ".[dev]"',
             "for pin in pytest==8.4.2 pytest-asyncio==0.24.0 pytest-mock==3.14.0; do",
             'module=$(echo "${pin%%==*}" | tr - _)',
             'if .venv/bin/python -c "import $module" 2>/dev/null; then',
@@ -734,6 +736,48 @@ class WorkflowText(unittest.TestCase):
         tests = self.step("Tests", containing="id: tests")
         self.assertEqual(tests.count("continue-on-error: ${{ matrix.package.known_broken }}"), 1)
         self.assertEqual(sum(line.startswith("continue-on-error") for line in self.lines()), 1)
+
+    def test_the_hatch_install_offers_the_core_only_to_a_package_that_needs_it(self):
+        # The step as GitHub runs it, with a stand-in for python and pip that notes its arguments. The
+        # grep finds nothing for most packages (exit 1; exit 2 without a pyproject.toml): neither may
+        # end the step, and a failed pip install ends it with pip's own exit code in every case.
+        name = "Install the package and its dev dependencies (hatch)"
+        script = "\n".join(self.run_lines(self.step(name, containing="id: install_hatch")))
+        make_venv = (
+            "#!/bin/sh\nmkdir -p .venv/bin\n"
+            """printf '#!/bin/sh\\nprintf "%%s|" "$@" >> pip.log\\nexit "$PIP_EXIT"\\n' > .venv/bin/pip\n"""
+            "printf '#!/bin/sh\\nexit 0\\n' > .venv/bin/python\n"
+            "chmod +x .venv/bin/pip .venv/bin/python\n"
+        )
+        without, offered = "install|-e|.[dev]|", "install|/repo/python|-e|.[dev]|"
+        for pyproject, arguments in (
+            ('dependencies = ["fi-instrumentation-otel>=1.5.3,<2"]\n', offered),
+            ('dependencies = ["fi-instrumentation-otel>=1.2.2,<2"]\n', without),
+            ('dependencies = ["wrapt"]\n', without),
+            (None, without),
+        ):
+            for pip_exit in (0, 3):
+                with self.subTest(pyproject=pyproject, pip_exit=pip_exit), tempfile.TemporaryDirectory() as folder:
+                    package = Path(folder)
+                    (package / "bin").mkdir()
+                    (package / "bin/python").write_text(make_venv, encoding="utf-8")
+                    (package / "bin/python").chmod(0o755)
+                    if pyproject is not None:
+                        (package / "pyproject.toml").write_text(pyproject, encoding="utf-8")
+                    done = subprocess.run(
+                        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                        cwd=package,
+                        env={
+                            "PATH": f"{package}/bin:{os.environ['PATH']}",
+                            "GITHUB_WORKSPACE": "/repo",
+                            "PIP_EXIT": str(pip_exit),
+                        },
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(done.returncode, pip_exit, done.stderr)
+                    self.assertEqual((package / "pip.log").read_text(encoding="utf-8"), arguments)
+                    self.assertEqual(done.stdout.count("already present"), 0 if pip_exit else 3)
 
     def test_the_tests_step_is_skipped_after_a_failed_install(self):
         # The Tests step (id: tests) has no `if:`, so GitHub gives it the default success(): a failed

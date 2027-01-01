@@ -150,7 +150,7 @@ export class DeepSeekInstrumentation extends InstrumentationBase {
 
   private createChatCompletionWrapper(instrumentation: DeepSeekInstrumentation) {
     return (original: Create): Create => function (this: unknown, ...args: unknown[]) {
-      if (!instrumentation.isDeepSeekRequest(this) || isTracingSuppressed(context.active())) {
+      if (!args[0] || !instrumentation.isDeepSeekRequest(this) || isTracingSuppressed(context.active())) {
         return original.apply(this, args);
       }
       const body = args[0] as ChatCompletionRequest;
@@ -271,13 +271,13 @@ function outputAttributes(response: ChatCompletion, hideOutput: boolean): Attrib
   return {
     [S.GEN_AI_RESPONSE_MODEL]: response.model,
     [S.GEN_AI_RESPONSE_ID]: response.id,
-    [S.GEN_AI_RESPONSE_FINISH_REASONS]: json(response.choices.map(c => c.finish_reason).filter(Boolean)),
+    [S.GEN_AI_RESPONSE_FINISH_REASONS]: json(response.choices.map(c => c?.finish_reason).filter(Boolean)),
     ...usageAttributes(response),
     ...(!hideOutput ? {
       [S.OUTPUT_VALUE]: json(response),
       [S.OUTPUT_MIME_TYPE]: MimeType.JSON,
       [S.RAW_OUTPUT]: json(response),
-      [S.LLM_OUTPUT_MESSAGES]: json(response.choices.map(c => c.message)),
+      [S.LLM_OUTPUT_MESSAGES]: json(response.choices.map(c => c?.message)),
       "deepseek.reasoning_content": response.choices[0]?.message?.reasoning_content,
     } : {}),
   };
@@ -345,13 +345,16 @@ function observeStream(stream: StreamResponse, span: Span, hideOutput: boolean,
   // has Symbol.asyncIterator. Keep the original Stream/controller/helper methods.
   const publicFactory = stream[Symbol.asyncIterator].bind(stream);
   const factory = (stream.iterator ?? stream[Symbol.asyncIterator]).bind(stream);
-  const observed = (iterator: AsyncIterator<ChatCompletion>, capture: boolean): AsyncIterableIterator<ChatCompletion> => {
+  let factoryOpened = false;
+  const observed = (iterator: AsyncIterator<ChatCompletion>, captures: () => boolean): AsyncIterableIterator<ChatCompletion> => {
     const invoke = async (operation: () => Promise<IteratorResult<ChatCompletion>>, closing: boolean) => {
       pendingNext = true;
       try {
         const next = await context.with(execContext, operation);
         if (closing || next.done) complete(undefined, closing || stream.controller?.signal.aborted);
-        else if (capture) collect(next.value);
+        else if (captures()) {
+          try { collect(next.value); } catch { /* Collection must not change what the SDK delivers. */ }
+        }
         return next;
       } catch (error) {
         complete(error);
@@ -372,10 +375,14 @@ function observeStream(stream: StreamResponse, span: Span, hideOutput: boolean,
     };
   };
   if (typeof stream.iterator === "function") {
-    stream.iterator = () => observed(factory(), true);
+    stream.iterator = () => {
+      factoryOpened = true;
+      return observed(factory(), () => true);
+    };
     // Some SDK releases decorate the public iterator with a lazy normalizer.
     // Preserve it, but observe its return-before-next path as well. Chunks are
-    // collected only at the underlying factory, including tee/readable helpers.
-    stream[Symbol.asyncIterator] = () => observed(publicFactory(), false);
-  } else stream[Symbol.asyncIterator] = () => observed(factory(), true);
+    // collected at the underlying factory when the SDK opens it (tee/readable
+    // helpers, older normalizers) and here when the normalizer decodes directly.
+    stream[Symbol.asyncIterator] = () => observed(publicFactory(), () => !factoryOpened);
+  } else stream[Symbol.asyncIterator] = () => observed(factory(), () => true);
 }

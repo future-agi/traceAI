@@ -7,7 +7,7 @@ Send Guardrails' native OpenTelemetry traces to Future AGI with semantic mapping
 Use Python 3.10–3.13. This example uses Guardrails AI 0.11.0.
 
 ```bash
-pip install -U traceAI-guardrails 'guardrails-ai==0.11.0'
+pip install -U traceAI-guardrails 'guardrails-ai==0.11.0' 'fi-instrumentation-otel>=1.5.3'
 export FI_API_KEY="your-futureagi-api-key"
 export FI_SECRET_KEY="your-futureagi-secret-key"
 ```

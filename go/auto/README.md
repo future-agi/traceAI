@@ -10,7 +10,7 @@ import and a rebuild. Dedicated library middleware remains opt-in.
 1. Add the released module; use `@dev` to follow unreleased work:
 
    ```sh
-   go get github.com/future-agi/traceAI/go/auto@v0.1.0
+   go get github.com/future-agi/traceAI/go/auto@latest
    ```
 
 2. Import it once, anywhere in your program, and flush before `main` returns:
@@ -317,8 +317,9 @@ can supply a complete profile pair through the environment.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FI_API_KEY`, `FI_SECRET_KEY` | none | Future AGI credentials; both required for export |
+| `FI_TRACES_URL` | unset | The trace collector, when its address is not `FI_BASE_URL`, with or without the path: a `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`, and a path in front of it and a query stay. Used in place of `FI_BASE_URL` and the config file's `base_url` |
 | `FI_BASE_URL` | `https://api.futureagi.com` | OTLP/HTTP base; exports to `/tracer/v1/traces` with `X-Api-Key` and `X-Secret-Key`, no compression |
-| `FI_ALLOW_INSECURE_HTTP` | unset | Exactly `1` allows keys over plaintext `http://` to a non-loopback, non-Future-AGI `FI_BASE_URL`; Future AGI hosts always require `https://`. A request that carries the keys in plaintext is sent directly, never through a proxy; `https://` requests use the configured proxy (`HTTPS_PROXY`, `NO_PROXY`) |
+| `FI_ALLOW_INSECURE_HTTP` | unset | An `http://` collector works, with one log line that keys and traces travel without encryption (none for literal `localhost`, `127.0.0.1` and `::1`); a later version may refuse it, so use `https://` whenever your collector supports it. `1` hides the line, `0` refuses `http://`. Future AGI hosts are always sent to over `https://`. Requests use the configured proxy (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`), except to loopback |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, else working-directory name, else `DEFAULT_PROJECT_NAME` | Future AGI routing project (`project_name`); never assigns or replaces `service.name` |
 | `FI_PROJECT_TYPE` | `observe` | `observe` or `experiment`; no experiment registration/startup request |
 | `FI_PROJECT_VERSION_NAME`, `FI_PROJECT_VERSION_ID` | `DEFAULT_PROJECT_VERSION_NAME` / generated UUID | Project resource keys |
@@ -427,6 +428,20 @@ private-key PEM blocks) are redacted in any text, whatever the key; the
 eight or more letters is redacted too. The exact usage counters the catalog
 declares as metrics, such as `gen_ai.usage.input_tokens.audio`, keep valid
 numeric values even though their names contain `audio`.
+In text that holds JSON, such as JSON lines, JSON inside a sentence or a body cut
+short, the value after a credential name in double quotes is replaced with
+`<redacted>` too. In URLs, credential-named pairs after `#`, after a second `?` in a query
+value, and, in an address that begins with `http://` or `https://`, in a path segment
+(`https://example.com/password=value/`, `%3D` included) are replaced as query pairs
+are, and so is the `user:password` before the `@` of such an address. In the spans of
+the `go/eino/auto` import, and in the error message and status of a Responses result
+in `go/openai`, credentials given by name in any text (`password=value`,
+`--token value`) are replaced too. Map and attribute keys go through the same text rules; keys that
+become equal keep one key whose value is `<redacted>`. A path or key of more than
+32 components (`.`, `[` and `]` separate them) makes its whole value `<redacted>`.
+A JSON string is scrubbed leaf by leaf and written back compactly with its members
+in their original order. A base64 line after a data URI belongs to it only if its
+`=` characters are trailing base64 padding.
 Inline base64 media uses `<omitted: N base64 chars>`. Magic-byte media is recognized
 under any key, including short PNG/JPEG/GIF/WAV/WEBP/MP3/Ogg/FLAC/MP4/PDF values;
 only unrecognized base64 in catalog media fields uses the >256-character threshold.
@@ -460,8 +475,8 @@ content/metadata is dropped while span identity, timing and status code survive.
 
 ### Privacy differences from other traceAI SDKs
 
-The agent embeds a byte-identical copy of the shared privacy catalog (version 3)
-and runs its shared fixtures. Four rules differ. The first three are catalog
+The agent embeds a byte-identical copy of the shared privacy catalog (version 4).
+Credential handling inside texts is as in go/auto v0.2.1, except in the two captures named above. Four rules differ. The first three are catalog
 rules that are not ported yet, and in each Go removes more than the other SDKs.
 In the fourth, by design, Go removes less:
 

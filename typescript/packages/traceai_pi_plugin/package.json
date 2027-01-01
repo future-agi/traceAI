@@ -45,7 +45,7 @@
   "dependencies": {
     "@traceai/agent-core": "workspace:^",
     "@traceai/pi-coding-agent": "workspace:^",
-    "minimatch": "11.0.3"
+    "minimatch": "^11.0.25"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

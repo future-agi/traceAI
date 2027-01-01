@@ -9,6 +9,7 @@ from contextvars import ContextVar
 from typing import Any
 from weakref import WeakKeyDictionary
 
+from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import context
 from opentelemetry.instrumentation.utils import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import SpanKind, StatusCode, Tracer, use_span
@@ -57,7 +58,11 @@ def _row_count(value: Any) -> int | None:
 def _attributes(
     operation: str, method: str, instance: Any, args: tuple, kwargs: dict
 ) -> dict:
-    attributes = {"db.system": "lancedb", "db.operation.name": operation}
+    attributes = {
+        SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
+        "db.system": "lancedb",
+        "db.operation.name": operation,
+    }
     # Metadata must not execute a query or prevent the application operation.
     try:
         if operation in ("create_table", "open_table", "drop_table"):

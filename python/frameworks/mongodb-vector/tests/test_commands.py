@@ -68,6 +68,30 @@ def test_lazy_find_and_no_method_patching(tracing):
         cursor.close()
 
 
+def test_span_kind(tracing):
+    _, _, exporter = tracing
+    listener().started(started({"find": "rows"}))
+    listener().succeeded(succeeded("find"))
+    (span,) = exporter.get_finished_spans()
+    assert span.attributes["gen_ai.span.kind"] == "VECTOR_DB"
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="the core package needs Python 3.10")
+def test_context_attributes(tracing):
+    from fi_instrumentation import using_attributes
+
+    _, _, exporter = tracing
+    with using_attributes(session_id="chat-42", user_id="user-7"):
+        listener().started(started({"find": "rows"}))
+        listener().succeeded(succeeded("find"))
+    listener().started(started({"find": "rows"}))
+    listener().succeeded(succeeded("find"))
+    inside, outside = exporter.get_finished_spans()
+    assert inside.attributes["session.id"] == "chat-42"
+    assert inside.attributes["user.id"] == "user-7"
+    assert "session.id" not in outside.attributes
+
+
 def test_sync_client_registers_listener(tracing):
     with MongoClient("mongodb://127.0.0.1:1", connect=False) as client:
         assert listener() in client._event_listeners.event_listeners()

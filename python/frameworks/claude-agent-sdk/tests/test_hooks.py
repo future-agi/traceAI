@@ -89,11 +89,11 @@ class TestMCPServerManagement:
 
     def test_set_mcp_servers(self):
         """Test setting MCP servers."""
-        from traceai_claude_agent_sdk._hooks import set_mcp_servers, _mcp_servers
+        from traceai_claude_agent_sdk._hooks import current_scope, set_mcp_servers
 
         servers = {"playwright": {"command": "npx"}}
         set_mcp_servers(servers)
-        # Note: _mcp_servers is module-level, check it was set
+        assert current_scope().mcp_servers == servers
 
     def test_set_mcp_servers_none(self):
         """Test setting MCP servers to None."""
@@ -323,3 +323,13 @@ class TestSubagentNesting:
             ("post", {"tool_name": "Task"}, "t1"),
         ])
         assert parents["r1"] == "t1"
+
+
+class TestSubagentNestingThroughFITracer(TestSubagentNesting):
+    """The same nesting cases, with spans started through FITracer."""
+
+    def _tracer(self):
+        from fi_instrumentation import FITracer, TraceConfig
+
+        tracer, exporter = super()._tracer()
+        return FITracer(tracer, config=TraceConfig()), exporter

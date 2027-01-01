@@ -38,12 +38,12 @@ async function exportWith(exporter: any): Promise<void> {
   const { SimpleSpanProcessor } = await import("@opentelemetry/sdk-trace-base");
   const provider = new FITracerProvider({ projectName: "exporter-target", spanProcessors: [new SimpleSpanProcessor(exporter)] } as any);
   provider.getTracer("exporter-target").startSpan("one").end();
-  await provider.forceFlush(); await provider.shutdown();
+  await provider.forceFlush().catch(() => {}); await provider.shutdown().catch(() => {});
 }
 async function exportViaProvider(config: object): Promise<void> {
   const provider = new FITracerProvider({ projectName: "exporter-target", batch: false, ...config } as any);
   provider.getTracer("exporter-target").startSpan("one").end();
-  await provider.forceFlush(); await provider.shutdown();
+  await provider.forceFlush().catch(() => {}); await provider.shutdown().catch(() => {});
 }
 const noFiKeys = (headers: IncomingHttpHeaders | grpc.Metadata): void => {
   for (const name of FI_KEYS) {

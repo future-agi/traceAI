@@ -431,4 +431,151 @@ describe("Bedrock Agents (bedrock-agent-runtime) instrumentation", () => {
     expect(byName(spans, "invoke_agent AGENT1/ALIAS1")).toBeDefined();
     expect(byName(spans, "execute_tool get_weather")).toBeDefined();
   });
+
+  it.each([
+    [undefined, true], [{ hideOutputs: true, hideErrorDetails: false }, true], [{ hideErrorDetails: true }, false],
+    [{ hideOutputs: true }, false], [{ hideOutputText: true }, false], [{ hideOutputMessages: true }, false],
+    [{ hideInputs: true }, false], [{ hideInputText: true }, false], [{ hideInputMessages: true }, false],
+  ])("gives the reason of a failed step in the span status, with %j: %s", async (traceConfig, shown) => {
+    const { stream } = completionStream([
+      trace({ orchestrationTrace: { invocationInput: { traceId: "c", codeInterpreterInvocationInput: { code: "1/0" } } } }),
+      trace({ orchestrationTrace: { observation: { traceId: "c", codeInterpreterInvocationOutput: {
+        executionOutput: "partial output", executionError: "ZeroDivisionError: division by zero" } } } }),
+      trace({ failureTrace: { traceId: "f", failureCode: 424, failureReason: "Tool lookup_order timed out" } }),
+    ]);
+    const { client, exporter } = setup(() => ({ completion: stream }), traceConfig as any);
+    const response = await client.send(command({ enableTrace: true }));
+    await drain(response.completion as AsyncIterable<Event>);
+    const spans = exporter.getFinishedSpans();
+    const code = byName(spans, "execute_tool code_interpreter")!, failure = byName(spans, "agent_failure")!;
+    expect(code.status).toEqual({ code: SpanStatusCode.ERROR, ...(shown ? { message: "ZeroDivisionError: division by zero" } : {}) });
+    expect(failure.status).toEqual({ code: SpanStatusCode.ERROR, ...(shown ? { message: "Tool lookup_order timed out" } : {}) });
+    expect([attr(code, "error.type"), attr(failure, "error.type")]).toEqual(["CodeInterpreterExecutionError", "424"]);
+  });
+
+  it("uses the code of a failed step without a reason", async () => {
+    for (const [failureTrace, message] of [[{ failureCode: 500 }, "500"], [{}, "AgentFailure"]] as const) {
+      const { stream } = completionStream([trace({ failureTrace })]);
+      const { client, exporter } = setup(() => ({ completion: stream }));
+      const response = await client.send(command({ enableTrace: true }));
+      await drain(response.completion as AsyncIterable<Event>);
+      expect(byName(exporter.getFinishedSpans(), "agent_failure")!.status).toEqual({ code: SpanStatusCode.ERROR, message });
+    }
+  });
+
+  it("keeps code-interpreter error text out of the span with hidden outputs", async () => {
+    const codeEvents = (): Event[] => [
+      trace({
+        orchestrationTrace: {
+          invocationInput: {
+            traceId: "t-1-a-b-c-3",
+            invocationType: "ACTION_GROUP_CODE_INTERPRETER",
+            codeInterpreterInvocationInput: { code: "print(open('/etc/hosts').read())" },
+          },
+        },
+      }),
+      trace({
+        orchestrationTrace: {
+          observation: {
+            traceId: "t-1-a-b-c-3",
+            type: "ACTION_GROUP_CODE_INTERPRETER",
+            codeInterpreterInvocationOutput: { executionError: "secret-trace" },
+          },
+        },
+      }),
+      chunk("done"),
+    ];
+
+    for (const traceConfig of [undefined, { hideOutputs: true }]) {
+      const { stream } = completionStream(codeEvents());
+      const { client, exporter } = setup(() => ({ completion: stream }), traceConfig);
+      const response = await client.send(command({ enableTrace: true }));
+      await drain(response.completion as AsyncIterable<Event>);
+
+      const spans = exporter.getFinishedSpans();
+      const tool = byName(spans, "execute_tool code_interpreter")!;
+      expect(tool).toBeDefined();
+      expect(tool.status.code).toBe(SpanStatusCode.ERROR);
+      expect(attr(tool, "error.type")).toBe("CodeInterpreterExecutionError");
+      if (traceConfig?.hideOutputs) {
+        // Hidden outputs: the error text appears in no attribute, status or event of any span.
+        for (const span of spans) {
+          expect(JSON.stringify(span.attributes)).not.toContain("secret-trace");
+          expect(span.status.message ?? "").not.toContain("secret-trace");
+          expect(JSON.stringify(span.events)).not.toContain("secret-trace");
+        }
+      } else {
+        // Visible outputs: the error text is reported as the tool output.
+        expect(attr(tool, "output.value")).toBe("secret-trace");
+      }
+    }
+  });
+
+  it("keeps agent failure text out of the span with hidden outputs", async () => {
+    const failureEvents = (failureCode?: number): Event[] => [
+      trace({
+        failureTrace: {
+          traceId: "t-1-a-b-c-4",
+          failureReason: "secret-trace",
+          ...(failureCode === undefined ? {} : { failureCode }),
+        },
+      }),
+      chunk("done"),
+    ];
+
+    for (const traceConfig of [undefined, { hideOutputs: true }]) {
+      for (const failureCode of [500, undefined]) {
+        const { stream } = completionStream(failureEvents(failureCode));
+        const { client, exporter } = setup(() => ({ completion: stream }), traceConfig);
+        const response = await client.send(command({ enableTrace: true }));
+        await drain(response.completion as AsyncIterable<Event>);
+
+        const spans = exporter.getFinishedSpans();
+        const failure = byName(spans, "agent_failure")!;
+        expect(failure).toBeDefined();
+        expect(failure.status.code).toBe(SpanStatusCode.ERROR);
+        expect(attr(failure, "error.type")).toBe(failureCode === undefined ? "AgentFailure" : "500");
+        if (traceConfig?.hideOutputs) {
+          // Hidden outputs: the failure text appears in no attribute, status or event of any span.
+          for (const span of spans) {
+            expect(JSON.stringify(span.attributes)).not.toContain("secret-trace");
+            expect(span.status.message ?? "").not.toContain("secret-trace");
+            expect(JSON.stringify(span.events)).not.toContain("secret-trace");
+          }
+        } else {
+          // Visible outputs: the failure text is reported as the step output.
+          expect(attr(failure, "output.value")).toBe("secret-trace");
+        }
+      }
+    }
+  });
+
+  it("keeps agent stream error text out of the AGENT span when outputs are hidden", async () => {
+    for (const traceConfig of [{ hideOutputs: false }, { hideOutputs: true }]) {
+      const failure = Object.assign(new Error("secret-trace throttled"), { name: "ThrottlingException" });
+      const { stream } = completionStream([chunk("partial")], { failWith: failure });
+      const { client, exporter } = setup(() => ({ completion: stream }), traceConfig);
+      const response = await client.send(command());
+
+      await expect(drain(response.completion as AsyncIterable<Event>)).rejects.toBe(failure);
+
+      const [span] = exporter.getFinishedSpans();
+      expect(span.status.code).toBe(SpanStatusCode.ERROR);
+      expect(attr(span, "error.type")).toBe("ThrottlingException");
+      const exception = span.events.find((e) => e.name === "exception");
+      if (traceConfig.hideOutputs) {
+        expect(span.status.message ?? "").toBe("");
+        expect(JSON.stringify(span.attributes)).not.toContain("secret-trace");
+        expect(JSON.stringify(span.events)).not.toContain("secret-trace");
+        // An exception event, if any, carries the type only.
+        if (exception) {
+          expect(Object.keys(exception.attributes ?? {}).sort()).toEqual(["exception.type"]);
+          expect(exception.attributes?.["exception.type"]).toBe("ThrottlingException");
+        }
+      } else {
+        expect(span.status.message).toBe("secret-trace throttled");
+        expect(exception?.attributes?.["exception.message"]).toBe("secret-trace throttled");
+      }
+    }
+  });
 });

@@ -62,7 +62,7 @@ export async function detectGoose() {
     if (!["linux", "darwin"].includes(process.platform))
       return { supported: false, reason: "UNSUPPORTED_PLATFORM" };
     const { stdout } = await exec("goose", ["--version"], {
-      timeout: 3000,
+      timeout: 15000,
       maxBuffer: 4096,
     });
     const version = /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1];
@@ -200,6 +200,7 @@ export async function inspectGoose(c: AdapterContext) {
       hooks === old.hooks &&
       manifest === old.manifest,
     hostVersion: host.version,
+    pluginVersion: /[\\/]goose-(\d+\.\d+\.\d+)-\w+[\\/]hook\.cjs$/.exec(old?.runtime ?? "")?.[1],
     trust: "confirmed" as const,
     detail: conflict
       ? "NATIVE_TRACING_CONFLICT"

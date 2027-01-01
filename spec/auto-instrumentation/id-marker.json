@@ -1,0 +1,45 @@
+{
+  "prefix": "traceai-id-marker-v1:",
+  "algorithm": "HMAC-SHA256",
+  "digits": 12,
+  "examples": [
+    {
+      "secret_key": "synthetic-secret-key",
+      "api_key": "synthetic-api-key",
+      "id_parts": ["user of sk-aaaaaaaa", "aaaaaaaaaaaaaaaa"],
+      "expected": "cdbea73ad51c"
+    },
+    {
+      "secret_key": "synthetic-secret-key",
+      "api_key": "synthetic-api-key",
+      "id_parts": ["user of sk-bbbbbbbb", "bbbbbbbbbbbbbbbb"],
+      "expected": "e4c8a1b08b75"
+    },
+    {
+      "secret_key": " another-secret-key\n",
+      "api_key": "synthetic-api-key",
+      "id_parts": ["user of sk-aaaaaaaa", "aaaaaaaaaaaaaaaa"],
+      "expected": "ca875e2cc027"
+    },
+    {
+      "secret_key": "",
+      "api_key": "synthetic-api-key",
+      "id_parts": ["user of sk-aaaaaaaa", "aaaaaaaaaaaaaaaa"],
+      "expected": "aadcaf5a5599"
+    },
+    {
+      "secret_key": "synthetic-secret-key",
+      "api_key": "synthetic-api-key",
+      "id_parts": ["Größe 日本 sk-aaaaaaaa", "aaaaaaaaaaaaaaaa"],
+      "expected": "2b9c6cdc4a11"
+    },
+    {
+      "secret_key": "synthetic-secret-key",
+      "api_key": "synthetic-api-key",
+      "id_parts": ["sk-aaaaaaaa", "aaaaaaaaaaaaaaaa "],
+      "repeat": "x",
+      "times": 100000,
+      "expected": "0e00e497f0ff"
+    }
+  ]
+}

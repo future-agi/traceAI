@@ -100,6 +100,68 @@ public class FISpanTests : IDisposable
     }
 
     [Fact]
+    public void SetToolCallId_SetsGenAiToolCallId()
+    {
+        using var span = CreateSpan();
+        span.SetToolCallId("call_abc");
+
+        Assert.Equal("call_abc", span.Activity.GetTagItem(SemanticConventions.GenAiToolCallId));
+        Assert.Equal("call_abc", span.Activity.GetTagItem("gen_ai.tool.call.id"));
+    }
+
+    [Fact]
+    public void SetTool_WithToolCallId_SetsAttribute()
+    {
+        using var span = CreateSpan();
+        span.SetTool("search", "Searches the web", toolCallId: "call_abc");
+
+        Assert.Equal("search", span.Activity.GetTagItem(SemanticConventions.GenAiToolName));
+        Assert.Equal("call_abc", span.Activity.GetTagItem(SemanticConventions.GenAiToolCallId));
+    }
+
+    [Fact]
+    public void SetTool_WithoutToolCallId_LeavesItUnset()
+    {
+        using var span = CreateSpan();
+        span.SetTool("search", "Searches the web", new { q = "string" });
+
+        Assert.Equal("search", span.Activity.GetTagItem(SemanticConventions.GenAiToolName));
+        Assert.Null(span.Activity.GetTagItem(SemanticConventions.GenAiToolCallId));
+    }
+
+    [Fact]
+    public void SetToolCallId_EmptyOrNull_LeavesItUnset()
+    {
+        using var span = CreateSpan();
+        span.SetToolCallId("");
+        span.SetToolCallId(null!);
+        span.SetTool("search", toolCallId: "");
+
+        Assert.Null(span.Activity.GetTagItem(SemanticConventions.GenAiToolCallId));
+    }
+
+    [Fact]
+    public void SetTool_KeepsThreeParameterSignature()
+    {
+        var method = typeof(FISpan).GetMethod(
+            nameof(FISpan.SetTool), new[] { typeof(string), typeof(string), typeof(object) });
+
+        Assert.NotNull(method);
+    }
+
+    [Fact]
+    public void SetToolCallId_OnSuppressedSpan_DoesNothing()
+    {
+        var activity = _source.StartActivity("test-activity", ActivityKind.Internal)!;
+        using var span = new FISpan(activity, TraceConfig.Builder().Build(), recording: false);
+        span.SetToolCallId("call_abc");
+        span.SetTool("search", toolCallId: "call_abc");
+
+        Assert.Null(activity.GetTagItem(SemanticConventions.GenAiToolCallId));
+        Assert.Null(activity.GetTagItem(SemanticConventions.GenAiToolName));
+    }
+
+    [Fact]
     public void SetError_SetsStatusAndAttributes()
     {
         using var span = CreateSpan();

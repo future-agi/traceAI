@@ -10,7 +10,6 @@ import io.opentelemetry.context.Scope;
 
 import java.lang.reflect.InvocationTargetException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -170,10 +169,11 @@ public class TracedAnthropicClient {
             }
 
             // Unwrap SDK content unions; never export their debug representation.
-            String output = extractText(extractFieldObject(response, "content"));
+            Object responseContent = extractFieldObject(response, "content");
+            String output = extractText(responseContent);
             if (output != null) {
-                tracer.setOutputValue(span, output);
-                tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("assistant", output)));
+                tracer.setOutputMessage(span,
+                    FITracer.toolCallMessage("assistant", output, extractToolCalls(responseContent)));
             }
 
             // Extract stop reason
@@ -318,6 +318,26 @@ public class TracedAnthropicClient {
         }
         // Non-text blocks remain in raw input/output, not in the text observation.
         return null;
+    }
+
+    private List<Map<String, Object>> extractToolCalls(Object content) {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        if (content instanceof List<?>) {
+            for (Object block : (List<?>) content) {
+                Object toolUse = extractFieldObject(block, "toolUse");
+                if (toolUse != null) {
+                    calls.add(FITracer.toolCall(extractField(toolUse, "id"), extractField(toolUse, "name"),
+                        serializeContent(extractInput(toolUse))));
+                }
+            }
+        }
+        return calls;
+    }
+
+    // Kotlin exposes the raw JSON input as _input() in every supported SDK version.
+    private Object extractInput(Object toolUse) {
+        Object input = extractFieldObject(toolUse, "_input");
+        return input != null ? input : extractFieldObject(toolUse, "input");
     }
 
     private Object invokeMethod(Object obj, String methodName, Object... args) throws Exception {

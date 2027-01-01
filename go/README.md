@@ -4,27 +4,28 @@ OpenTelemetry instrumentation for Go model clients and agents. Keep your existin
 
 ## Choose a module
 
-Each directory is an independent Go module. All require **Go 1.26.0 or later**.
+Each directory is an independent Go module. All require **Go 1.26.0 or later**, except Genkit, which supports Genkit's Go 1.25 floor.
 
 | Module | Package | Integration point | Traces |
 | --- | --- | --- | --- |
-| [OpenAI](openai/README.md) | `traceaiopenai` | `openai-go/v3` middleware | Chat Completions, including streaming and tool calls |
+| [OpenAI](openai/README.md) | `traceaiopenai` | `openai-go/v3` middleware | Chat Completions and Responses, including streaming and tool calls; embeddings |
 | [Anthropic](anthropic/README.md) | `traceaianthropic` | `anthropic-sdk-go` middleware | Messages, including streaming and tool calls |
 | [Amazon Bedrock](bedrock/README.md) | `traceaibedrock` | AWS SDK v2 typed client adapter | Converse sync/stream; Anthropic Messages InvokeModel sync/stream |
 | [Google Gen AI](genai/README.md) | `traceaigenai` | HTTP transport | Gemini Developer API content generation and streaming |
 | [LangChainGo](langchaingo/README.md) | `traceailangchaingo` | LangChainGo callbacks and embedder wrapper | Chains, chat models, tools, retrievers and embeddings |
+| [Genkit Go](genkit/README.md) | `traceaigenkit` | Native Genkit OTel exporter privacy adapter | Genkit's model, flow, and tool spans (without adding spans) |
 | [Eino](eino/README.md) | `traceaieino` | Eino callbacks | Agents, graphs, models, tools, retrieval and embedding components |
 | [A2A](a2a/README.md) | `traceaia2a` | `a2a-go/v2` client interceptor | Remote-agent calls over JSON-RPC, REST and gRPC |
 | [AWS Lambda](lambda/README.md) | `traceailambda` | Maintained `otellambda` adapter | Invocation spans, HTTP-v2 parents and bounded flushing |
 
-The provider modules are not interchangeable: the OpenAI module does not trace the Responses API or embeddings, and the Gen AI module does not claim Vertex AI support. See each module's limitations before choosing it. Instrumentors use the tracer provider you supply (or the OpenTelemetry global provider); none configures an exporter automatically.
+The provider modules are not interchangeable: for example, the Gen AI module does not claim Vertex AI support. See each module's limitations before choosing it. Instrumentors use the tracer provider you supply (or the OpenTelemetry global provider); none configures an exporter automatically.
 
 ## Zero-code tracing with one import
 
 [`go/auto`](auto/README.md) traces AI calls without per-SDK code. Import it once and rebuild; it wraps `http.DefaultTransport`, so calls made by any client built on the default transport (including the default OpenAI and Anthropic Go clients) become wire-layer spans, exported to Future AGI under the same shared privacy catalog (version 3) as traceAI's other SDKs, with [a few differences](auto/README.md#privacy-differences-from-other-traceai-sdks). It configures its own exporter from `FI_API_KEY` and `FI_SECRET_KEY`. Only AI spans are sent to Future AGI: the wire spans, and spans from the modules above when they run on an SDK tracer provider the agent attaches to. It never replaces your OpenTelemetry tracer provider; if you install one, do it before the first AI call, or pass it to `auto.Init(ctx, auto.WithTracerProvider(tp))` before that call. When the agent attaches to your provider, the wire spans, with their captured content, also go to that provider's own exporters; `FI_HIDE_*` applies to both copies, and known-secret replacement only to the copy sent to Future AGI.
 
 ```sh
-go get github.com/future-agi/traceAI/go/auto@v0.1.0
+go get github.com/future-agi/traceAI/go/auto@latest
 ```
 
 ```go
@@ -57,23 +58,18 @@ otel.SetTracerProvider(tp)         // before the first AI call
 
 Module spans that end before the agent activates are not forwarded, so call `auto.Init` at startup if a step can finish before the first AI call.
 
-The example installs `go/auto` v0.1.0; use `@dev` to follow unreleased work. A long-running service can use `import _ "github.com/future-agi/traceAI/go/auto"` and skip the `Shutdown` call. Wire spans cover the HTTP call (model, messages, usage, timing); agent, chain and tool steps still need the modules above, on an SDK tracer provider as shown. Custom transports need `auto.Transport(base)`, and gRPC, WebSocket and realtime audio are not covered. See the [go/auto README](auto/README.md) and its [example](auto/example/main.go).
+The example installs the latest release of `go/auto`; use `@dev` to follow unreleased work. A long-running service can use `import _ "github.com/future-agi/traceAI/go/auto"` and skip the `Shutdown` call. Wire spans cover the HTTP call (model, messages, usage, timing); agent, chain and tool steps still need the modules above, on an SDK tracer provider as shown. Custom transports need `auto.Transport(base)`, and gRPC, WebSocket and realtime audio are not covered. See the [go/auto README](auto/README.md) and its [example](auto/example/main.go).
 
 ## Install
 
-**Before the first release:** these modules live on `dev`, not the default branch. Use `@dev` in place of `@latest` until their first release tags exist. Go records the resolved pseudo-version in your application's `go.mod`; commit that file and `go.sum` to pin it. For example:
-
-```sh
-go get github.com/future-agi/traceAI/go/openai@dev
-```
-
-**After release**, install only the integrations you use:
+Install only the integrations you use. Go records the resolved version in your application's `go.mod`; commit that file and `go.sum` to pin it. To try unreleased work, use `@dev` in place of `@latest`. Genkit needs `@dev` until its first tag `go/genkit/v0.1.0` exists.
 
 ```sh
 go get github.com/future-agi/traceAI/go/openai@latest
 go get github.com/future-agi/traceAI/go/anthropic@latest
 go get github.com/future-agi/traceAI/go/bedrock@latest
 go get github.com/future-agi/traceAI/go/genai@latest
+go get github.com/future-agi/traceAI/go/genkit@latest
 go get github.com/future-agi/traceAI/go/eino@latest
 go get github.com/future-agi/traceAI/go/langchaingo@latest
 go get github.com/future-agi/traceAI/go/a2a@latest
@@ -193,6 +189,7 @@ Each module has its own semantic version. The first planned release is **v0.1.0*
 | Eino | `go/eino/v0.1.0` |
 | LangChainGo | `go/langchaingo/v0.1.0` |
 | Gen AI | `go/genai/v0.1.0` |
+| Genkit Go | `go/genkit/v0.1.0` |
 | Lambda | `go/lambda/v0.1.0` |
 | OpenAI | `go/openai/v0.1.0` |
 

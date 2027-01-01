@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   watsonx:
     name: Watsonx ${{ matrix.name }}
@@ -70,3 +74,4 @@ jobs:
           name: watsonx-${{ matrix.name }}
           path: java/traceai-java-watsonx/target/surefire-reports/
           if-no-files-found: warn
+          retention-days: 1

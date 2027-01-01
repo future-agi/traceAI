@@ -1,3 +1,4 @@
+import importlib.metadata
 import threading
 import time
 
@@ -25,6 +26,12 @@ from temporalio.contrib.opentelemetry import ReplaySafeTracerProvider
 from traceai_temporal import SafeSpanExporter, configure
 
 SECRET = "PRIVATE-CONTENT-MARKER"
+
+
+def test_package_metadata_matches_runtime_version():
+    from traceai_temporal import __version__
+
+    assert importlib.metadata.version("traceAI-temporal") == __version__ == "0.1.2"
 
 
 def test_native_provider_and_no_auto_instrumentation(tracing):

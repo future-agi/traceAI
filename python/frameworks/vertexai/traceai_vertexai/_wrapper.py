@@ -26,6 +26,7 @@ from typing import (
 import proto
 import wrapt
 from fi_instrumentation import TraceConfig, get_attributes_from_context, safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE, TraceConfig
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
     FiLLMProviderValues,
@@ -146,20 +147,15 @@ class _Wrapper:
                     if extracted.get("filtered_messages"):
                         span.set_attribute(INPUT_MIME_TYPE, JSON)
                         span.set_attribute(GEN_AI_PROVIDER_NAME, VERTEXAI)
-                    if images := extracted.get("input_images"):
+                    if images := _filter_input_images(extracted.get("input_images"), self._config):
                         span.set_attribute(INPUT_IMAGES, safe_json_dumps(images))
                     # Older cores do not mask the opaque value for all input flags.
-                    if not (
-                        self._config.hide_inputs
-                        or self._config.hide_input_messages
-                        or self._config.hide_input_text
-                        or self._config.hide_input_images
-                    ):
+                    if not _hides_input(self._config):
                         if value := extracted["eval_input"]:
                             span.set_attribute(INPUT_VALUE, safe_json_dumps(value))
-                        elif _has_only_image_parts(data.get("contents", [])):
-                            # Image-only spans historically use the SDK's request JSON.
-                            span.set_attribute(INPUT_VALUE, safe_json_dumps(data))
+                        elif _has_input(data):
+                            # Requests without text parts have the SDK's request JSON as input.
+                            span.set_attribute(INPUT_VALUE, _request_json(data, self._config))
             except Exception:
                 # Instrumentation must not replace the SDK result or export a raw fallback.
                 logger.debug("Could not extract Vertex request attributes")
@@ -167,7 +163,7 @@ class _Wrapper:
             if isinstance(request, (v1.PredictRequest, v1beta1.PredictRequest)):
                 _update_predict_request(request, span, self._config)
             else:
-                _update_span(request, span)
+                _update_span(request, span, self._config)
         except BaseException:
             pass
         try:
@@ -388,12 +384,12 @@ def _get_prediction_service_request(args: Iterable[Any]) -> Optional[proto.Messa
 
 
 @singledispatch
-def _update_span(obj: Any, span: Span) -> None: ...
+def _update_span(obj: Any, span: Span, config: Optional[TraceConfig] = None) -> None: ...
 
 
 @_update_span.register(v1.GenerateContentRequest)
 @_update_span.register(v1beta1.GenerateContentRequest)
-def _(req: GenerateContentRequest, span: Span) -> None:
+def _(req: GenerateContentRequest, span: Span, config: Optional[TraceConfig] = None) -> None:
     span.set_attribute(GEN_AI_REQUEST_MODEL, req.model)
     span.set_attribute(
         GEN_AI_REQUEST_PARAMETERS,
@@ -409,18 +405,18 @@ def _(req: GenerateContentRequest, span: Span) -> None:
     if (system_instruction := req.system_instruction).parts:
         msg_idx += 1
         prefix = f"{GEN_AI_INPUT_MESSAGES}.{msg_idx}."
-        for k, v in _parse_content(cast(Content, system_instruction), prefix, "system"):
+        for k, v in _parse_content(cast(Content, system_instruction), prefix, "system", config=config):
             span.set_attribute(k, v)
     for content in cast(Iterable[Content], req.contents):
         msg_idx += 1
         prefix = f"{GEN_AI_INPUT_MESSAGES}.{msg_idx}."
-        for k, v in _parse_content(content, prefix):
+        for k, v in _parse_content(content, prefix, config=config):
             span.set_attribute(k, v)
 
 
 @_update_span.register(v1.GenerateContentResponse)
 @_update_span.register(v1beta1.GenerateContentResponse)
-def _(resp: GenerateContentResponse, span: Span) -> None:
+def _(resp: GenerateContentResponse, span: Span, config: Optional[TraceConfig] = None) -> None:
     for k, v in _parse_usage_metadata(resp.usage_metadata):
         span.set_attribute(k, v)
     for candidate in cast(Iterable[Candidate], resp.candidates):
@@ -432,7 +428,7 @@ def _(resp: GenerateContentResponse, span: Span) -> None:
 def _update_predict_request(
     req: Union[PredictRequest, v1beta1.PredictRequest], span: Span, config: TraceConfig
 ) -> None:
-    """Record only the typed prompts recognized by the legacy prediction API."""
+    """Record the typed prompts recognized by the legacy prediction API, else the request."""
     if req.endpoint:
         span.set_attribute(GEN_AI_PROVIDER_NAME, VERTEXAI)
         span.set_attribute("prediction.endpoint", req.endpoint)
@@ -450,7 +446,12 @@ def _update_predict_request(
         span.set_attribute(f"{prefix}.{MESSAGE_ROLE}", "user")
         prompts.append(prompt)
 
-    if prompts and not (config.hide_input_messages or config.hide_input_text):
+    if not _hides_input(config):
+        # The input is the whole request: the parameters and the other fields of an instance are only here.
+        data = req.__class__.to_dict(req)
+        if _has_input(data):
+            span.set_attribute(INPUT_VALUE, _request_json(data, config))
+    elif prompts and not (config.hide_input_messages or config.hide_input_text):
         # The span applies the installed core's hide_inputs value and MIME policy.
         span.set_attribute(INPUT_VALUE, "\n".join(prompts))
         span.set_attribute(INPUT_MIME_TYPE, "text/plain")
@@ -512,6 +513,7 @@ def _parse_content(
     content: Content,
     prefix: str = "",
     role_override: Optional[str] = None,
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -541,7 +543,7 @@ def _parse_content(
                 f"{prefix}{MESSAGE_CONTENT}",
                 safe_json_dumps(function_response.get("response") or {}),
             )
-    yield from _parse_parts(parts, prefix)
+    yield from _parse_parts(parts, prefix, config=config)
     yield from _parse_tool_calls(parts, prefix)
 
 
@@ -580,6 +582,7 @@ def _parse_tool_calls(
 def _parse_parts(
     parts: Iterable[Part],
     prefix: str = "",
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -594,14 +597,37 @@ def _parse_parts(
     """
     for j, part in enumerate(parts):
         inner_prefix = f"{prefix}{MESSAGE_CONTENTS}.{j}."
-        for k, v in _parse_part(part, inner_prefix):
+        for k, v in _parse_part(part, inner_prefix, config=config):
             yield k, v
+
+
+def _filter_input_images(
+    images: Optional[List[Any]],
+    config: Optional[TraceConfig],
+) -> Optional[List[Any]]:
+    if not images:
+        return None
+    if config is not None and (
+        config.hide_inputs or config.hide_input_messages or config.hide_input_images
+    ):
+        return None
+    max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+    if max_len is None:
+        return images
+    out = []
+    for img in images:
+        if isinstance(img, str) and img.startswith("data:image") and len(img) > max_len:
+            out.append(REDACTED_VALUE)
+        else:
+            out.append(img)
+    return out
 
 
 @stop_on_exception
 def _parse_part(
     part: Part,
     prefix: str = "",
+    config: Optional[TraceConfig] = None,
 ) -> Iterator[Tuple[str, AttributeValue]]:
     """
     Extract semantic convention span attributes as key-value pairs.
@@ -619,14 +645,23 @@ def _parse_part(
         yield f"{prefix}{MESSAGE_CONTENT_TEXT}", part.text
     elif part.inline_data.mime_type.startswith("image"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "image"
-        yield (
-            f"{prefix}{MESSAGE_CONTENT_IMAGE}",
-            f"data:{part.inline_data.mime_type};"
-            f"base64,{base64.b64encode(part.inline_data.data).decode()}",
-        )
+        if config is None or not (
+            config.hide_inputs or config.hide_input_messages or config.hide_input_images
+        ):
+            data_uri = (
+                f"data:{part.inline_data.mime_type};"
+                f"base64,{base64.b64encode(part.inline_data.data).decode()}"
+            )
+            max_len = getattr(config, "base64_image_max_length", None) if config is not None else None
+            if max_len is not None and len(data_uri) > max_len:
+                data_uri = REDACTED_VALUE
+            yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", data_uri
     elif part.file_data.mime_type.startswith("image"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "image"
-        yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", part.file_data.file_uri
+        if config is None or not (
+            config.hide_inputs or config.hide_input_messages or config.hide_input_images
+        ):
+            yield f"{prefix}{MESSAGE_CONTENT_IMAGE}", part.file_data.file_uri
     elif part.file_data.mime_type.startswith("audio"):
         yield f"{prefix}{MESSAGE_CONTENT_TYPE}", "audio"
         yield f"{prefix}{MESSAGE_CONTENT_AUDIO}", part.file_data.file_uri
@@ -650,28 +685,63 @@ def _role(role: str) -> str:
     return role
 
 
-def _has_only_image_parts(contents):
-    if not contents:
-        return False
-    for content in contents:
-        parts = content.get("parts")
-        if not parts:
-            return False
-        for part in parts:
-            file = part.get("file_data") or {}
-            inline = part.get("inline_data") or {}
-            if not (
-                (
-                    file.get("file_uri")
-                    and file.get("mime_type", "").startswith("image/")
-                )
-                or (
-                    inline.get("data")
-                    and inline.get("mime_type", "").startswith("image/")
-                )
-            ):
-                return False
-    return True
+def _hides_input(config: TraceConfig) -> bool:
+    return bool(
+        config.hide_inputs
+        or config.hide_input_messages
+        or config.hide_input_text
+        or config.hide_input_images
+    )
+
+
+def _has_input(data: Mapping[str, Any]) -> bool:
+    """Whether a request, as the SDK's dictionary, holds anything a user sent. 0 and False count."""
+    values = [*(data.get("instances") or ()), data.get("parameters")]
+    if any(value not in (None, "", [], {}) for value in values):
+        return True
+    if "contents" in data:
+        return any(
+            any(part.values())
+            for content in data["contents"]
+            for part in content.get("parts") or ()
+        )
+    # raw_predict, direct_predict and the like: the request is a body, not a list of messages.
+    return "instances" not in data
+
+
+def _request_json(data: Mapping[str, Any], config: TraceConfig) -> str:
+    return safe_json_dumps(_with_redacted_bodies(data, config))
+
+
+# Fields of prediction requests that hold bytes: base64 text in the SDK's dictionary.
+_BYTES_FIELDS = ("data", "input", "bytes_val")
+
+
+def _with_redacted_bodies(value: Any, config: TraceConfig) -> Any:
+    """Apply the redaction of the span to the text inside base64, which the span cannot see."""
+    if isinstance(value, Mapping):
+        return {
+            key: _with_redacted_body(member, config)
+            if key in _BYTES_FIELDS
+            else _with_redacted_bodies(member, config)
+            for key, member in value.items()
+        }
+    if isinstance(value, list):
+        return [_with_redacted_bodies(item, config) for item in value]
+    return value
+
+
+def _with_redacted_body(value: Any, config: TraceConfig) -> Any:
+    if isinstance(value, list):
+        return [_with_redacted_body(item, config) for item in value]
+    if not isinstance(value, str):
+        return _with_redacted_bodies(value, config)
+    try:
+        body = base64.b64decode(value, validate=True).decode("utf-8")
+    except ValueError:  # not base64, or not text
+        return value
+    redacted = config.mask(INPUT_VALUE, body)
+    return value if redacted == body else base64.b64encode(str(redacted).encode()).decode()
 
 
 def _extract_image_data(messages):

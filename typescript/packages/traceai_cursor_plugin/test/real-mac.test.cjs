@@ -32,7 +32,7 @@ async function replayFixture(
     mode: 0o700,
   });
   // Reproduce the Mac external-volume ancestor. Its config must not reroute or disable user tracing.
-  await fs.chmod(path.dirname(project), 0o775);
+  await fs.chmod(path.dirname(project), 0o777);
   await fs.writeFile(
     path.join(project, ".cursor", "futureagi.json"),
     JSON.stringify({

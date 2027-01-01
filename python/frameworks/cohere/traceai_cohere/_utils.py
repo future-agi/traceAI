@@ -2,9 +2,11 @@ import logging
 from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 
 from fi_instrumentation import safe_json_dumps
+from fi_instrumentation.fi_types import MessageAttributes, ToolCallAttributes
 from opentelemetry import trace as trace_api
 from opentelemetry.util.types import AttributeValue
 
+from traceai_cohere._objects import MESSAGE_FIELDS, is_a, is_open_model, loaded, plain, request_fields, tool_calls
 from traceai_cohere._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
@@ -29,7 +31,7 @@ def _to_dict(obj: Any) -> Dict[str, Any]:
 # Response-side fields that may be recorded while input settings are on. The request echoes (chat_history,
 # documents, search queries and results, embed texts, rerank documents) are left out rather than stripped by name.
 _RESPONSE_FIELDS = (
-    "id", "response_id", "generation_id", "text", "finish_reason", "tool_calls", "citations", "meta",
+    "id", "response_id", "generation_id", "text", "message", "finish_reason", "tool_calls", "citations", "meta",
     "usage", "embeddings", "response_type", "event_type", "is_finished",
 )
 _RESULT_FIELDS = ("index", "relevance_score")
@@ -38,6 +40,18 @@ _RESULT_FIELDS = ("index", "relevance_score")
 def _input_hidden(tracer: Any) -> bool:
     config = getattr(tracer, "_self_config", None)
     return bool(config is not None and (config.hide_inputs or config.hide_input_messages or config.hide_input_text or config.hide_input_images))
+
+
+def _output_hidden(config: Any) -> bool:
+    """True when any output hide setting is on (outputs, output messages or output text).
+
+    Provider-prefixed response fields such as ``cohere.tool_calls.*`` are not
+    covered by the core mask, so the extractor checks this before emitting them.
+    """
+    return bool(
+        config is not None
+        and (config.hide_outputs or config.hide_output_messages or config.hide_output_text)
+    )
 
 
 def _response_side(response: Dict[str, Any]) -> Dict[str, Any]:
@@ -77,6 +91,23 @@ def _flatten(
             yield full_key, value
 
 
+def _chat_response_status(
+    response: Mapping[str, Any],
+    with_span: _WithSpan,
+    default: trace_api.StatusCode = trace_api.StatusCode.OK,
+) -> trace_api.StatusCode:
+    """Classify native generation failures shared by unary and stream calls."""
+    reason = response.get("finish_reason")
+    failed = reason in ("ERROR", "ERROR_TOXIC", "ERROR_LIMIT", "TIMEOUT")
+    if not (failed or response.get("error")):
+        return default
+    with_span._span.set_attribute("error.type", reason if failed else "_OTHER")
+    if response.get("error"):
+        # FITracer applies the effective error-detail privacy policy.
+        with_span._span.set_attribute("error.message", response["error"])
+    return trace_api.StatusCode.ERROR
+
+
 def _finish_tracing(
     status: trace_api.Status,
     with_span: _WithSpan,
@@ -93,3 +124,41 @@ def _finish_tracing(
             if value is not None:
                 with_span._span.set_attribute(key, value)
     with_span.finish_tracing(status=status)
+
+
+def _message_attributes(
+    message: Any, prefix: str
+) -> Iterator[Tuple[str, AttributeValue]]:
+    """Use canonical keys so the core masks message content and tool arguments."""
+    message = loaded(message)
+    in_model = is_open_model(message)
+    # A message of the v1 chat history always had its role and text here, also from fields with repr=False.
+    message = request_fields(message, MESSAGE_FIELDS, shown=("role", "message", "content"))
+    if not is_a(message, dict):
+        message = {}
+    yield f"{prefix}.{MessageAttributes.MESSAGE_ROLE}", plain(message.get("role")) or ""
+    content = message.get("content", message.get("message"))
+    if content is not None:
+        content = plain(content, in_model)
+        if not isinstance(content, str):
+            content = safe_json_dumps(content)
+        yield f"{prefix}.{MessageAttributes.MESSAGE_CONTENT}", content
+    if tool_call_id := plain(message.get("tool_call_id")):
+        yield f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALL_ID}", tool_call_id
+    calls = tool_calls(message.get("tool_calls"))
+    for index, tool in enumerate(calls if isinstance(calls, list) else []):
+        tool = tool if isinstance(tool, dict) else {}
+        function = tool.get("function")
+        function = function if isinstance(function, dict) else {}
+        key = f"{prefix}.{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}"
+        if tool.get("id"):
+            yield f"{key}.{ToolCallAttributes.TOOL_CALL_ID}", tool["id"]
+        yield (
+            f"{key}.{ToolCallAttributes.TOOL_CALL_FUNCTION_NAME}",
+            function.get("name", tool.get("name", "")),
+        )
+        arguments = function.get("arguments", tool.get("parameters", {}))
+        yield (
+            f"{key}.{ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON}",
+            (arguments if isinstance(arguments, str) else safe_json_dumps(arguments)),
+        )

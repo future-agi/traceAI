@@ -758,6 +758,42 @@ describe("sessions", () => {
       context.disable();
     }
   });
+
+  it("with an app session, the run and every child carry the agent id as the conversation id", async () => {
+    const manager = new StackContextManager();
+    context.setGlobalContextManager(manager);
+    try {
+      const { sdk } = instrument({ runs: [fullRun()] });
+      const agent = await sdk.Agent.create({ model: { id: "composer-2" }, agentId: AGENT_ID });
+      const run = await context.with(setSession(context.active(), { sessionId: "app-session-1" }), () => agent.send("hi"));
+      await drain(run.stream());
+      await until(() => runSpans().length === 1);
+      const root = runSpans()[0];
+      const trace = spans().filter((span) => span.spanContext().traceId === root.spanContext().traceId);
+      expect(trace.length).toBeGreaterThan(1);
+      for (const span of trace) {
+        expect(attr(span, S.CONVERSATION_ID)).toBe(AGENT_ID);
+        expect(attr(span, S.SESSION_ID)).toBe("app-session-1");
+      }
+    } finally {
+      context.disable();
+    }
+  });
+
+  it("without an app session, the run and every child carry the agent id as session and conversation id", async () => {
+    const { sdk } = instrument({ runs: [fullRun()] });
+    const agent = await sdk.Agent.create({ model: { id: "composer-2" }, agentId: AGENT_ID });
+    const run = await agent.send("hi");
+    await drain(run.stream());
+    await until(() => runSpans().length === 1);
+    const root = runSpans()[0];
+    const trace = spans().filter((span) => span.spanContext().traceId === root.spanContext().traceId);
+    expect(trace.length).toBeGreaterThan(1);
+    for (const span of trace) {
+      expect(attr(span, S.CONVERSATION_ID)).toBe(AGENT_ID);
+      expect(attr(span, S.SESSION_ID)).toBe(AGENT_ID);
+    }
+  });
 });
 
 describe("patching", () => {

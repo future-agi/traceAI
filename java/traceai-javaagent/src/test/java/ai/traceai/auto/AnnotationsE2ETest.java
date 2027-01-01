@@ -174,6 +174,56 @@ class AnnotationsE2ETest {
         Map<String, Object> failed = span("laterFails");
         assertEquals(2, ((Number)WireCore.map(failed.get("status")).get("code")).intValue());
     }
+    /** The program ends while a callback of its own still runs, before the agent's callback for the same future. */
+    @Test void theSpanOfAFutureThatCompletedJustBeforeTheProgramEndsIsSent() throws Exception {
+        assertTrue(run("agent", "async_last_callback", Map.of(), List.of("200")).contains("RESULT=later:q"));
+        assertEquals("later:q", json(attrs(span("later")).get("output.value")));
+    }
+    @Test void aCallbackThatNeverReturnsDoesNotKeepTheProgramRunning() throws Exception {
+        long start = System.nanoTime();
+        assertTrue(run("agent", "async_last_callback", Map.of(), List.of("600000")).contains("RESULT=later:q"));
+        // run() itself waits five seconds for a span that never comes.
+        assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30), "the end of the program waits half a second at most");
+    }
+    @Test void anOpenMinimalStageDoesNotKeepOtherSpansFromBeingSent() throws Exception {
+        assertTrue(run("agent", "async_minimal", Map.of()).contains("RESULT=2"));
+        assertEquals(2, ((Number) json(attrs(span("count")).get("output.value"))).intValue());
+        assertEquals(1, spans.size(), "the open stage has no span yet");
+    }
+    /** One future of the application's own class stays open and one completes. */
+    @Test void aFutureThatCannotBeComparedOrAskedIsTracedLikeAnyOther() throws Exception {
+        assertTrue(run("agent", "async_own_future", Map.of()).contains("RESULT=2"));
+        assertEquals("own", json(attrs(span("own_future")).get("output.value")));
+        assertEquals(2, ((Number) json(attrs(span("count")).get("output.value"))).intValue());
+    }
+    /** The application's own shutdown hook completes its open futures one after the other. */
+    @Test void theSpansOfFuturesThatAShutdownHookCompletesAreSent() throws Exception {
+        for (int futures : List.of(5, 20)) {
+            spans.clear();
+            run("agent", "async_hook", Map.of(), List.of(String.valueOf(futures)));
+            assertEquals(java.util.Collections.nCopies(futures, "never_completes"), names(spans));
+        }
+    }
+    /** Each time the end of the program looks at the futures it finds all of them open, and one more has completed since. */
+    @Test void theEndOfTheProgramGoesOnLookingWhileFuturesComplete() throws Exception {
+        run("agent", "async_one_by_one", Map.of());
+        assertEquals(java.util.Collections.nCopies(5, "late_answer"), names(spans));
+    }
+    /** A flush after the agent has closed, and one from a shutdown hook of the application while the agent closes, end with the close. */
+    @Test void aFlushDoesNotWaitLongerThanTheCloseOfTheAgent() throws Exception {
+        for (String scenario : List.of("flush_after_shutdown", "flush_in_hook")) {
+            spans.clear();
+            var flush = java.util.regex.Pattern.compile("FLUSH=(\\d+)").matcher(run("agent", scenario, Map.of()));
+            assertTrue(flush.find(), scenario);
+            assertTrue(Long.parseLong(flush.group(1)) < 4_500, scenario + " waited " + flush.group(1) + " ms");
+            assertEquals(List.of("count"), names(spans));
+        }
+    }
+    /** The agent reads the result of the application at the end of the program, and the result flushes the agent. */
+    @Test void aFlushWhileTheAgentWaitsForASpanDoesNotHoldThatSpanUp() throws Exception {
+        run("agent", "flush_in_result", Map.of());
+        assertEquals(List.of("answer"), names(spans));
+    }
     @Test void reactorMonoAndFluxSpansEndOnTermination() throws Exception {
         run("agent", "mono", Map.of());
         Map<String, Object> mono = span("mono");

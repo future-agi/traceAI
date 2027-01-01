@@ -221,6 +221,7 @@ class TestPatchClaudeAgentSdk:
         mock_wrap.assert_called_once_with(
             original_client,
             inst._tracer,
+            config=inst._config,
         )
         # Verify the class was replaced
         assert mock_sdk.ClaudeSDKClient == mock_wrapped_class

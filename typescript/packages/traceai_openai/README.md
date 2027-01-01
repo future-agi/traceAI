@@ -5,11 +5,11 @@ OpenTelemetry instrumentation for OpenAI's API. This package provides automatic 
 ## Installation
 
 ```bash
-npm install @traceai/openai
+npm install @traceai/openai @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 openai
 # or
-yarn add @traceai/openai
+yarn add @traceai/openai @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 openai
 # or
-pnpm add @traceai/openai
+pnpm add @traceai/openai @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 openai
 ```
 
 ## Module System Support
@@ -78,20 +78,27 @@ const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
 });
 
-// 4. Use OpenAI as normal
-const chatCompletion = await openai.chat.completions.create({
-  messages: [{ role: "user", content: "Hello!" }],
-  model: "gpt-4o",
-});
+async function main() {
+  // 4. Use OpenAI as normal
+  const chatCompletion = await openai.chat.completions.create({
+    messages: [{ role: "user", content: "Hello!" }],
+    model: "gpt-4o",
+  });
+  console.log(chatCompletion.choices[0].message.content);
 
-// 5. Don't forget to shutdown the tracer provider when done
-try {
-  await tracerProvider.shutdown();
-  console.log("Tracer provider shut down successfully.");
-} catch (error) {
-  console.error("Error shutting down tracer provider:", error);
+  // 5. Don't forget to shutdown the tracer provider when done
+  try {
+    await tracerProvider.shutdown();
+    console.log("Tracer provider shut down successfully.");
+  } catch (error) {
+    console.error("Error shutting down tracer provider:", error);
+  }
 }
+
+main();
 ```
+
+With ES modules, `import OpenAI from "openai"` loads the SDK before the instrumentation is registered. Keep the instrumentation in a variable and call `instrumentation.manuallyInstrument(OpenAI)` before you create a client.
 
 ## Perplexity
 
@@ -224,6 +231,12 @@ Choose a model available to your gateway account. `gen_ai.provider.name` comes f
 Streaming spans finish when you consume the stream, encounter an iteration error, leave the loop early or abort the stream's controller—even before iteration starts. A request signal aborted with a `TimeoutError` records an error without changing the SDK's cancellation behavior. An intentional early exit is not recorded as a successful generation. Consume or abort streams before shutting down the tracer provider. Reported streaming usage is recorded when the stream completes; absent usage is not zero.
 
 Request and response content is captured by default. Upgrade `@traceai/openai` and `@traceai/fi-core` together for shared privacy controls. `FI_HIDE_INPUTS` also hides embedding input text. Granular input text/image/message flags redact the opaque `input.value` and `raw.input` copies; output text/message and embedding-vector flags redact `output.value` and `raw.output`. Structured attributes retain the fields allowed by their respective settings. Responses instructions are treated as input, not invocation parameters, and echoed request fields are excluded from output payloads. Tool definitions and custom attributes still require their own privacy review.
+
+## Baseten
+
+Use the same instrumentor with [Baseten Model APIs](https://docs.baseten.co/inference/model-apis/overview) at `https://inference.baseten.co/v1`, or an [OpenAI-compatible dedicated deployment](https://docs.baseten.co/reference/inference-api/overview). Set the client's `apiKey` to your Baseten key and copy the deployment's exact `baseURL`.
+
+`gen_ai.provider.name=baseten` identifies both the hosted endpoint and dedicated or regional `model-*.api.baseten.co` endpoints, including streamed and failed calls. Other `baseten.co` subdomains are not inferred to be model endpoints. Available APIs and model identifiers depend on the deployment engine and version. This route instruments the OpenAI SDK, not Baseten's separate Performance Client; do not add a second instrumentor for the same calls.
 
 ## Fireworks AI
 

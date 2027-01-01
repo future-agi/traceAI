@@ -25,6 +25,25 @@ def payload():
     ]}], "temperature": 0.5, "stop": "private-stop", "extra_headers": {"token": SECRET}}
 
 
+@pytest.mark.parametrize("settings", [
+    {}, {"hide_input_text": True}, {"hide_input_images": True}, {"pii_redaction": True}, {"hide_outputs": True},
+    {"base64_image_max_length": 1000}, {"hide_inputs": True}, {"hide_input_messages": True},
+])
+def test_a_list_of_messages_follows_the_same_settings(settings):
+    config = TraceConfig(**settings)
+    request = payload()
+    messages = copy.deepcopy(request["messages"])
+    recorded = config.mask("input.value", ChatInput(messages))
+    whole = config.mask("input.value", ChatInput(request))
+    assert recorded == (whole if whole == REDACTED_VALUE else json.dumps(json.loads(whole)["messages"]))
+    assert messages == request["messages"]
+
+
+@pytest.mark.parametrize("messages", [["text"], [None], [{"content": "no role"}], [[]], ({"role": "user"},)])
+def test_a_list_of_anything_else_is_hidden(messages):
+    assert TraceConfig().mask("input.value", ChatInput(messages)) == REDACTED_VALUE
+
+
 @contextmanager
 def exported(config):
     records = []

@@ -1,6 +1,6 @@
 # @traceai/fi-instrumentation-livekit
 
-Trace LiveKit room connections, track publishing, and audio/video frame capture in Future AGI from a Node.js application.
+Trace LiveKit room connections, track publishing, and optionally audio/video frame capture in Future AGI from a Node.js application.
 
 ## Install
 
@@ -60,7 +60,7 @@ main().catch(error => {
 
 Use a current RTC SDK release for standalone scripts. Older releases without `dispose()` can keep the process running after disconnection. In a long-running application, dispose the shared RTC runtime only when all rooms and media work have finished.
 
-Open the `livekit-app` project in Future AGI to inspect `room.connect` and `room.disconnect` spans. A connect span ends when the connect call settles, not when the call's room eventually disconnects. Failed operations have error status. Audio and video capture spans contain frame metadata, not media bytes.
+Open the `livekit-app` project in Future AGI to inspect `room.connect` and `room.disconnect` spans. A connect span ends when the connect call settles, not when the call's room eventually disconnects. The length of the call is on the disconnect span as `livekit.room_duration_ms`: the milliseconds from the start of `connect()` until `disconnect()` finished. A room that ends without a `disconnect()` call in your application has no disconnect span. The connect span gets the room name once the connection is made; a connection that fails keeps `unknown`. Failed operations have error status.
 
 If your application already has a tracer provider, pass it to `setTracerProvider()` rather than registering a second one. Reuse its async context manager to keep RTC operations under the active application span.
 
@@ -91,7 +91,17 @@ const instrumentation = new LiveKitInstrumentation({
 });
 ```
 
-Frame capture produces one span per frame. Apply sampling in your tracer provider for high-volume audio/video applications. Shut down the provider only when the application is finished so pending spans can be exported.
+Shut down the provider only when the application is finished so pending spans can be exported.
+
+## Trace audio and video frames
+
+Audio and video frames are not traced by default. To get one span for every frame passed to `captureFrame()`, set `captureFrames`:
+
+```javascript
+const instrumentation = new LiveKitInstrumentation({ captureFrames: true });
+```
+
+These spans contain frame metadata, not media bytes. With audio frames of 10 ms this is 100 spans a second for each speaker, so apply sampling in your tracer provider.
 
 ## License
 

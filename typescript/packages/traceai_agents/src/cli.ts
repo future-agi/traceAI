@@ -10,10 +10,13 @@ import {
   uninstall,
   resolveConfig,
   readSetupDefaults,
+  readSwitch,
   environmentCredentialsOnly,
   credentialPair,
+  approvedTracesUrl,
   endpoint,
   endpointFromBase,
+  endpointFromTracesUrl,
   DEFAULT_ENDPOINT,
   type ResolveOptions,
   type SetupOptions,
@@ -285,25 +288,38 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
           `Future AGI project [${JSON.stringify(defaultProject)}]: `,
         )) || defaultProject;
     projectName ??= defaultProject;
+    const approved =
+      existing?.transport?.endpoint ??
+      (existing?.transport?.baseUrl
+        ? endpointFromBase(existing.transport.baseUrl)
+        : saved?.endpoint);
+    const firstTracesUrl = approved
+      ? undefined
+      : process.env.FI_TRACES_URL?.trim();
+    // Setup shows this address, then approves exactly this one.
+    const tracesUrl =
+      p.values["--base-url"] || process.env.FI_OTLP_ENDPOINT !== undefined
+        ? undefined
+        : firstTracesUrl
+          ? endpointFromTracesUrl(firstTracesUrl)
+          : approvedTracesUrl(process.env, approved);
     const destination = endpoint(
       p.values["--base-url"]
         ? endpointFromBase(p.values["--base-url"])
         : (process.env.FI_OTLP_ENDPOINT ??
+            tracesUrl ??
             (process.env.FI_BASE_URL
               ? endpointFromBase(process.env.FI_BASE_URL)
-              : (existing?.transport?.endpoint ??
-                (existing?.transport?.baseUrl
-                  ? endpointFromBase(existing.transport.baseUrl)
-                  : saved?.endpoint) ??
-                DEFAULT_ENDPOINT))),
+              : (approved ?? DEFAULT_ENDPOINT))),
     );
     const captureContent = p.flags.has("--no-capture-content")
       ? false
       : p.flags.has("--capture-content")
         ? true
-        : process.env.FI_AGENT_CAPTURE_CONTENT === undefined
-          ? (existing?.captureContent ?? saved?.captureContent ?? true)
-          : ["true", "1"].includes(process.env.FI_AGENT_CAPTURE_CONTENT);
+        : (readSwitch(process.env.FI_AGENT_CAPTURE_CONTENT) ??
+          existing?.captureContent ??
+          saved?.captureContent ??
+          true);
     if (!json)
       stderr.write(
         `Destination: ${destination}\nProject: ${JSON.stringify(projectName)}\nCapture: ${captureContent ? "content (redacted and bounded); may include file text and secrets the agent reads" : "structure only"}\n`,
@@ -347,6 +363,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       ...options,
       projectName,
       baseUrl: p.values["--base-url"],
+      otlpEndpoint: tracesUrl,
       captureContent: p.flags.has("--no-capture-content")
         ? false
         : p.flags.has("--capture-content")
@@ -391,12 +408,19 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       stderr.write(
         "Start traced sessions with: npx @traceai/agents run copilot -- <Copilot arguments>\n",
       );
-    if (result.configured && !result.registered && !opts.configureOnly && !json)
+    if (result.configured && !result.registered && !opts.configureOnly && !json) {
+      const antigravity = p.agent === "antigravity";
       stderr.write(
-        p.agent === "antigravity"
+        antigravity
           ? `Registration: ${result.code}. ${result.diagnostics?.map(d => d.action).join(" ") || "Configuration alone is not an installed integration."}\n`
           : `Registration: ${adapterRelease(p.agent)!.reason}. Configuration alone is not an installed integration.\n`,
       );
+      if (!antigravity)
+        for (const { code, action } of result.diagnostics ?? [])
+          stderr.write(`Reason: ${code}. ${action}\n`);
+    }
+    if (result.inspection?.recovery && !json)
+      stderr.write(`Next step: ${result.inspection.recovery}\n`);
     return (result.registered && result.trust !== "required" && result.code !== "TRUST_REQUIRED") ||
       (opts.configureOnly && result.configured)
       ? 0
@@ -461,6 +485,10 @@ if (require.main === module)
           : "OPERATION_FAILED";
       if (process.argv.includes("--json"))
         stdout.write(JSON.stringify({ code }) + "\n");
-      else stderr.write(`${code}\n`);
+      else {
+        stderr.write(`${code}\n`);
+        if (error?.cause?.code === "ENOENT" && error.cause.syscall?.startsWith("spawn"))
+          stderr.write("Reason: The command of the agent was not found. Install the agent, make sure its command is on PATH, then try again.\n");
+      }
       process.exitCode = 2;
     });

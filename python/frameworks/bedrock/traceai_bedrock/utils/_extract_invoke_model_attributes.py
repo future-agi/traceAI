@@ -14,14 +14,52 @@ The module supports multiple model providers including:
 - And other Bedrock-supported models
 """
 
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import Span
 from opentelemetry.util.types import AttributeValue
 
 from fi_instrumentation import safe_json_dumps
-from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes, FiLLMProviderValues
+from fi_instrumentation.fi_types import FiLLMProviderValues, FiMimeTypeValues, FiSpanKindValues, SpanAttributes
+
+# Request body fields that hold the user's content in the Bedrock model schemas.
+_CONTENT_FIELDS = frozenset(
+    {
+        "prompt",
+        "inputText",
+        "inputImage",
+        "messages",
+        "system",
+        "message",
+        "preamble",
+        "chat_history",
+        "documents",
+        "query",
+        "texts",
+        "images",
+        "inputs",
+        "text_prompts",
+        "tools",
+        "toolConfig",
+        "inputPrompt",
+        "mediaSource",
+        # Image and embedding requests, one object per task type
+        "textToImageParams",
+        "inPaintingParams",
+        "outPaintingParams",
+        "imageVariationParams",
+        "colorGuidedGenerationParams",
+        "backgroundRemovalParams",
+        "singleEmbeddingParams",
+        "segmentedEmbeddingParams",
+        "negative_prompt",
+        "image",
+        "init_image",
+        "mask",
+        "mask_image",
+    }
+)
 
 
 def _set_span_attribute(span: trace_api.Span, name: str, value: AttributeValue) -> None:
@@ -44,41 +82,53 @@ def _set_model_name_attributes(
     span: Span, response_body: Dict[str, Any], kwargs: Dict[str, Any]
 ) -> None:
     """
-    Set model name and output value attributes based on the model vendor.
-
-    Extracts the model ID from kwargs and sets the GEN_AI_REQUEST_MODEL attribute.
-    Also extracts the appropriate output content based on the model vendor's
-    response format and sets the OUTPUT_VALUE attribute.
+    Set the model name and the output text of the response.
 
     Args:
         span: The OpenTelemetry span to set attributes on
         response_body: The response body from the Bedrock model
-        kwargs: The original request kwargs containing modelId.
-        Different model vendors use different response formats:
-        - AI21: Uses "completions" field
-        - Anthropic: Uses "completion" field
-        - Cohere: Uses "generations" field
-        - Meta: Uses "generation" field
+        kwargs: The original request kwargs containing modelId
     """
-    if model_id := kwargs.get("modelId"):
-        _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_MODEL, model_id)
-        vendor = None
-        if isinstance(model_id, str):
-            (vendor, *_) = model_id.split(".")
+    _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_MODEL, kwargs.get("modelId"))
+    _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, _output_text(response_body))
 
-        if vendor == "ai21":
-            content = str(response_body.get("completions"))
-        elif vendor == "anthropic":
-            content = str(response_body.get("completion"))
-        elif vendor == "cohere":
-            content = str(response_body.get("generations"))
-        elif vendor == "meta":
-            content = str(response_body.get("generation"))
-        else:
-            content = ""
 
-        if content:
-            _set_span_attribute(span, SpanAttributes.OUTPUT_VALUE, content)
+def _object(value: Any) -> Dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _objects(value: Any) -> List[Dict[str, Any]]:
+    """The objects in a list of a response body; none when the body has another shape there."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _output_text(response_body: Any) -> str:
+    """The generated text of an invoke_model response.
+
+    Read from the shape of the body, not from the model ID: an inference profile ID or an ARN
+    does not start with the vendor's name.
+    """
+    if not isinstance(response_body, dict):
+        return "\n".join(filter(None, map(_output_text, _objects(response_body))))  # Text generation endpoints
+    # Meta; Anthropic text completions; Cohere Command R; imported models
+    for key in ("generation", "completion", "text", "generated_text", "output"):
+        if isinstance(text := response_body.get(key), str):
+            return text
+    for key in ("generations", "completions"):  # Cohere Command; AI21
+        if response_body.get(key):
+            return str(response_body[key])
+    message = _object(_object(response_body.get("output")).get("message"))
+    parts = (
+        *(block.get("text") for block in _objects(response_body.get("content"))),  # Claude behind an ARN
+        *(result.get("outputText") for result in _objects(response_body.get("results"))),  # Titan
+        *(output.get("text") for output in _objects(response_body.get("outputs"))),  # Mistral
+        *(block.get("text") for block in _objects(message.get("content"))),  # Nova
+        *(
+            _object(choice.get("message")).get("content") or choice.get("text")  # OpenAI chat; DeepSeek completions
+            for choice in _objects(response_body.get("choices"))
+        ),
+    )
+    return "\n".join(part for part in parts if isinstance(part, str))
 
 
 def _set_token_count_attributes(span: Span, metadata: Dict[str, Any]) -> None:
@@ -120,18 +170,23 @@ def set_input_attributes(span: Span, request_body: Dict[str, Any]) -> None:
     """
     Set input-related attributes on the span from the request body.
 
-    Extracts the prompt from the request body and sets it as the INPUT_VALUE
-    attribute. Also serializes the remaining request parameters as invocation
-    parameters and sets the span kind to LLM.
+    Sets the content of the request body as the INPUT_VALUE attribute, the
+    remaining request parameters as invocation parameters and the span kind to LLM.
 
     Args:
         span: The OpenTelemetry span to set attributes on
         request_body: The request body containing prompt and other parameters
     """
-    prompt = request_body.pop("prompt", None)
-    invocation_parameters = safe_json_dumps(request_body)
-    _set_span_attribute(span, SpanAttributes.INPUT_VALUE, prompt)
-    _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_PARAMETERS, invocation_parameters)
+    content = {key: value for key, value in request_body.items() if key in _CONTENT_FIELDS}
+    parameters = {key: value for key, value in request_body.items() if key != "prompt"}
+    if isinstance(prompt := content.get("prompt"), str):
+        _set_span_attribute(span, SpanAttributes.INPUT_VALUE, prompt)
+    elif len(content) == 1 and isinstance(text := next(iter(content.values())), str):
+        _set_span_attribute(span, SpanAttributes.INPUT_VALUE, text)
+    elif content:
+        _set_span_attribute(span, SpanAttributes.INPUT_VALUE, safe_json_dumps(content))
+        _set_span_attribute(span, SpanAttributes.INPUT_MIME_TYPE, FiMimeTypeValues.JSON.value)
+    _set_span_attribute(span, SpanAttributes.GEN_AI_REQUEST_PARAMETERS, safe_json_dumps(parameters))
     _set_span_attribute(span, SpanAttributes.GEN_AI_PROVIDER_NAME, FiLLMProviderValues.AWS.value)
     span.set_attribute(
         SpanAttributes.GEN_AI_SPAN_KIND,
@@ -154,9 +209,10 @@ def set_response_attributes(
         response_body: The response body from the Bedrock model
         response: The complete response object including metadata
     """
-    _set_model_name_attributes(span, response_body, kwargs)
+    # The tokens come from the headers, whatever the shape of the body.
     if metadata := response.get("ResponseMetadata"):
         _set_token_count_attributes(span, metadata)
+    _set_model_name_attributes(span, response_body, kwargs)
 
 
 def is_claude_message_api(model_id: str) -> bool:

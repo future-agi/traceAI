@@ -142,6 +142,20 @@ class CatalogAndConfigurationTest {
             assertEquals("FILE_PAIR_API", blank.get("FI_API_KEY")); assertEquals("FILE_PAIR_SECRET", blank.get("FI_SECRET_KEY"));
         } finally { System.setErr(stderr); Files.deleteIfExists(file); }
     }
+    @Test void theTracesUrlOfTheEnvironmentNamesTheCollector() throws Exception {
+        Path file = Files.createTempFile(Path.of("target"), "traces-url-", ".toml");
+        try {
+            Files.writeString(file, "base_url = \"http://file\"\n");
+            for (String url : List.of("http://localhost:8100", "http://localhost:8100/tracer/v1/traces")) {
+                var environment = Map.of("FI_TRACES_URL", url, "FI_BASE_URL", "http://localhost:8000");
+                var config = AutoConfig.resolve(Map.of("config_file", file.toString()), environment);
+                assertEquals("http://localhost:8100", config.get("FI_BASE_URL")); assertNull(config.get("FI_TRACES_URL"));
+                assertEquals("http://localhost:8100", AutoConfig.resolve(Map.of("config_file", file.toString()), Map.of("FI_TRACES_URL", url)).get("FI_BASE_URL"));
+                assertEquals("http://code", AutoConfig.resolve(Map.of("config_file", file.toString(), "base_url", "http://code"), environment).get("FI_BASE_URL"));
+            }
+            assertEquals("http://file", AutoConfig.resolve(Map.of("config_file", file.toString()), Map.of("FI_TRACES_URL", " ")).get("FI_BASE_URL"));
+        } finally { Files.deleteIfExists(file); }
+    }
     @Test void fiProfilePairsAreAtomicWithinEachFileAndLowestPrecedence() throws Exception {
         Path root = Files.createTempDirectory(Path.of("target"), "s6-profiles-").toAbsolutePath();
         Path user = root.resolve("xdg/fi/config.toml"), project = root.resolve(".fi/config.toml"), file = root.resolve("futureagi.toml");
@@ -187,6 +201,9 @@ class CatalogAndConfigurationTest {
         assertEquals("<masked>", config.masked().get("FI_API_KEY")); assertEquals("<masked>", config.masked().get("FI_SECRET_KEY"));
         assertEquals("http://127.0.0.1:1/public", AutoConfig.resolve(Map.of("base_url", "http://127.0.0.1:1/public?token=QUERY_PRIVATE#FRAGMENT_PRIVATE"), Map.of()).masked().get("FI_BASE_URL"));
         assertEquals("<invalid URL>", AutoConfig.resolve(Map.of("base_url", "http://[invalid"), Map.of()).masked().get("FI_BASE_URL"));
+        for (String user : List.of("", "john.doe:s3cret-pass@"))
+            assertEquals("http://otel_collector:4318/base", AutoConfig.resolve(Map.of("base_url", "http://" + user + "otel_collector:4318/base?token=q"), Map.of()).masked().get("FI_BASE_URL"));
+        assertEquals("<invalid URL>", AutoConfig.resolve(Map.of("base_url", "http://otel_collector:s3cret-pass"), Map.of()).masked().get("FI_BASE_URL"));
     }
     @Test void commentScannerRespectsBasicAndLiteralStringBoundaries() {
         for (String assignment : List.of("api_key = 'SIMPLE#API_81973264'", "api_key = 'LITERAL\\#API_81973264'", "api_key = 'LITERAL_END\\'", "api_key = 'LITERAL\"#API_81973264'", "api_key = \"BASIC'#API_81973264\"", "api_key = \"BASIC\\\"#API_81973264\"", "api_key = \"BASIC_END\\\\\"")) {

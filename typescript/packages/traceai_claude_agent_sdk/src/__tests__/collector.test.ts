@@ -58,7 +58,8 @@ describe("fi-core export contract", () => {
     }
     process.env.FI_API_KEY = API_KEY;
     process.env.FI_SECRET_KEY = SECRET_KEY;
-    delete process.env.FI_BASE_URL;
+    // The keys of the environment go only to the deployment that FI_BASE_URL names.
+    process.env.FI_BASE_URL = origin;
     delete process.env.FI_PROJECT_NAME;
   });
 
@@ -78,7 +79,6 @@ describe("fi-core export contract", () => {
     const provider = register({
       projectName,
       projectType: ProjectType.OBSERVE,
-      endpoint: origin,
       batch: true,
       setGlobalTracerProvider: false,
     });

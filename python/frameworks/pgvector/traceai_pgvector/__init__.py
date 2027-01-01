@@ -1,98 +1,72 @@
-"""
-TraceAI pgvector Instrumentation
-
-Provides OpenTelemetry instrumentation for pgvector PostgreSQL extension.
-"""
+"""Spans for the pgvector commands that a program sends with psycopg or psycopg2."""
 
 import logging
-from typing import Any, Collection
+from collections.abc import Collection
+from typing import Any
 
-from opentelemetry import trace as trace_api
+from opentelemetry import trace
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
+from opentelemetry.instrumentation.utils import unwrap
 from wrapt import wrap_function_wrapper
 
-from traceai_pgvector.version import __version__
+from traceai_pgvector._context import settings_tracer
+from traceai_pgvector._tracing import CursorTracing
 from traceai_pgvector.package import _instruments
-from traceai_pgvector._wrappers import (
-    ExecuteWrapper,
-    ExecuteManyWrapper,
-)
+from traceai_pgvector.version import __version__
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
 class PgVectorInstrumentor(BaseInstrumentor):
-    """OpenTelemetry instrumentor for pgvector PostgreSQL extension."""
+    """One span for each command with a pgvector operator.
 
-    __slots__ = ("_originals",)
+    psycopg connections may be open already. psycopg2 cursors are C types, so
+    there only connections opened after ``instrument()`` are traced. The
+    OpenTelemetry instrumentors of both drivers can be enabled as well.
+    """
 
     def instrumentation_dependencies(self) -> Collection[str]:
         return _instruments
 
     def _instrument(self, **kwargs: Any) -> None:
-        if not (tracer_provider := kwargs.get("tracer_provider")):
-            tracer_provider = trace_api.get_tracer_provider()
-
-        tracer = trace_api.get_tracer(__name__, __version__, tracer_provider)
-
-        self._originals = {}
-
+        provider = kwargs.get("tracer_provider") or trace.get_tracer_provider()
+        tracer = trace.get_tracer(__name__, __version__, provider)
+        self._tracing = tracing = CursorTracing(
+            settings_tracer(tracer, kwargs.get("config"), provider)
+        )
+        targets = []
         try:
-            # Try psycopg (v3) first - it has better Python interop and can be wrapped
-            try:
-                import psycopg
-                from psycopg import Cursor
+            import psycopg
 
-                self._originals["psycopg_execute"] = Cursor.execute
-                self._originals["psycopg_executemany"] = Cursor.executemany
+            targets += [
+                (psycopg.Cursor, "execute", tracing.execute),
+                (psycopg.Cursor, "executemany", tracing.executemany),
+                (psycopg.AsyncCursor, "execute", tracing.execute_async),
+                (psycopg.AsyncCursor, "executemany", tracing.executemany_async),
+            ]
+        except ImportError:
+            logger.debug("psycopg is not available")
+        try:
+            import psycopg2
 
-                wrap_function_wrapper("psycopg", "Cursor.execute", ExecuteWrapper(tracer))
-                wrap_function_wrapper("psycopg", "Cursor.executemany", ExecuteManyWrapper(tracer))
-                logger.debug("pgvector instrumentation enabled (psycopg3)")
-            except ImportError:
-                logger.debug("psycopg3 not available")
-
-            # Also try psycopg2 if available
-            try:
-                import psycopg2
-
-                # Wrap connection.cursor to return instrumented cursors
-                original_cursor = psycopg2.extensions.connection.cursor
-
-                def instrumented_cursor(conn_self, *args, **kwargs):
-                    cur = original_cursor(conn_self, *args, **kwargs)
-                    # Wrap the cursor's execute methods using a proxy
-                    original_execute = cur.execute
-                    original_executemany = cur.executemany
-
-                    execute_wrapper = ExecuteWrapper(tracer)
-                    executemany_wrapper = ExecuteManyWrapper(tracer)
-
-                    def wrapped_execute(*args, **kwargs):
-                        return execute_wrapper(original_execute, cur, args, kwargs)
-
-                    def wrapped_executemany(*args, **kwargs):
-                        return executemany_wrapper(original_executemany, cur, args, kwargs)
-
-                    cur.execute = wrapped_execute
-                    cur.executemany = wrapped_executemany
-                    return cur
-
-                self._originals["connection_cursor"] = original_cursor
-                psycopg2.extensions.connection.cursor = instrumented_cursor
-
-                logger.debug("pgvector instrumentation enabled (psycopg2)")
-            except ImportError:
-                logger.debug("psycopg2 not available")
-            except TypeError as e:
-                logger.debug(f"Could not patch psycopg2 cursor (C extension limitation): {e}")
-
-        except Exception as e:
-            logger.warning(f"Could not instrument pgvector: {e}")
+            targets.append((psycopg2, "connect", tracing.connect_psycopg2))
+        except ImportError:
+            logger.debug("psycopg2 is not available")
+        self._patched = []
+        try:
+            for target, name, wrapper in targets:
+                wrap_function_wrapper(target, name, wrapper)
+                self._patched.append((target, name))
+        except Exception:
+            self._uninstrument()
+            raise
 
     def _uninstrument(self, **kwargs: Any) -> None:
-        pass
+        self._tracing.enabled = False  # for the psycopg2 cursors that exist
+        for target, name in reversed(self._patched):
+            unwrap(target, name)
+        self._patched.clear()
 
 
 __all__ = ["PgVectorInstrumentor", "__version__"]

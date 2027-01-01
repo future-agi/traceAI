@@ -19,6 +19,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   compatibility:
     runs-on: ubuntu-latest
@@ -26,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cognee: ['1.6.5', 'latest']
+        cognee: ['1.6.5', 'newest that fits']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,13 +42,16 @@ jobs:
         env:
           COGNEE_VERSION: ${{ matrix.cognee }}
         run: |
-          python -m pip install './python/frameworks/cognee[dev]'
-          if [ "$COGNEE_VERSION" = latest ]; then
-            python -m pip install --upgrade 'cognee[tracing,instructor]'
+          # The core comes from this commit too: the adapter can need a version that is not on PyPI yet.
+          # One command, as in the README, so pip finds versions of OpenTelemetry that fit all of them.
+          if [ "$COGNEE_VERSION" = 'newest that fits' ]; then
+            cognee='cognee[tracing,instructor]'
           else
-            python -m pip install "cognee[tracing]==$COGNEE_VERSION"
+            cognee="cognee[tracing]==$COGNEE_VERSION"
           fi
+          python -m pip install ./python './python/frameworks/cognee[dev]' "$cognee"
           python -m pip check
+          python -m pip show cognee fi-instrumentation-otel opentelemetry-sdk | grep -E '^(Name|Version)'
       - name: Test with loopback only
         env:
           LITELLM_LOCAL_MODEL_COST_MAP: 'True'

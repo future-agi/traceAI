@@ -11,6 +11,7 @@ import json
 import logging
 from importlib import import_module
 from typing import Any, Collection, Dict, List, Optional
+from weakref import finalize
 
 from fi_instrumentation import FITracer, TraceConfig
 from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes as A
@@ -201,6 +202,19 @@ def _failure(span: Any, exc: BaseException) -> None:
     span.end()
 
 
+def _end_stream(span: Any, recorder: _Recorder, complete: bool) -> None:
+    if not span.is_recording():  # already ended
+        return
+    try:
+        if not complete:
+            span.set_attribute("writer.stream.incomplete", True)
+        recorder.apply(span)
+    except Exception:
+        logger.debug("writer stream finalisation failed", exc_info=True)
+    finally:
+        span.end()
+
+
 class _Response:
     """The httpx response behind a stream, closed by the SDK's own helpers.
 
@@ -234,14 +248,13 @@ class _Response:
 class _Stream:
     """Proxy for the SDK's Stream / AsyncStream; chunks are forwarded unchanged.
 
-    The span ends on exhaustion, error, ``close()`` or leaving the ``with`` block. A stream that is
-    simply dropped is never ended here: no finalizer ends or exports its span. A processor that
-    tracks open spans may still end it at shutdown, marked ``gen_ai.span.leaked``.
+    The span ends on exhaustion, error, ``close()``, leaving the ``with`` block, or when a dropped
+    stream is cleaned up. Nothing is ended at interpreter exit, where an exporter may be gone.
     """
 
     def __init__(self, source: Any, span: Any, recorder: _Recorder) -> None:
         self._source, self._span, self._recorder = source, span, recorder
-        self._ended = False
+        finalize(self, _end_stream, span, recorder, False).atexit = False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._source, name)
@@ -255,21 +268,10 @@ class _Stream:
         return type(self._source)  # isinstance(proxy, writerai.Stream) keeps working
 
     def _finish(self, complete: bool = True) -> None:
-        if self._ended:
-            return
-        self._ended = True
-        try:
-            if not complete:
-                self._span.set_attribute("writer.stream.incomplete", True)
-            self._recorder.apply(self._span)
-        except Exception:
-            logger.debug("writer stream finalisation failed", exc_info=True)
-        finally:
-            self._span.end()
+        _end_stream(self._span, self._recorder, complete)
 
     def _fail(self, exc: BaseException) -> None:
-        if not self._ended:
-            self._ended = True
+        if self._span.is_recording():
             try:
                 self._span.set_attribute("writer.stream.incomplete", True)
                 self._recorder.apply(self._span)  # what arrived before the failure

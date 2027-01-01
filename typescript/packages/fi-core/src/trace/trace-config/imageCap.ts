@@ -1,4 +1,5 @@
 import { AttributeValue, diag } from "@opentelemetry/api";
+import { UnchangedTexts } from "../../unchanged-texts";
 import { REDACTED_VALUE } from "./constants";
 
 /** FI retained-value view only. Never mutates caller values or creates span metadata. */
@@ -13,8 +14,22 @@ type ScopeResult = Result<string> & { patches: Patch[]; exhausted?: boolean };
 // nesting is checked iteratively and bounded by SCAN_CAP, not the call stack.
 const FENCE_DEPTH = 16;
 const WHOLE_MARKER = "[image-redacted]";
+// The released marker for every value over the cap, also when it holds no image: users filter on this text.
+export const OVERSIZED_REDACTED_MARKER = "[image-redacted]";
 const SCAN_CAP = 1_048_576;
+const OVERSIZED_PREFIX_CHARS = 65_536;
 const HEADER_WINDOW = 1024;
+const OVERSIZED_DATA_IMAGE_RE = /data:[^;\s"']{0,64}image\//i;
+const OVERSIZED_IMAGE_JSON_RE = /"type"\s*:\s*"(?:image|image_url|input_image)"|"media_type"\s*:\s*"image\/|"mime_?[Tt]ype"\s*:\s*"image\//i;
+const UNSCANNABLE_BINARY_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
+let oversizedImageWarned = false;
+let oversizedUnscannableWarned = false;
+
+/** @internal Test helper to reset one-time oversized attribute warning flags. */
+export function __resetOversizedWarningsForTest(): void {
+  oversizedImageWarned = false;
+  oversizedUnscannableWarned = false;
+}
 const DECODE_PASSES = 3;
 const WORK_FACTOR = 32;
 const IMAGE_TYPES = new Set(["image", "image_url", "input_image"]);
@@ -925,7 +940,7 @@ function zeroCapImageMention(text: string): boolean {
 }
 
 function inspectScope(raw: string, max: number, work: Work, budget: number, depth: number, verifyOutput: boolean): ScopeResult {
-  if (raw.length > SCAN_CAP) return fallback(raw);
+  if (raw.length > SCAN_CAP) return handleOversizedString(raw, max, budget, depth, verifyOutput);
   if (!raw.length || plainUnderCap(raw, max)) return unchanged(raw);
   const views: View[] = [{ text: raw }];
   // Q1 containers project independently checked tokens. Never rescan their
@@ -1034,11 +1049,76 @@ function inspectScope(raw: string, max: number, work: Work, budget: number, dept
   return result;
 }
 
-function inspectOuter(raw: string, max: number, budget = DECODE_PASSES, depth = 0, verifyOutput = true): ScopeResult {
-  if (raw.length > SCAN_CAP) return fallback(raw);
-  try { return inspectScope(raw, max, new Work(raw.length), budget, depth, verifyOutput); }
-  catch (error) { if (!(error instanceof WorkExhausted)) throw error; return fallback(raw, true); }
+function emitOversizedWarning(message: string): void {
+  diag.warn(message);
+  console.warn(`[@traceai/fi-core] ${message}`);
 }
+
+function warnOversizedImage(totalBytes: number): void {
+  if (!oversizedImageWarned) {
+    oversizedImageWarned = true;
+    emitOversizedWarning(
+      `Span string attribute exceeded ${SCAN_CAP}-byte scan cap (${totalBytes} bytes) and contained an image payload; redacting with ${WHOLE_MARKER}.`,
+    );
+  }
+}
+
+function warnOversizedUnscannable(totalBytes: number): void {
+  if (!oversizedUnscannableWarned) {
+    oversizedUnscannableWarned = true;
+    emitOversizedWarning(
+      `Span string attribute exceeded ${SCAN_CAP}-byte scan cap (${totalBytes} bytes) and could not be safely scanned; redacting with ${OVERSIZED_REDACTED_MARKER}.`,
+    );
+  }
+}
+
+function oversizedFallback(raw: string): ScopeResult {
+  return {
+    value: OVERSIZED_REDACTED_MARKER,
+    count: 1,
+    patches: [{ start: 0, end: raw.length, value: OVERSIZED_REDACTED_MARKER }],
+  };
+}
+
+function handleOversizedString(raw: string, max: number, budget: number, depth: number, verifyOutput: boolean): ScopeResult {
+  const totalBytes = Buffer.byteLength(raw, "utf8");
+  const header = raw.slice(0, HEADER_WINDOW);
+  if (
+    (/data:/i.test(header) && /image\//i.test(header)) ||
+    OVERSIZED_IMAGE_JSON_RE.test(header) ||
+    OVERSIZED_DATA_IMAGE_RE.test(raw) ||
+    OVERSIZED_IMAGE_JSON_RE.test(raw)
+  ) {
+    warnOversizedImage(totalBytes);
+    return fallback(raw);
+  }
+  // The start is read only to tell an image from other content. No part of the value is kept.
+  const prefix = raw.slice(0, OVERSIZED_PREFIX_CHARS);
+  if (!UNSCANNABLE_BINARY_RE.test(prefix) && depth < FENCE_DEPTH) {
+    const scanned = inspectOuter(prefix, max, budget, depth, verifyOutput).value;
+    if (
+      (scanned === WHOLE_MARKER || scanned === REDACTED_VALUE) &&
+      (/data:/i.test(prefix) || /image\//i.test(prefix) || hasImageSignature(prefix))
+    ) {
+      warnOversizedImage(totalBytes);
+      return fallback(raw);
+    }
+  }
+  warnOversizedUnscannable(totalBytes);
+  return oversizedFallback(raw);
+}
+
+function inspectOuter(raw: string, max: number, budget = DECODE_PASSES, depth = 0, verifyOutput = true): ScopeResult {
+  if (raw.length > SCAN_CAP) return handleOversizedString(raw, max, budget, depth, verifyOutput);
+  const key = withoutImages.key(raw, max, budget, depth, verifyOutput);
+  if (key && withoutImages.get(key)) return unchanged(raw);
+  try {
+    const result = inspectScope(raw, max, new Work(raw.length), budget, depth, verifyOutput);
+    if (key && result.count === 0) withoutImages.keep(key, true);
+    return result;
+  } catch (error) { if (!(error instanceof WorkExhausted)) throw error; return fallback(raw, true); }
+}
+const withoutImages = new UnchangedTexts<true>();
 
 function capStringCounted(raw: string, max: number): Result<string> {
   const result = inspectOuter(raw, max);

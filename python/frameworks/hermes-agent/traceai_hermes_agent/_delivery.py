@@ -9,7 +9,7 @@ import tempfile
 import threading
 
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
-from ._config import permitted, read_json
+from ._config import permitted, read_json, shared_writable
 
 
 class Delivery(SpanExporter):
@@ -35,7 +35,7 @@ class Delivery(SpanExporter):
                 path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 for parent in path.parents:
                     st = parent.lstat()
-                    if not stat.S_ISDIR(st.st_mode) or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+                    if not stat.S_ISDIR(st.st_mode) or (shared_writable(st) and not st.st_mode & stat.S_ISVTX):
                         return
                 if path.parent.stat().st_uid != os.getuid() or path.parent.stat().st_mode & 0o077:
                     return

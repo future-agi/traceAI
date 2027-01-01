@@ -1,6 +1,7 @@
 """Real AgentScope objects and middleware; synthetic next handlers, no vendor calls."""
 
 import asyncio
+from importlib.metadata import version
 
 import pytest
 from agentscope.agent import Agent
@@ -19,8 +20,36 @@ from agentscope.state import AgentState
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
+from packaging.version import Version
 from traceai_agentscope import TracingMiddleware, configure
 from traceai_agentscope._projection import TOOL_ERROR
+
+
+def _interrupted_status(agentscope_version: str) -> StatusCode:
+    # AgentScope 2.0.13 and later end a cancelled or early-closed operation without an error
+    # status; earlier versions mark it ERROR. The exported status follows AgentScope.
+    return (
+        StatusCode.UNSET
+        if Version(agentscope_version) >= Version("2.0.13")
+        else StatusCode.ERROR
+    )
+
+
+INTERRUPTED_STATUS = _interrupted_status(version("agentscope"))
+
+
+@pytest.mark.parametrize(
+    ("agentscope_version", "expected"),
+    [
+        ("2.0.10", StatusCode.ERROR),
+        ("2.0.12", StatusCode.ERROR),
+        ("2.0.13rc1", StatusCode.ERROR),
+        ("2.0.13", StatusCode.UNSET),
+        ("2.0.14", StatusCode.UNSET),
+    ],
+)
+def test_interrupted_status_version_boundary(agentscope_version, expected):
+    assert _interrupted_status(agentscope_version) == expected
 
 
 def make_agent(middleware=None):
@@ -104,6 +133,8 @@ def test_native_reply_model(shared, streaming, capture, middleware_type):
     assert model.start_time == raw.get_finished_spans()[0].start_time
     assert reply.end_time == raw.get_finished_spans()[1].end_time
     assert [s.attributes["fi.span.kind"] for s in spans] == ["LLM", "AGENT"]
+    # Successful native operations end OK.
+    assert all(s.status.status_code == StatusCode.OK for s in spans)
     assert all(s.attributes["session.id"] == "session-42" for s in spans)
     assert sum(s.attributes.get("gen_ai.usage.input_tokens", 0) for s in spans) == 7
     assert sum(s.attributes.get("gen_ai.usage.output_tokens", 0) for s in spans) == 3
@@ -249,7 +280,8 @@ def test_native_exceptions_and_cancellation(shared, operation, exception):
     asyncio.run(run())
     assert handle.force_flush()
     (span,) = dest.get_finished_spans()
-    assert span.status.status_code == StatusCode.ERROR
+    expected = StatusCode.ERROR if exception is ValueError else INTERRUPTED_STATUS
+    assert span.status.status_code == expected
     assert span.status.description is None
     assert "PRIVATE_ERROR" not in str(dict(span.attributes))
     assert all(
@@ -283,7 +315,7 @@ def test_closed_tool_generator_ends_native_span(shared):
     asyncio.run(run())
     assert handle.force_flush()
     (span,) = dest.get_finished_spans()
-    assert span.status.status_code == StatusCode.ERROR
+    assert span.status.status_code == INTERRUPTED_STATUS
     assert handle.shutdown()
 
 

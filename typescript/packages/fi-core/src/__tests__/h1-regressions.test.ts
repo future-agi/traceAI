@@ -88,7 +88,7 @@ test.each([65536, 131072])("H1 performance fast paths preserve long prose and st
     if (repeats === 65536) {
       expect(String(event.attributes?.["exception.message"])).toBe(`${prose}password="<redacted>"\nend of message`);
     } else {
-      expect(String(event.attributes?.["exception.message"])).toBe("[image-redacted]");
+      expect(event.attributes?.["exception.message"]).toBe("[image-redacted]");
     }
     expect(JSON.stringify(event)).not.toContain(secret);
     expect(event.attributes?.["exception.type"]).toBe("Error");

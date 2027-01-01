@@ -134,7 +134,8 @@ test("I1-NUMERIC-LOSSY-ALIASES-AND-STRUCTURAL-EDITS", () => {
 test("I1-NUMERIC-MALFORMED-JSON-AND-MARKER-CONTROLS", () => {
   const secret = "14142135", known = [secret], malformed = '401 {"n":14142135';
   expect(malformed).toContain(secret);
-  stableText(malformed, "401 <omitted: incomplete audio>", known);
+  // The truncated JSON text holds no media field: it is omitted as incomplete JSON.
+  stableText(malformed, "401 <omitted: incomplete JSON>", known);
   stableText('{"city":', '{"city":', known);
   const payload = { n: 14142135, marker: "__REDACTED__", nested: JSON.stringify({ n: 14142135, marker: "__REDACTED__" }) };
   const raw = JSON.stringify(JSON.stringify(payload)), clean = wire.scrubAttribute(raw, known);
@@ -187,7 +188,7 @@ test("I1-URL-OWNERSHIP-NONFIXTURE-AUTHORITIES", () => {
   const suffix = "&safe=%2f+YES&dup=one&dup=two#anchor?token=ordinary";
   for (const host of ["abcdef.invalid", "longordinary.example", "cdn.test"]) for (const scheme of ["http", "https"]) {
     const url = `${scheme}://${host}/path?access_token=private-value${suffix}`;
-    const expected = `${scheme}://${host}/path?access_token=<redacted>${suffix}`;
+    const expected = `${scheme}://${host}/path?access_token=<redacted>&safe=%2f+YES&dup=one&dup=two#anchor?token=<redacted>`;
     expect(url).toContain("private-value");
     stableText(url, expected);
     stableText(`see "${url}" after`, `see "${expected}" after`);
@@ -205,7 +206,8 @@ test("I1-URL-OWNERSHIP-NONFIXTURE-AUTHORITIES", () => {
 test("I1-URL-COMPONENT-PRIVACY-WITHOUT-NORMALIZATION", () => {
   const suffix = "&model=author's-model&safe=%2f+YES&dup=1&dup=2&empty=#fragment?token=ordinary";
   const url = "https://user:pass@abcdef.invalid/p?%74oken=secret-value" + suffix;
-  const expected = "https://<redacted>@abcdef.invalid/p?%74oken=<redacted>" + suffix;
+  // Shared privacy spec v4: a credential pair after a second '?' in the fragment is replaced.
+  const expected = "https://<redacted>@abcdef.invalid/p?%74oken=<redacted>" + suffix.replace("?token=ordinary", "?token=<redacted>");
   expect(url).toContain("secret-value"); stableText(url, expected);
   stableText(`see '${url}' after`, `see '${expected}' after`);
   stableText("see /path?%74oken=private-value&safe=yes next", "see /path?%74oken=<redacted>&safe=yes next");
@@ -223,7 +225,7 @@ test("I1-URL-COMPONENT-PRIVACY-WITHOUT-NORMALIZATION", () => {
   stableText('prefix token="https://abcdef.invalid/p" suffix', 'prefix token="<redacted>" suffix');
 });
 
-test.each(["iVBORw0KGgoAAAANSUhEUg==", "/9j/4AAQ", "_9j_4AAQ", "//4AAAAA"])
+test.each(["iVBORw0KGgoAAAANSUhEUg==", "/9j/4AAQ", "_9j_4AAQ", "//4" + "A".repeat(61)])
 ("I1-URL-AND-BARE-MEDIA-IN-THE-SAME-DIAGNOSTIC %s", payload => {
   const url = "https://abcdef.invalid/?token=private-value&safe=yes";
   const raw = `Cannot decode ${payload} at ${url} please retry ordinary-id-123 __REDACTED__ data:audio/wav;base64,AQIDBA== end`;

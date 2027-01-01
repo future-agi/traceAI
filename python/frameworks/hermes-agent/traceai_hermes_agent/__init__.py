@@ -31,7 +31,7 @@ from opentelemetry import trace as trace_api
 
 from pathlib import Path
 
-from ._config import resolve, permitted, header_value
+from ._config import resolve, permitted, header_value, project_header
 from ._recorder import HOOKS, HermesSpanRecorder
 from .version import __version__
 
@@ -99,8 +99,9 @@ def build_tracer_provider(*, api_key: str, secret_key: str, base_url: str,
 
     # Validate both direct callers and shared/environment configuration before
     # the SDK can construct a request or log a credential-bearing exception.
-    for value in (api_key, secret_key, project_name):
+    for value in (api_key, secret_key):
         header_value(value)
+    project = project_header(project_name)
     resource = Resource(attributes={
         "project_name": project_name,
         "project_type": "observe",
@@ -141,7 +142,7 @@ def build_tracer_provider(*, api_key: str, secret_key: str, base_url: str,
     session.trust_env = False  # do not read .netrc or ambient proxy credentials
     exporter = OTLPSpanExporter(
         endpoint=endpoint or base_url.rstrip("/") + "/tracer/v1/traces",
-        headers={"X-Api-Key": api_key, "X-Secret-Key": secret_key, "X-Project-Name": project_name},
+        headers={"X-Api-Key": api_key, "X-Secret-Key": secret_key, "X-Project-Name": project},
         timeout=EXPORT_TIMEOUT_SECONDS,
         compression=Compression.NoCompression,
         session=session,
@@ -350,6 +351,11 @@ def register(ctx: Any, tracer_provider: Optional[Any] = None) -> None:
     for hook in ("post_compaction", "post_approval_response", "on_stream_delta"):
         if hook in VALID_HOOKS:
             ctx.register_hook(hook, dispatch(hook))
+
+
+# Hermes 0.19 reads ``register`` from whatever the entry point resolves to; later
+# versions call the resolved function. This name serves both.
+register.register = register  # type: ignore[attr-defined]
 
 
 __all__ = ["FutureAGIHermesPlugin", "HermesSpanRecorder", "build_tracer_provider", "register",

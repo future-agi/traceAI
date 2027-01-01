@@ -26,6 +26,10 @@ class GoogleAdkE2ETest {
     final java.util.concurrent.atomic.AtomicInteger geminiCalls = new java.util.concurrent.atomic.AtomicInteger();
     final List<String> geminiBodies = new CopyOnWriteArrayList<>();
     final List<String> geminiRequests = new CopyOnWriteArrayList<>();
+    /** The Gemini stub answers every request with HTTP 400. */
+    volatile boolean refuse;
+    /** How many of the next requests the Gemini stub answers with HTTP 503; google-genai sends such a call again. */
+    final java.util.concurrent.atomic.AtomicInteger busy = new java.util.concurrent.atomic.AtomicInteger();
     /** A directory added to the child's class path, or null. */
     Path extraClasspath;
     HttpServer server;
@@ -48,6 +52,14 @@ class GoogleAdkE2ETest {
             String request = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             geminiCalls.incrementAndGet(); geminiBodies.add(request);
             geminiRequests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI() + " key=" + exchange.getRequestHeaders().getFirst("x-goog-api-key"));
+            boolean unavailable = busy.getAndUpdate(left -> Math.max(0, left - 1)) > 0;
+            if (refuse || unavailable) {
+                byte[] body = (unavailable ? "{\"error\":{\"code\":503,\"message\":\"SEED-BUSY-TEXT\",\"status\":\"UNAVAILABLE\"}}"
+                    : "{\"error\":{\"code\":400,\"message\":\"SEED-REFUSED-TEXT\",\"status\":\"INVALID_ARGUMENT\"}}").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json"); exchange.sendResponseHeaders(unavailable ? 503 : 400, body.length);
+                try (var out = exchange.getResponseBody()) { out.write(body); }
+                return;
+            }
             String part = request.contains("functionResponse")
                 ? "{\"text\":\"" + ANSWER + "\"}"
                 : "{\"functionCall\":{\"name\":\"weather\",\"args\":{\"city\":\"Kyoto\"},\"id\":\"call-1\"}}";
@@ -231,6 +243,93 @@ class GoogleAdkE2ETest {
         assertFalse(everything.contains("SEED-FAILED-OUTPUT"), everything);
     }
 
+    /** The credential pair rule reads the error text ADK reports; the application gets the exception as it is. */
+    @Test void theErrorTextOfAFailedModelCallGoesThroughTheCredentialPairRule() throws Exception {
+        extraClasspath = Path.of("target", "test-classes").toAbsolutePath(); appClass = "ai.traceai.apptest.FailingAdkApp";
+        for (Map<String, String> options : List.of(Map.<String, String>of(), Map.of("FI_HIDE_ERROR_DETAILS", "true"))) {
+            spans.clear(); exported.clear();
+            String log = run("plain", PROMPT, options);
+            assertTrue(log.contains("FAILED=") && log.contains("password=SeedAdk55Qx"), "the application's own exception: " + log);
+            String everything = String.join("\n", exported);
+            assertFalse(everything.contains("55Qx"), everything);
+            assertFalse(everything.contains("stacktrace"), everything);
+            Map<String, Object> llm = named("call_llm").get(0);
+            Map<?, ?> status = (Map<?, ?>) llm.get("status");
+            assertEquals(2, ((Number) status.get("code")).intValue(), llm.toString());
+            String message = String.valueOf(status.get("message"));
+            if (options.isEmpty()) assertTrue(message.contains("Illegal character") && message.endsWith("login with password=<redacted>"), message);
+            else assertEquals("", message);
+        }
+    }
+
+    /** Runs AdkToolsApp, whose model makes no HTTP call, and returns its tool spans by tool name; none of them holds a password. */
+    private Map<String, Map<String, Object>> toolSpans(String prompt, Map<String, String> options, String scenario, int checks) throws Exception {
+        spans.clear(); appClass = "ai.traceai.googleadk.AdkToolsApp";
+        String log = run("plain", prompt, options, "none", scenario);
+        assertEquals(Collections.nCopies(checks, "UNCHANGED=true"), log.lines().filter(l -> l.startsWith("UNCHANGED=")).toList(), "the application's own arguments, results and exception: " + log);
+        assertEquals(List.of(), byLayer("wire"), "no HTTP call");
+        Map<String, Map<String, Object>> tools = new LinkedHashMap<>();
+        for (Map<String, Object> span : named("execute_tool")) {
+            assertFalse(span.toString().contains("55Qx"), span.toString());
+            tools.put(String.valueOf(attributes(span).get("gen_ai.tool.name")), span);
+        }
+        return tools;
+    }
+
+    /** The credential pair rule reads the arguments and the result of a tool call; the other spans are as before. */
+    @Test void theArgumentsAndResultsOfAToolCallGoThroughTheCredentialPairRule() throws Exception {
+        String noDriver = "No suitable driver found for jdbc:mysql://db.example.com/shop?user=ann&password=<redacted>", prompt = "Release reset_password: 2024, is it out?";
+        for (boolean hide : new boolean[] {false, true}) {
+            Map<String, Map<String, Object>> tools = toolSpans(prompt, hide ? Map.of("FI_HIDE_ERROR_DETAILS", "true") : Map.of(), "tools", 8);
+            assertEquals(Set.of("printed", "account", "failed", "sentence"), tools.keySet());
+            Map<String, Object> results = new LinkedHashMap<>();
+            results.put("printed", Map.of("result", "Account(user=ann, password=<redacted>"));
+            results.put("account", Map.of("user", "ann", "password", "<redacted>", "port", 5432));
+            results.put("failed", hide ? null : Map.of("status", "error", "message", noDriver));
+            results.put("sentence", Map.of("answer", "The order 4711 ships on Monday; the key point is the date."));
+            results.forEach((name, result) -> {
+                Map<String, Object> attrs = attributes(tools.get(name));
+                for (String key : List.of("gen_ai.tool.call.arguments", "input.value"))
+                    assertEquals(Map.of("note", "log in with password=<redacted>"), WireCore.parse(String.valueOf(attrs.get(key))), key + " of " + name);
+                for (String key : List.of("gen_ai.tool.call.result", "output.value")) {
+                    if (result == null) assertFalse(attrs.containsKey(key), key + " of " + name);
+                    else assertEquals(WireCore.parse(WireCore.dump(result)), WireCore.parse(String.valueOf(attrs.get(key))), key + " of " + name);
+                }
+            });
+            List<Map<String, Object>> llm = named("call_llm");
+            assertEquals(5, llm.size(), spans.toString());
+            for (Map<String, Object> span : llm) assertEquals(prompt, attributes(span).get("input.value"), "a model call follows the rule of exported texts: " + span);
+        }
+    }
+
+    /** The value of a credential field in a model request is remembered: here a tool returned it, and the last answer repeats it. The
+     *  large result before it costs no span its content. */
+    @Test void aCredentialThatAToolReturnedIsInNoSpanWhenTheAnswerRepeatsIt() throws Exception {
+        spans.clear(); exported.clear(); appClass = "ai.traceai.googleadk.AdkToolsApp";
+        String log = run("plain", PROMPT, Map.of(), "none", "repeats"), answer = "Here is your new API key: <redacted>. Keep it safe.";
+        assertEquals(Collections.nCopies(4, "UNCHANGED=true"), log.lines().filter(l -> l.startsWith("UNCHANGED=")).toList(), log);
+        assertTrue(log.contains("ANSWER=" + answer.replace("<redacted>", "SeedKey55Qx9")), "the application gets the whole answer");
+        assertFalse(exported.toString().contains("SeedKey55Qx9"), "the key is in no span");
+        List<Map<String, Object>> llm = named("call_llm");
+        assertEquals(3, llm.size(), llm.toString());
+        for (Map<String, Object> span : llm) assertEquals(PROMPT, attributes(span).get("input.value"));
+        assertEquals(1, llm.stream().filter(span -> answer.equals(attributes(span).get("output.value"))).count());
+        assertEquals(answer, attributes(only("invoke_agent tools_agent")).get("output.value"));
+    }
+
+    @Test void theErrorTextOfAToolThatThrowsGoesThroughTheCredentialPairRule() throws Exception {
+        for (boolean hide : new boolean[] {false, true}) {
+            Map<String, Object> tool = toolSpans(PROMPT, hide ? Map.of("FI_HIDE_ERROR_DETAILS", "true") : Map.of(), "throws", 2).get("throwing");
+            Map<?, ?> status = (Map<?, ?>) tool.get("status");
+            assertFalse(tool.toString().contains("stacktrace"), tool.toString());
+            if (adkVersion100) continue; // ADK 1.0.0 does not report the failure on the tool's span.
+            assertEquals(2, ((Number) status.get("code")).intValue(), tool.toString());
+            if (hide) assertEquals("", status.get("message"));
+            // Some ADK versions wrap the tool's exception.
+            assertTrue(String.valueOf(attributes(tool).get("error.type")).startsWith("java."), tool.toString());
+        }
+    }
+
     @Test void theResultOfAFailedToolCallIsRecordedOnlyWhileErrorDetailsAreShown() throws Exception {
         run("plain", PROMPT, Map.of(), "subscribe", "tool-error");
         assertTrue(String.valueOf(attributes(tool()).get("gen_ai.tool.call.result")).contains("SEED-TOOL-ERROR"), "control: " + spans);
@@ -400,6 +499,86 @@ class GoogleAdkE2ETest {
         assertTrue(geminiRequests.get(0).contains("key=test-secret-key"), "control: the client sent the key: " + geminiRequests);
         assertFalse(spans.toString().contains("test-secret-key"), spans.toString());
         for (String bytes : exported) assertFalse(bytes.contains("test-secret-key"), bytes);
+    }
+
+    /** The Gemini client repeats a call that the provider was too busy for: it stays one model call, with its tokens once. */
+    @Test void aModelCallThatTheGeminiClientRepeatsIsOneSpan() throws Exception {
+        busy.set(2);
+        runGemini("plain", PROMPT, Map.of());
+        assertEquals(4, geminiCalls.get(), "two calls, the first one sent three times: " + geminiRequests);
+        assertEquals(List.of(), byLayer("wire"), "no try is traced a second time: " + spans);
+        assertEquals(5, spans.size(), spans.toString());
+        assertEquals(2, named("call_llm").size(), spans.toString());
+        assertEquals(22, spans.stream().map(GoogleAdkE2ETest::attributes).filter(a -> a.containsKey("gen_ai.usage.input_tokens"))
+            .mapToInt(a -> Integer.parseInt(String.valueOf(a.get("gen_ai.usage.input_tokens")))).sum(), spans.toString());
+        for (Map<String, Object> span : spans) assertEquals(only("invocation").get("traceId"), span.get("traceId"));
+    }
+
+    /** ADK reports no content for a call that the provider refuses: its span has the request and the status code all the same. */
+    @Test void aModelCallThatTheProviderRefusesHasItsRequestAndTheStatusCode() throws Exception {
+        refuse = true; appClass = "ai.traceai.googleadk.AdkGeminiApp";
+        for (String hidden : List.of("", "FI_HIDE_INPUTS", "FI_HIDE_ERROR_DETAILS")) {
+            spans.clear(); geminiCalls.set(0);
+            String log = run("plain", PROMPT, hidden.isEmpty() ? Map.of() : Map.of(hidden, "true"), "none", "refused");
+            assertTrue(log.contains("REFUSED=") && log.contains("SEED-REFUSED-TEXT"), "the application's own exception: " + log);
+            assertEquals(1, geminiCalls.get(), geminiRequests.toString());
+            assertEquals(List.of(), byLayer("wire"), spans.toString());
+            Map<String, Object> llm = only("call_llm"), attrs = attributes(llm);
+            assertEquals("400", String.valueOf(attrs.get("http.response.status_code")), llm.toString());
+            assertEquals(2, ((Number) ((Map<?, ?>) llm.get("status")).get("code")).intValue());
+            assertEquals(hidden.isEmpty(), String.valueOf(((Map<?, ?>) llm.get("status")).get("message")).contains("SEED-REFUSED-TEXT"), llm.toString());
+            assertEquals("gemini-2.0-flash", attrs.get("gen_ai.request.model"));
+            assertFalse(attrs.containsKey("output.value"), llm.toString());
+            boolean inputs = !hidden.equals("FI_HIDE_INPUTS");
+            String prompt = inputs ? PROMPT : null;
+            assertEquals(prompt, attrs.get("input.value"));
+            assertEquals(prompt, attrs.get("gen_ai.input.messages.1.message.content"));
+            assertEquals(inputs, String.valueOf(attrs.get("gen_ai.input.messages.0.message.content")).contains("Be brief"), llm.toString());
+            assertEquals(prompt, attributes(only("invocation")).get("input.value"));
+            assertEquals(inputs, spans.toString().contains(PROMPT));
+        }
+    }
+
+    /** Twenty users at once and four one after the other, whose calls all fail with one exception object: each span has its own user's question. */
+    @Test void callsThatFailWithOneSharedExceptionKeepTheirOwnQuestionUserAndSession() throws Exception {
+        appClass = "ai.traceai.googleadk.AdkSharedErrorApp";
+        int users = 20, calls = users + 4;
+        for (String callback : List.of("none", "passes", "answers", "throws", "wraps")) {
+            spans.clear();
+            String log = run("plain", PROMPT, Map.of(), callback, String.valueOf(users));
+            assertEquals(calls, named("call_llm").size(), callback + ": " + log);
+            Map<Object, Map<String, Object>> agents = new HashMap<>();
+            for (Map<String, Object> agent : named("invoke_agent")) agents.put(agent.get("spanId"), attributes(agent));
+            Set<Object> seenUsers = new HashSet<>(), seenSessions = new HashSet<>();
+            for (Map<String, Object> call : named("call_llm")) {
+                Map<String, Object> attrs = attributes(call), agent = agents.get(call.get("parentSpanId"));
+                String user = String.valueOf(attrs.get("user.id")), question = PROMPT + "-" + user;
+                seenUsers.add(user); seenSessions.add(attrs.get("session.id"));
+                // The agent span is the call's own by its parent, and ADK itself reports its user and its session.
+                assertEquals(user, agent.get("user.id"), callback + ": " + call);
+                assertEquals(attrs.get("session.id"), agent.get("session.id"), callback + ": " + call);
+                assertEquals(question, attrs.get("input.value"), callback + ": " + call);
+                assertEquals(question, attrs.get("gen_ai.input.messages.1.message.content"), callback + ": " + call);
+                boolean answered = callback.equals("answers") && Integer.parseInt(user.substring("user-".length())) % 2 == 1;
+                if (!answered) assertEquals(question, agent.get("input.value"), callback + ": " + call);
+                assertEquals(log.contains("ANSWERED=" + user + "\n"), answered, log);
+                assertEquals(answered ? null : "401", attrs.get("http.response.status_code") == null ? null : String.valueOf(attrs.get("http.response.status_code")), callback + ": " + call);
+                assertEquals(answered ? 1 : 2, ((Number) ((Map<?, ?>) call.get("status")).get("code")).intValue(), callback + ": " + call);
+                assertEquals(answered ? "SORRY-" + user.substring("user-".length()) : null, attrs.get("output.value"), callback + ": " + call);
+            }
+            assertEquals(calls, seenUsers.size(), callback); assertEquals(calls, seenSessions.size(), callback);
+        }
+    }
+
+    /** With the skip option on, a refused call through TracedLlm is the wrapper's to record, also when the application's callback wraps the error. */
+    @Test void aRefusedCallThroughTheWrapperIsNotRecordedTwice() throws Exception {
+        appClass = "ai.traceai.googleadk.AdkSharedErrorApp";
+        for (String callback : List.of("none", "throws", "wraps")) {
+            spans.clear();
+            run("wrapped", PROMPT, Map.of("FI_GOOGLE_ADK_SKIP_WRAPPED_CALLS", "true"), callback, "2");
+            assertEquals(List.of(), named("call_llm"), callback);
+            assertEquals(6, named("invoke_agent").size(), callback + ": " + spans);
+        }
     }
 
     /** Positive control: without the google-adk integration the wire capture records both generateContent requests. */

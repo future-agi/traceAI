@@ -240,10 +240,12 @@ describe("admission, fixed points, benign values and counts", () => {
     expect(capBase64Images(json, 0)).toBe(JSON.stringify({ value: expected, note: "keep" }));
   });
 
-  it("R22 oversize fallback precedes a huge caller image limit", () => {
-    expect(capBase64Images("x".repeat(SCAN + 1), Number.MAX_SAFE_INTEGER)).toBe(B);
+  it("R22 oversize text, JSON and images are replaced whole", () => {
+    expect(capBase64Images("x".repeat(SCAN + 1), Number.MAX_SAFE_INTEGER)).toBe("[image-redacted]");
     expect(capBase64Images("x".repeat(SCAN), Number.MAX_SAFE_INTEGER)).toBe("x".repeat(SCAN));
-    expect(capBase64Images('{"value":"' + "x".repeat(SCAN) + '"}', Number.MAX_SAFE_INTEGER)).toBe(B);
+    const bigJson = '{"value":"' + "x".repeat(SCAN) + '"}';
+    expect(capBase64Images(bigJson, Number.MAX_SAFE_INTEGER)).toBe("[image-redacted]");
+    expect(capBase64Images("data:image/png;base64," + "A".repeat(SCAN + 1), Number.MAX_SAFE_INTEGER)).toBe(B);
   });
 
   it("R23 the three-pass fixed point is not a passthrough depth limit", () => {

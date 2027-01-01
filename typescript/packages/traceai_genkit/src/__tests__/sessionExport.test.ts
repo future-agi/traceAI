@@ -54,6 +54,7 @@ it("the processor marks only Genkit spans: an application span's session id keep
     expect(finished).toHaveLength(1);
     const clean = privacyFilter().span(finished[0]);
     expect(clean.attributes["session.id"]).not.toBe("application-session-0099");
+    expect(JSON.stringify(clean.attributes)).not.toContain("application-session-0099");
   } finally { await provider.shutdown(); }
 });
 

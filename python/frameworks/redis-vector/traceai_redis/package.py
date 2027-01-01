@@ -1,1 +1,1 @@
-_instruments = ("redis >= 4.5.0",)
+_instruments = ("redis >= 5.0.0",)

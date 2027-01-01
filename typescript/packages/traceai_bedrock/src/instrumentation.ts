@@ -24,6 +24,7 @@ import {
   InvokeModelCommand,
   InvokeModelWithResponseStreamCommand,
   ConverseCommand,
+  ConverseStreamCommand,
   BedrockRuntimeClient,
   InvokeModelResponse,
   ConverseResponse,
@@ -32,6 +33,7 @@ import { extractInvokeModelRequestAttributes } from "./attributes/invoke-model-r
 import { extractInvokeModelResponseAttributes } from "./attributes/invoke-model-response-attributes";
 import { extractConverseRequestAttributes } from "./attributes/converse-request-attributes";
 import { extractConverseResponseAttributes } from "./attributes/converse-response-attributes";
+import { observeConverseEvents } from "./attributes/converse-stream-response-attributes";
 import { observeBedrockStream } from "./attributes/invoke-model-streaming-response-attributes";
 import { agentRequest, observeAgentCompletion } from "./agent-runtime";
 import {
@@ -234,6 +236,15 @@ export class BedrockInstrumentation extends InstrumentationBase {
             if (command?.constructor?.name === "ConverseCommand") {
               return instrumentation.handleConverseCommand(
                 command as ConverseCommand,
+                original,
+                this,
+                args,
+              );
+            }
+
+            if (command?.constructor?.name === "ConverseStreamCommand") {
+              return instrumentation.handleConverseStreamCommand(
+                command as ConverseStreamCommand,
                 original,
                 this,
                 args,
@@ -545,6 +556,70 @@ export class BedrockInstrumentation extends InstrumentationBase {
         span.setStatus({ code: SpanStatusCode.OK });
         span.end();
         return response;
+      },
+    );
+  }
+
+  /**
+   * Handles ConverseStream. The span covers the call and the whole event stream: it ends
+   * when the caller has read the stream, the stream fails or the caller stops reading.
+   */
+  private handleConverseStreamCommand(
+    command: ConverseStreamCommand,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    original: any,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    client: any,
+    args: unknown[],
+  ) {
+    const startedAt = performance.now();
+    const span = this.fiTracer.startSpan("bedrock.converse_stream", {
+      kind: SpanKind.INTERNAL,
+    });
+
+    const system = getSystemFromModelId(command.input.modelId ?? "");
+    setBasicSpanAttributes(span, system);
+    span.setAttributes(getAttributesFromContext(context.active()));
+    // Both commands take the same request fields.
+    extractConverseRequestAttributes({
+      span,
+      command: command as unknown as ConverseCommand,
+    });
+
+    return this.sendWithResponse(
+      original,
+      client,
+      args,
+      span,
+      (response: { stream?: AsyncIterable<unknown> }) => {
+        if (!response.stream) {
+          span.setStatus({ code: SpanStatusCode.OK });
+          span.end();
+          return response;
+        }
+        const stream = observeBedrockStream({
+          stream: response.stream,
+          span,
+          modelType: system,
+          startedAt,
+          events: observeConverseEvents({ span, traceConfig: this.traceConfig }),
+          onEnd: (cancelled) => {
+            try {
+              if (cancelled) span.addEvent("stream.cancelled");
+              else span.setStatus({ code: SpanStatusCode.OK });
+            } finally {
+              span.end();
+            }
+          },
+          onError: (error) => {
+            try {
+              recordBedrockError(span, error);
+            } finally {
+              span.end();
+            }
+          },
+        });
+        return { ...response, stream };
       },
     );
   }

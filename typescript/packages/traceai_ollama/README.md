@@ -207,7 +207,7 @@ async function streamChat(message: string) {
 Streamed chat and generation retain the native SDK's `abort()` method when it is
 available. Call `stream.abort()` to cancel one request, or `ollama.abort()` to
 cancel that client's active requests. Handle an abort rejection if a read is in
-progress. Ollama SDK 0.4.x does not expose transport cancellation.
+progress. Per-stream `stream.abort()` requires `ollama` >= 0.5.2; on `ollama` 0.4.6 through 0.5.1, use client-wide `ollama.abort()`. Releases before 0.4.6 have no `abort()`.
 
 Exiting a `for await` loop with `break`, calling the iterator's `return()`, or
 aborting closes the span with the output received so far. These cancellation
@@ -507,7 +507,7 @@ Ollama supports a wide variety of open-source models. Some popular ones include:
 ## Requirements
 
 - Node.js >= 18
-- ollama SDK (npm package)
+- ollama SDK (npm package) 0.4.0 or later
 - Ollama running locally or accessible via network
 
 ## Prerequisites
@@ -554,35 +554,9 @@ ollama pull nomic-embed-text
 OLLAMA_HOST=http://localhost:11434 pnpm test -- --testPathPattern=e2e
 ```
 
-## Integration with TraceAI Platform
+## Send traces to Future AGI
 
-```typescript
-import { OllamaInstrumentation } from "@traceai/ollama";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
-import { SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
-import { Resource } from "@opentelemetry/resources";
-
-const provider = new NodeTracerProvider({
-  resource: new Resource({
-    "service.name": "my-ollama-app",
-    "deployment.environment": "production",
-  }),
-});
-
-const exporter = new OTLPTraceExporter({
-  url: "https://api.traceai.com/v1/traces",
-  headers: {
-    Authorization: `Bearer ${process.env.TRACEAI_API_KEY}`,
-  },
-});
-
-provider.addSpanProcessor(new SimpleSpanProcessor(exporter));
-provider.register();
-
-const instrumentation = new OllamaInstrumentation();
-instrumentation.manuallyInstrument(require("ollama"));
-```
+Use `register()` from `@traceai/fi-core`, as in [With TraceAI Core](#with-traceai-core). It reads `FI_API_KEY` and `FI_SECRET_KEY` from the environment.
 
 ## Privacy & Local-First
 

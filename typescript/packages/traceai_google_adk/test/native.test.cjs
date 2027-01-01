@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const http = require('node:http');
 const { test } = require('node:test');
+const { promisify } = require('node:util');
 const { GoogleADKSpanExporter, configure } = require('../dist/src');
 const { trace } = require('@opentelemetry/api');
 const { BasicTracerProvider, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace-base');
@@ -134,11 +137,72 @@ test('non-ADK spans pass through unchanged and exporter lifecycle is forwarded',
   assert.equal(flushed, 1); assert.equal(stopped, 1);
 });
 
+test('the destination follows the environment unless an endpoint is passed', async () => {
+  const received = [];
+  const server = http.createServer((req, res) => {
+    received.push(`${req.headers.host}${req.url}`);
+    req.resume();
+    res.writeHead(200, {'content-type': 'application/json'}).end('{}');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const host = `127.0.0.1:${server.address().port}`;
+  const {port} = server.address();
+  // configure() installs global tracing once per process, so each case gets its own.
+  // Every host name resolves to this machine: nothing leaves it.
+  const send = (env, options = {}) => promisify(execFile)(process.execPath, ['-e', `
+    require('node:dns').lookup = (name, options, done) => options.all ? done(null, [{address: '127.0.0.1', family: 4}]) : done(null, '127.0.0.1', 4);
+    const provider = require(process.argv[1]).configure({projectName: 'app', apiKey: 'a', secretKey: 's', ...JSON.parse(process.argv[2])});
+    provider.getTracer('gcp.vertex.agent').startSpan('call_llm').end();
+    provider.shutdown().then(() => console.log('application finished'));
+  `, require.resolve('../dist/src'), JSON.stringify(options)], {env: {PATH: process.env.PATH, ...env}});
+  const delivered = async (env, options) => {
+    received.length = 0;
+    const {stdout, stderr} = await send(env, options);
+    assert.match(stdout, /application finished/);
+    return {received: [...received], stderr};
+  };
+  try {
+    const traces = `${host}/tracer/v1/traces`;
+    assert.deepEqual((await delivered({FI_BASE_URL: `http://${host}`})).received, [traces]);
+    assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9', FI_TRACES_URL: `http://${host}/`})).received, [traces]);
+    // A trace address may have a path of its own, or already be the full one.
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/behind/a/path/`})).received, [`${host}/behind/a/path/tracer/v1/traces`]);
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/tracer/v1/traces`})).received, [traces]);
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/v1/traces`})).received, [traces]);
+    assert.deepEqual((await delivered({FI_TRACES_URL: `http://${host}/otel/v1/traces/?tenant=a`})).received, [`${host}/otel/tracer/v1/traces?tenant=a`]);
+    assert.deepEqual((await delivered({FI_BASE_URL: 'http://127.0.0.1:9'}, {endpoint: `http://${host}/custom`})).received, [`${host}/custom`]);
+    // null and a blank endpoint count as not given.
+    for (const endpoint of [null, '', ' ']) {
+      assert.deepEqual((await delivered({FI_BASE_URL: `http://${host}`}, {endpoint})).received, [traces]);
+    }
+    // Private hosts over HTTP, as register() accepts them.
+    assert.deepEqual((await delivered({FI_BASE_URL: `http://collector:${port}`})).received, [`collector:${port}/tracer/v1/traces`]);
+    // A blank line in a .env file is not an address.
+    assert.deepEqual((await delivered({FI_TRACES_URL: ' ', FI_BASE_URL: '', FI_COLLECTOR_ENDPOINT: `http://${host}/full`})).received, [`${host}/full`]);
+    // A public host over HTTP needs the opt-in; without it nothing is sent and the application goes on.
+    const publicHost = {FI_BASE_URL: `http://collector.example.com:${port}`};
+    const refused = await delivered(publicHost);
+    assert.deepEqual(refused.received, []);
+    assert.match(refused.stderr, /No traces are exported: the address in FI_BASE_URL cannot be used/);
+    assert.match(refused.stderr, /set FI_ALLOW_INSECURE_HTTP=1\./);
+    assert.doesNotMatch(refused.stderr, /example\.com|allowInsecureHttp/);
+    assert.deepEqual((await delivered({...publicHost, FI_ALLOW_INSECURE_HTTP: '1'})).received, [`collector.example.com:${port}/tracer/v1/traces`]);
+    for (const [variable, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', 'https://'],
+      ['FI_BASE_URL', `http://made-up-user:made-up-password@${host}`]]) {
+      const invalid = await delivered({[variable]: address});
+      assert.deepEqual(invalid.received, []);
+      assert.equal(invalid.stderr.split(`the address in ${variable} cannot be used`).length, 2, invalid.stderr);
+      assert.doesNotMatch(invalid.stderr, /made-up/);
+    }
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('configuration validates inputs and refuses to replace an existing provider', async () => {
   const options = {projectName: 'synthetic', apiKey: 'synthetic', secretKey: 'synthetic'};
   assert.throws(() => configure({...options, projectName: ''}), /projectName/);
   assert.throws(() => configure({...options, apiKey: ''}), /FI_API_KEY/);
   assert.throws(() => configure({...options, endpoint: 'http://collector.example/traces'}), /HTTPS/);
+  assert.throws(() => configure({...options, endpoint: new URL('http://collector.example/traces')}), /HTTPS/);
   assert.throws(() => configure({...options, endpoint: 'https://user:password@collector.example/traces'}), /credentials/);
   const existing = new BasicTracerProvider();
   assert.equal(trace.setGlobalTracerProvider(existing), true);
@@ -343,4 +407,71 @@ test('reported cache reads are independent of content capture and never subtract
       assert(c.spans.every(s => s.attributes['gen_ai.usage.total_tokens'] === undefined));
     } finally { await c.provider.shutdown(); }
   }
+});
+
+// The attributes ADK 2.7.0 writes with OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY.
+const inputMessages = [{role: 'user', parts: [{content: 'PRIVATE_INPUT', type: 'text'}]}];
+const systemInstructions = [{content: 'PRIVATE_SYSTEM', type: 'text'}];
+const toolDefinitions = [{name: 'lookup', description: 'PRIVATE_TOOL', parameters: null, type: 'function'}];
+const outputMessages = [{role: 'assistant', parts: [{content: 'PRIVATE_OUTPUT', type: 'text'}], finish_reason: 'stop'}];
+const messageSpan = {
+  'gen_ai.operation.name': 'generate_content',
+  'gen_ai.request.model': 'gemini-test',
+  'gen_ai.provider.name': 'gcp.gemini',
+  'gen_ai.usage.input_tokens': 100,
+  'gen_ai.usage.output_tokens': 12,
+  'gen_ai.usage.reasoning.output_tokens': 5,
+  'gen_ai.usage.cache_read.input_tokens': 60,
+  'gen_ai.input.messages': JSON.stringify(inputMessages),
+  'gen_ai.system_instructions': JSON.stringify(systemInstructions),
+  'gen_ai.tool.definitions': JSON.stringify(toolDefinitions),
+  'gen_ai.output.messages': JSON.stringify(outputMessages),
+};
+const toolSpan = {
+  'gen_ai.operation.name': 'execute_tool',
+  'gen_ai.tool.name': 'lookup',
+  'gen_ai.tool.call.arguments': '{"city":"PRIVATE_CITY"}',
+  'gen_ai.tool.call.result': '{"weather":"PRIVATE_WEATHER"}',
+};
+
+test('ADK message attributes map to input and output only with content opt-in', async () => {
+  for (const captureContent of [false, true]) {
+    const c = collect({captureContent});
+    try {
+      c.tracer.startSpan('generate_content gemini-test', {attributes: messageSpan}).end();
+      c.tracer.startSpan('execute_tool lookup', {attributes: toolSpan}).end();
+      await c.provider.forceFlush();
+      const [model, tool] = c.spans.map(s => s.attributes);
+      assert.equal(model['fi.span.kind'], 'LLM');
+      assert.equal(model['gen_ai.provider.name'], 'gcp.gemini');
+      assert.equal(model['gen_ai.usage.input_tokens'], 100);
+      assert.equal(model['gen_ai.usage.output_tokens'], 12);
+      assert.equal(model['gen_ai.usage.output_tokens.reasoning'], 5);
+      assert.equal(model['gen_ai.usage.cache_read_tokens'], 60);
+      assert.equal(model['gen_ai.usage.total_tokens'], undefined);
+      if (!captureContent) {
+        assert(!JSON.stringify([model, tool]).includes('PRIVATE_'));
+        continue;
+      }
+      assert.deepEqual(JSON.parse(model['input.value']), {
+        messages: inputMessages, system_instructions: systemInstructions, tool_definitions: toolDefinitions,
+      });
+      assert.deepEqual(JSON.parse(model['output.value']), outputMessages);
+      assert.equal(model['input.mime_type'], 'application/json');
+      assert.equal(model['gen_ai.input.messages'], undefined);
+      assert.equal(tool['input.value'], toolSpan['gen_ai.tool.call.arguments']);
+      assert.equal(tool['output.value'], toolSpan['gen_ai.tool.call.result']);
+    } finally { await c.provider.shutdown(); }
+  }
+});
+
+test('tool definitions without messages are not reported as model input', async () => {
+  const c = collect({captureContent: true});
+  try {
+    c.tracer.startSpan('generate_content gemini-test', {attributes: {
+      'gen_ai.request.model': 'gemini-test', 'gen_ai.tool.definitions': JSON.stringify(toolDefinitions),
+    }}).end();
+    await c.provider.forceFlush();
+    assert.equal(c.spans[0].attributes['input.value'], undefined);
+  } finally { await c.provider.shutdown(); }
 });

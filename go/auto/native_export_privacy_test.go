@@ -60,6 +60,7 @@ func s6Attribute(value any) attribute.Value {
 // Exercise the native OTel adapter, not only the JSON/reference-facing helper.
 // attrs is the identical export path for spans, resources, events, links, scopes.
 func TestNativeExportPrivacyFixtures(t *testing.T) {
+	t.Cleanup(wire.SetTextRule(true))
 	data, err := os.ReadFile("internal/wire/privacy-fixtures.json")
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +74,8 @@ func TestNativeExportPrivacyFixtures(t *testing.T) {
 				Siblings   map[string]any
 				Secrets    []string `json:"known_secrets"`
 			}
-			Expected any
+			Expected           any
+			ExpectedByLanguage map[string]any `json:"expected_by_language"`
 		}
 	}
 	if err = json.Unmarshal(data, &bundle); err != nil {
@@ -96,7 +98,9 @@ func TestNativeExportPrivacyFixtures(t *testing.T) {
 				attrs = append(attrs, attribute.KeyValue{Key: attribute.Key(name), Value: s6Attribute(value)})
 			}
 			before := fmt.Sprint(attrs)
-			clean := s.attrs(attrs, false, 0, 0)
+			walked := s.attrs(attrs, false, 0, 0)
+			// The production emitter: the fixture's snapshot and the span budget.
+			clean := s.emitter().attrs(walked)
 			if fmt.Sprint(attrs) != before {
 				t.Fatal("mutated host-owned attributes")
 			}
@@ -107,8 +111,12 @@ func TestNativeExportPrivacyFixtures(t *testing.T) {
 					break
 				}
 			}
-			if !reflect.DeepEqual(got, fixture.Expected) {
-				t.Fatalf("got %#v; want %#v", got, fixture.Expected)
+			expected := fixture.Expected
+			if override, ok := fixture.ExpectedByLanguage["go"]; ok {
+				expected = override
+			}
+			if !reflect.DeepEqual(got, expected) {
+				t.Fatalf("got %#v; want %#v", got, expected)
 			}
 		})
 	}

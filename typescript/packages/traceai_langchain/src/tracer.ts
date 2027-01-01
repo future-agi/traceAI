@@ -24,7 +24,7 @@ import {
   safelyFormatToolCalls,
   safelyGetFISpanKindFromRunType,
 } from "./utils";
-import { FITracer, getErrorMessage } from "@traceai/fi-core";
+import { FITracer, getErrorMessage, getMetadata } from "@traceai/fi-core";
 import { isStreamCancelled, registerStreamRun } from "./streamLifecycle";
 
 type RunWithSpan = {
@@ -33,6 +33,8 @@ type RunWithSpan = {
   unregisterStream: () => void;
   startedAt: number;
   firstTokenRecorded: boolean;
+  /** Metadata the application set on the context in which the run started */
+  contextMetadata: Record<string, unknown> | undefined;
 };
 
 /**
@@ -265,6 +267,7 @@ export class LangChainTracer extends BaseTracer {
 
     const runWithSpan: RunWithSpan = {
       run, span, unregisterStream: () => {}, startedAt: performance.now(), firstTokenRecorded: false,
+      contextMetadata: getMetadata(activeContext),
     };
     this.runs[run.id] = runWithSpan;
     runWithSpan.unregisterStream = registerStreamRun(run.id, async () => {
@@ -329,7 +332,7 @@ export class LangChainTracer extends BaseTracer {
         ...safelyFormatFunctionCalls(run.outputs),
         ...safelyFormatToolCalls(run),
       } : {}),
-      ...safelyFormatMetadata(run),
+      ...safelyFormatMetadata(run, runWithSpan.contextMetadata),
       ...safelyFormatSessionId(run),
     });
     if (attributes != null) {

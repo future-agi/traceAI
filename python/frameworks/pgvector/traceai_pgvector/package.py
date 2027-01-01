@@ -1,3 +1,2 @@
-# Note: Supports both psycopg2-binary and psycopg (v3)
-# At least one of them must be installed
+# Works with psycopg2-binary and psycopg (version 3), whichever is installed.
 _instruments = ("pgvector >= 0.2.0",)

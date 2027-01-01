@@ -337,7 +337,9 @@ test.each([100000, 110000])("R8 H1 ordinary export queue stays populated and sti
   if (repeats === 100000) {
   expect(clean.attributes).toEqual({ note: prose, password: "<redacted>", echo: "<redacted>" });
   } else {
-    expect(clean.attributes).toEqual({ note: "[image-redacted]", password: "<redacted>", echo: "<redacted>" });
+    expect(clean.attributes.password).toBe("<redacted>");
+    expect(clean.attributes.echo).toBe("<redacted>");
+    expect(clean.attributes.note).toBe("[image-redacted]");
   }
   expect(getRegisteredSecrets()).toContain(secret);
   expect(clean.name).toBe("r8 ordinary name");

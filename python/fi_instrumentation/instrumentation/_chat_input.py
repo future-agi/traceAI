@@ -10,7 +10,7 @@ import json
 import math
 from typing import TYPE_CHECKING, Any, Optional
 
-from .pii_redaction import redact_pii_in_string
+from .pii_redaction import redact_pii_in_string, redact_secrets_in_string
 
 if TYPE_CHECKING:
     from .config import TraceConfig
@@ -98,6 +98,18 @@ def _content(value: Any, config: "TraceConfig") -> Any:
                 if detail is not None:
                     reference["detail"] = detail
                 result.append({"type": kind, "image_url": reference})
+        # Speech carries what text and images can carry, and no redaction rule can
+        # read it. A recording is kept only while none of these settings is on.
+        elif kind == "input_audio" and not (
+            config.hide_input_text or config.hide_input_images or config.pii_redaction
+        ):
+            audio = part.get("input_audio")
+            if not _object(audio):
+                raise ValueError("invalid audio content")
+            data, fmt = audio.get("data"), audio.get("format")
+            if type(data) is not str or type(fmt) is not str:
+                raise ValueError("invalid audio content")
+            result.append({"type": kind, "input_audio": {"data": data, "format": fmt}})
         else:
             # Never trust a caller-supplied modality label we do not understand.
             result.append(_REDACTED)
@@ -142,15 +154,16 @@ def _parameters(payload: dict, config: "TraceConfig", budget: list) -> dict:
     return result
 
 
-def _redact_validated_leaves(value: Any) -> Any:
+def _redact_validated_leaves(value: Any, *, secrets_only: bool = False) -> Any:
     """Scan only the validated, detached built-ins, before JSON/str escaping."""
+    fn = redact_secrets_in_string if secrets_only else redact_pii_in_string
     if type(value) is str:
-        return redact_pii_in_string(value)
+        return fn(value)
     if type(value) is list:
-        return [_redact_validated_leaves(item) for item in value]
+        return [_redact_validated_leaves(item, secrets_only=secrets_only) for item in value]
     if type(value) is dict:
         # Keys (e.g. JSON-schema property names) are escaped by json.dumps too.
-        return {redact_pii_in_string(key): _redact_validated_leaves(item) for key, item in value.items()}
+        return {fn(key): _redact_validated_leaves(item, secrets_only=secrets_only) for key, item in value.items()}
     return value
 
 
@@ -166,6 +179,8 @@ class ChatInput:
     serializing. This is NOT an assertion that input was sanitized by a caller.
     Opaque strings and lazy values passed to TraceConfig.mask retain their old
     fail-closed behavior. Outputs and arbitrary attribute aliases are unsupported.
+
+    A payload that is a list holds the messages alone, and is recorded as a list.
     """
 
     __slots__ = ("_payload",)
@@ -174,13 +189,16 @@ class ChatInput:
         # Do not inspect even passive data before the whole-input policy runs.
         self._payload = payload
 
-    def masked(self, config: "TraceConfig") -> Optional[dict]:
+    def masked(self, config: "TraceConfig") -> Any:
         """Return a fresh, policy-filtered built-in copy, or None (fail closed)."""
         if config.hide_inputs or config.hide_input_messages:
             return None
         try:
             # Validate again even when the slot was forged or changed by caller.
             payload = object.__getattribute__(self, "_payload")
+            if type(payload) is list:
+                request = ChatInput({"model": "", "messages": payload}).masked(config)
+                return None if request is None else request["messages"]
             if not _object(payload) or type(payload.get("model")) is not str:
                 return None
             result = {"model": payload["model"]}
@@ -206,7 +224,11 @@ class ChatInput:
                                          else _passive(message[key], budget))
                     result["messages"].append(copy)
             result.update(_parameters(payload, config, budget))
-            return _redact_validated_leaves(result) if config.pii_redaction else result
+            if config.pii_redaction:
+                return _redact_validated_leaves(result)
+            if config.secret_redaction:
+                return _redact_validated_leaves(result, secrets_only=True)
+            return result
         except (AttributeError, ValueError, RecursionError):
             return None
 
@@ -224,7 +246,11 @@ class ChatInput:
             if not _object(payload):
                 return None
             result = _parameters(payload, config, [10000])
-            return _redact_validated_leaves(result) if config.pii_redaction else result
+            if config.pii_redaction:
+                return _redact_validated_leaves(result)
+            if config.secret_redaction:
+                return _redact_validated_leaves(result, secrets_only=True)
+            return result
         except (AttributeError, ValueError, RecursionError):
             return None
 

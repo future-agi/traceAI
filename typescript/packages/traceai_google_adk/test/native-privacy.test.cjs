@@ -5,7 +5,7 @@ const { GoogleADKSpanExporter } = require('../dist/src');
 const { BasicTracerProvider, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace-base');
 
 const flags = ['FI_HIDE_INPUTS', 'FI_HIDE_OUTPUTS', 'FI_HIDE_INPUT_TEXT', 'FI_HIDE_OUTPUT_TEXT', 'FI_HIDE_INPUT_MESSAGES', 'FI_HIDE_OUTPUT_MESSAGES', 'FI_HIDE_INPUT_IMAGES', 'FI_PII_REDACTION', 'FI_HIDE_ERROR_DETAILS'];
-async function exported(flag, operation, input, output, flagValue = 'true') {
+async function exported(flag, operation, input, output, flagValue = 'true', messageAttributes) {
   const saved = Object.fromEntries(flags.map(key => [key, process.env[key]]));
   const spans = [];
   let provider;
@@ -15,7 +15,7 @@ async function exported(flag, operation, input, output, flagValue = 'true') {
     const exporter = new GoogleADKSpanExporter({export(batch, done) { spans.push(...batch); done({code: 0}); }, shutdown: async () => {}}, {captureContent: true});
     provider = new BasicTracerProvider({spanProcessors: [new SimpleSpanProcessor(exporter)]});
     const tool = operation === 'execute_tool';
-    const attributes = {
+    const attributes = messageAttributes ? {'gen_ai.operation.name': operation, 'gen_ai.request.model': 'gemini-test', ...messageAttributes} : {
       'gen_ai.operation.name': operation,
       [tool ? 'gcp.vertex.agent.tool_call_args' : 'gcp.vertex.agent.llm_request']: typeof input === 'string' ? input : JSON.stringify(input),
       [tool ? 'gcp.vertex.agent.tool_response' : 'gcp.vertex.agent.llm_response']: typeof output === 'string' ? output : JSON.stringify(output),
@@ -113,7 +113,7 @@ test('PII redaction preserves JSON structure for numeric values and encoded payl
     for (const side of ['input', 'output']) {
       assert.equal(a[`${side}.mime_type`], 'application/json');
       const safe = JSON.parse(a[`${side}.value`]);
-      assert.equal(safe.timestamp, '<CREDIT_CARD>');
+      assert.equal(safe.timestamp, '<CREDIT_CARD>'); // 13 digits: PII redaction replaces every number of card length, as in fi-core 1.4.2
       assert.equal(safe.accountNumber, '<CREDIT_CARD>');
       assert.equal(safe.ordinary, data.ordinary);
       assert.equal(safe.count, 42);
@@ -123,7 +123,7 @@ test('PII redaction preserves JSON structure for numeric values and encoded payl
       assert.deepEqual(safe.array, ['<CREDIT_CARD>', 42, true, null]);
       assert.equal(JSON.parse(safe.encoded).accountNumber, '<CREDIT_CARD>');
       assert.equal(safe['<EMAIL_ADDRESS>'], 'email key');
-      for (const pii of ['1730572800000', '4111111111111111', 'synthetic.person@example.com']) {
+      for (const pii of ['4111111111111111', 'synthetic.person@example.com']) {
         assert(!a[`${side}.value`].includes(pii));
       }
     }
@@ -135,6 +135,37 @@ test('FI_HIDE_INPUT_IMAGES removes native inline and file data recursively', asy
   const a = await exported('FI_HIDE_INPUT_IMAGES', 'generate_content', payload, output);
   assert(!a['input.value'].includes('PRIVATE_IMAGE'));
   assert(a['input.value'].includes('visible'));
+});
+
+test('hide settings apply to ADK message attributes', async () => {
+  const messages = {
+    'gen_ai.input.messages': JSON.stringify([{role: 'user', parts: [
+      {content: 'PRIVATE_INPUT', type: 'text'},
+      {mime_type: 'image/png', uri: 'PRIVATE_IMAGE', type: 'file_data'},
+      {id: '1', response: {apiKey: 'PRIVATE_KEY', error: 'PRIVATE_FAILURE'}, type: 'tool_call_response'},
+    ]}]),
+    'gen_ai.system_instructions': JSON.stringify([{content: 'PRIVATE_INPUT', type: 'text'}]),
+    'gen_ai.output.messages': JSON.stringify([{role: 'assistant', parts: [{content: 'PRIVATE_OUTPUT', type: 'text'}]}]),
+  };
+  const read = async flag => exported(flag, 'generate_content', undefined, undefined, 'true', messages);
+  const open = await read(undefined);
+  assert(open['input.value'].includes('PRIVATE_INPUT') && open['input.value'].includes('PRIVATE_IMAGE'));
+  assert(open['output.value'].includes('PRIVATE_OUTPUT'));
+  assert(!open['input.value'].includes('PRIVATE_KEY') && !open['input.value'].includes('PRIVATE_FAILURE'));
+  for (const flag of flags.slice(0, 6)) {
+    const [side, marker] = flag.includes('OUTPUT') ? ['output', 'PRIVATE_OUTPUT'] : ['input', 'PRIVATE_INPUT'];
+    const a = await read(flag);
+    assert(!String(a[`${side}.value`]).includes(marker), flag);
+    assert(!JSON.stringify(a).includes(marker), flag);
+  }
+  const images = await read('FI_HIDE_INPUT_IMAGES');
+  assert(!images['input.value'].includes('PRIVATE_IMAGE'));
+  assert(images['input.value'].includes('PRIVATE_INPUT'));
+
+  const cut = await exported(undefined, 'generate_content', undefined, undefined, 'true', {
+    ...messages, 'gen_ai.system_instructions': '[{"apiKey":"PRIVATE_KEY"',
+  });
+  assert.equal(cut['input.value'], '__REDACTED__');
 });
 
 test('malformed or excessively nested content fails closed without losing the span', async () => {

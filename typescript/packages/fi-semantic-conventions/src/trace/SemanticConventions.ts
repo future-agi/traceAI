@@ -682,6 +682,40 @@ export const SemanticAttributePrefixes = {
   export const GEN_AI_AGENT_ID = "gen_ai.agent.id" as const;
   export const ERROR_TYPE = "error.type" as const;
 
+  /** Values of fi.skill.load.via: the boundary that observed a skill.load. */
+  export const SkillLoadVia = {
+    SDK_READ_FILE: "sdk.read_file",
+    SDK_READ_ALL: "sdk.read_all",
+    CONTEXT_READ: "context.read",
+    DEEPAGENTS_READ: "deepagents.read",
+    EXPLICIT: "explicit",
+    LOCK: "lock",
+    /** A coding-agent host read a managed skill file, recognised by the host integration. */
+    HOST_CLAUDE_CODE: "host.claude-code",
+    HOST_CODEX: "host.codex",
+  } as const;
+
+  /** Values of fi.skill.load.evidence: how strongly a skill.load shows delivery. */
+  export const SkillLoadEvidence = {
+    /** The SDK handed the bytes to the caller. */
+    DELIVERED: "delivered",
+    /** An agent read the installed, digest-verified bytes itself. */
+    AGENT_READ: "agent_read",
+    /** The caller declared the skill; nothing was read at this boundary. */
+    DECLARED: "declared",
+  } as const;
+
+  /** Values of error.type on a failed skill.load. */
+  export const SkillLoadErrorType = {
+    INTEGRITY: "integrity",
+    AUTHORIZATION: "authorization",
+    LEASE: "lease",
+    NOT_FOUND: "not_found",
+    OTHER: "other",
+    /** The installed files no longer match the version that was installed. */
+    LOCAL_MODIFICATION: "local_modification",
+  } as const;
+
   export const SemanticConventions = {
     FI_SKILL_ID,
     FI_SKILL_NAME,

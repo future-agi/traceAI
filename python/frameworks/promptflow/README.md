@@ -9,9 +9,11 @@ pip install traceAI-promptflow
 
 ```python
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_promptflow import PromptflowInstrumentor
 
-PromptflowInstrumentor().instrument(tracer_provider=register(project_name="my-project"))
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="my-project")
+PromptflowInstrumentor().instrument(tracer_provider=trace_provider)
 
 # then run flows or call @trace functions as usual
 ```

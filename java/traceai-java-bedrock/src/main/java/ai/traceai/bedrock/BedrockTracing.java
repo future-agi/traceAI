@@ -3,6 +3,7 @@ package ai.traceai.bedrock;
 import ai.traceai.FISpanKind;
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
+import ai.traceai.privacy.RequestFields;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
@@ -310,6 +311,7 @@ final class BedrockTracing {
 
     private void setJson(Span span, String key, JsonElement value) {
         String json = value.toString();
+        if (SemanticConventions.RAW_INPUT.equals(key) || SemanticConventions.RAW_OUTPUT.equals(key)) json = RequestFields.withoutCredentials(json);
         // Keep attributes valid JSON even when a large tool payload exceeds the limit.
         String bounded = json.length() <= 32000 ? json : "{\"omitted\":true,\"reason\":\"size_limit\"}";
         // Apply the hide settings (including the message flags) to the content keys written here.

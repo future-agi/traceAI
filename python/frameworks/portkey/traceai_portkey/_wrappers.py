@@ -3,7 +3,17 @@ from abc import ABC
 from contextlib import contextmanager
 from enum import Enum
 from inspect import Signature, signature
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Tuple
+from typing import (
+    Any,
+    Callable,
+    ContextManager,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Tuple,
+)
 
 import opentelemetry.context as context_api
 from opentelemetry import trace as trace_api
@@ -11,14 +21,17 @@ from opentelemetry.trace import INVALID_SPAN
 from opentelemetry.util.types import AttributeValue
 
 from fi_instrumentation import get_attributes_from_context
+from traceai_portkey._parameters import recorded_parameters, without_content
 from traceai_portkey._request_attributes_extractor import (
     _RequestAttributesExtractor,
 )
 from traceai_portkey._response_attributes_extractor import (
     _ResponseAttributesExtractor,
 )
+from traceai_portkey._recorded import is_recorded, recorded_request
 from traceai_portkey._utils import _finish_tracing
 from traceai_portkey._with_span import _WithSpan
+from traceai_portkey._stream import _Stream, _AsyncStream
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -31,7 +44,9 @@ def _flatten(mapping: Mapping[str, Any]) -> Iterator[Tuple[str, AttributeValue]]
         if isinstance(value, Mapping):
             for sub_key, sub_value in _flatten(value):
                 yield f"{key}.{sub_key}", sub_value
-        elif isinstance(value, List) and any(isinstance(item, Mapping) for item in value):
+        elif isinstance(value, List) and any(
+            isinstance(item, Mapping) for item in value
+        ):
             for index, sub_mapping in enumerate(value):
                 for sub_key, sub_value in _flatten(sub_mapping):
                     yield f"{key}.{index}.{sub_key}", sub_value
@@ -61,7 +76,9 @@ class _WithTracer(ABC):
         # ensure that the most important "attributes" are added last and are not
         # dropped.
         try:
-            span = self._tracer.start_span(name=span_name, attributes=dict(extra_attributes))
+            span = self._tracer.start_span(
+                name=span_name, attributes=dict(extra_attributes)
+            )
         except Exception:
             span = INVALID_SPAN
         with trace_api.use_span(
@@ -94,6 +111,64 @@ class _CompletionsWrapper(_WithTracer):
         self._request_extractor = _RequestAttributesExtractor()
         self._response_extractor = _ResponseAttributesExtractor()
 
+    def _start(self, wrapped, args, kwargs) -> ContextManager[_WithSpan]:
+        try:
+            parameters = dict(signature(wrapped).bind(*args, **kwargs).arguments)
+            parameters.update(parameters.pop("kwargs", {}))
+        except (TypeError, ValueError):
+            parameters = dict(kwargs)
+        try:
+            parameters = recorded_parameters(parameters)
+            attributes = dict(
+                self._request_extractor.get_attributes_from_request(parameters)
+            )
+            config = getattr(self._tracer, "_self_config", None)
+            if getattr(config, "hide_input_text", False) or getattr(
+                config, "hide_input_messages", False
+            ):
+                parameters = without_content(parameters)
+            extra = dict(
+                self._request_extractor.get_extra_attributes_from_request(parameters)
+            )
+        except Exception as error:
+            logger.warning(
+                "Failed to extract Portkey request attributes (%s)",
+                type(error).__name__,
+            )
+            attributes, extra = {}, {}
+        return self._start_as_current_span(
+            span_name="Completions",
+            attributes=attributes,
+            context_attributes=get_attributes_from_context(),
+            extra_attributes=extra,
+        )
+
+    def _finish(self, span: _WithSpan, response: Any, status: trace_api.Status) -> None:
+        _finish_tracing(
+            with_span=span,
+            attributes=self._response_extractor.get_attributes(response),
+            extra_attributes=self._response_extractor.get_extra_attributes(
+                response, {}
+            ),
+            status=status,
+        )
+
+    def _error(self, span: _WithSpan, exception: BaseException) -> None:
+        span.record_exception(exception)
+        span.finish_tracing(
+            status=trace_api.Status(
+                trace_api.StatusCode.ERROR, f"{type(exception).__name__}: {exception}"
+            )
+        )
+
+    def _response(self, span: _WithSpan, response: Any) -> Any:
+        if hasattr(response, "__anext__"):
+            return _AsyncStream(response, span, self._finish)
+        if hasattr(response, "__next__"):
+            return _Stream(response, span, self._finish)
+        self._finish(span, response, trace_api.Status(trace_api.StatusCode.OK))
+        return response
+
     def __call__(
         self,
         wrapped: Callable[..., Any],
@@ -101,47 +176,39 @@ class _CompletionsWrapper(_WithTracer):
         args: Tuple[Any, ...],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if (
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+            or is_recorded()
+        ):
             return wrapped(*args, **kwargs)
-
-        # Prepare invocation parameters by merging args and kwargs
-        invocation_parameters = {**kwargs}
-        for arg in args:
-            if isinstance(arg, dict):
-                invocation_parameters.update(arg)
-
-        request_parameters = _parse_args(signature(wrapped), *args, **kwargs)
-        span_name = "Completions"
-        with self._start_as_current_span(
-            span_name=span_name,
-            attributes=self._request_extractor.get_attributes_from_request(request_parameters),
-            context_attributes=get_attributes_from_context(),
-            extra_attributes=self._request_extractor.get_extra_attributes_from_request(
-                request_parameters
-            ),
-        ) as span:
+        with self._start(wrapped, args, kwargs) as span:
             try:
-                response = wrapped(*args, **kwargs)
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
+                with recorded_request():
+                    response = wrapped(*args, **kwargs)
+            except BaseException as exception:
+                self._error(span, exception)
                 raise
+            return self._response(span, response)
+
+
+class _AsyncCompletionsWrapper(_CompletionsWrapper):
+    async def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: Tuple[Any, ...],
+        kwargs: Mapping[str, Any],
+    ) -> Any:
+        if (
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+            or is_recorded()
+        ):
+            return await wrapped(*args, **kwargs)
+        with self._start(wrapped, args, kwargs) as span:
             try:
-                _finish_tracing(
-                    with_span=span,
-                    attributes=self._response_extractor.get_attributes(response),
-                    extra_attributes=self._response_extractor.get_extra_attributes(
-                        response=response,
-                        request_parameters=request_parameters,
-                    ),
-                    status=trace_api.Status(status_code=trace_api.StatusCode.OK),
-                )
-            except Exception:
-                logger.exception(f"Failed to finalize response of type {type(response)}")
-                span.finish_tracing()
-            finally:
-                return response
+                with recorded_request():
+                    response = await wrapped(*args, **kwargs)
+            except BaseException as exception:
+                self._error(span, exception)
+                raise
+            return self._response(span, response)

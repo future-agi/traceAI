@@ -26,7 +26,7 @@ import {
   TokenCountAttributes,
   ToolAttributes,
 } from "./types";
-import { withSafety } from "@traceai/fi-core";
+import { withoutMcpCredentials, withSafety } from "@traceai/fi-core";
 
 export const RETRIEVAL_DOCUMENTS =
   `${SemanticAttributePrefixes.retrieval}.${RetrievalAttributePostfixes.documents}` as const;
@@ -492,9 +492,10 @@ function formatLLMParams(
     return null;
   }
   const fiParams: LLMParameterAttributes = {};
+  const invocationParams = withoutMcpCredentials(runExtra.invocation_params);
 
   fiParams[SemanticConventions.LLM_INVOCATION_PARAMETERS] =
-    safelyJSONStringify(runExtra.invocation_params) ?? undefined;
+    safelyJSONStringify(invocationParams) ?? undefined;
 
   if (isString(runExtra.invocation_params.model_name)) {
     fiParams[SemanticConventions.LLM_MODEL_NAME] =
@@ -505,7 +506,7 @@ function formatLLMParams(
   }
 
   // add tool json schema if present in the invocation params
-  const tools = runExtra.invocation_params.tools;
+  const tools = invocationParams.tools;
   if (Array.isArray(tools) && tools.length > 0) {
     fiParams[SemanticConventions.LLM_TOOLS] = safelyJSONStringify(tools) ?? undefined;
   }
@@ -746,14 +747,19 @@ function formatToolCalls(run: Run) {
 /**
  * Formats the metadata of a langchain run into FI attributes.
  * @param run - The langchain run to extract the metadata from
+ * @param contextMetadata - The metadata the application set on the context (`setMetadata`,
+ * `setAttributes`). It is kept next to the run's own, which wins for a key in both.
  * @returns The FI attributes for the metadata
  */
-function formatMetadata(run: Run) {
+function formatMetadata(run: Run, contextMetadata?: Record<string, unknown>) {
   if (!isObject(run.extra) || !isObject(run.extra.metadata)) {
     return null;
   }
   return {
-    [SemanticConventions.METADATA]: safelyJSONStringify(run.extra.metadata),
+    [SemanticConventions.METADATA]: safelyJSONStringify({
+      ...contextMetadata,
+      ...run.extra.metadata,
+    }),
   };
 }
 

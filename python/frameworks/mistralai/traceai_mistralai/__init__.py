@@ -91,8 +91,8 @@ class MistralAIInstrumentor(BaseInstrumentor):  # type: ignore
         self._original_parse_methods = ()
         if hasattr(Chat, "parse") and hasattr(Chat, "parse_async"):
             self._original_parse_methods = (Chat.parse, Chat.parse_async)
-            wrap_function_wrapper(module="mistralai.chat", name="Chat.parse", wrapper=_sync_parse)
-            wrap_function_wrapper(module="mistralai.chat", name="Chat.parse_async", wrapper=_async_parse)
+            wrap_function_wrapper("mistralai.chat", "Chat.parse", _sync_parse)
+            wrap_function_wrapper("mistralai.chat", "Chat.parse_async", _async_parse)
         self._original_sync_chat_method = Chat.complete
         self._original_sync_stream_chat_method = Chat.stream
         self._original_async_chat_method = Chat.complete_async
@@ -102,57 +102,57 @@ class MistralAIInstrumentor(BaseInstrumentor):  # type: ignore
         self._original_async_agent_method = Agents.complete_async
         self._original_async_stream_agent_method = Agents.stream_async
         wrap_function_wrapper(
-            module="mistralai.chat",
-            name="Chat.complete",
-            wrapper=_SyncChatWrapper("MistralClient.chat", self._tracer, mistralai),
+            "mistralai.chat",
+            "Chat.complete",
+            _SyncChatWrapper("MistralClient.chat", self._tracer, mistralai),
         )
 
         wrap_function_wrapper(
-            module="mistralai.chat",
-            name="Chat.stream",
-            wrapper=_SyncChatWrapper("MistralClient.chat", self._tracer, mistralai),
+            "mistralai.chat",
+            "Chat.stream",
+            _SyncChatWrapper("MistralClient.chat", self._tracer, mistralai),
         )
 
         wrap_function_wrapper(
-            module="mistralai.chat",
-            name="Chat.complete_async",
-            wrapper=_AsyncChatWrapper(
+            "mistralai.chat",
+            "Chat.complete_async",
+            _AsyncChatWrapper(
                 "MistralAsyncClient.chat", self._tracer, mistralai
             ),
         )
 
         wrap_function_wrapper(
-            module="mistralai.chat",
-            name="Chat.stream_async",
-            wrapper=_AsyncStreamChatWrapper(
+            "mistralai.chat",
+            "Chat.stream_async",
+            _AsyncStreamChatWrapper(
                 "MistralAsyncClient.chat", self._tracer, mistralai
             ),
         )
 
         wrap_function_wrapper(
-            module="mistralai.agents",
-            name="Agents.complete",
-            wrapper=_SyncChatWrapper("MistralClient.agents", self._tracer, mistralai),
+            "mistralai.agents",
+            "Agents.complete",
+            _SyncChatWrapper("MistralClient.agents", self._tracer, mistralai),
         )
 
         wrap_function_wrapper(
-            module="mistralai.agents",
-            name="Agents.stream",
-            wrapper=_SyncChatWrapper("MistralClient.agents", self._tracer, mistralai),
+            "mistralai.agents",
+            "Agents.stream",
+            _SyncChatWrapper("MistralClient.agents", self._tracer, mistralai),
         )
 
         wrap_function_wrapper(
-            module="mistralai.agents",
-            name="Agents.complete_async",
-            wrapper=_AsyncChatWrapper(
+            "mistralai.agents",
+            "Agents.complete_async",
+            _AsyncChatWrapper(
                 "MistralAsyncClient.agents", self._tracer, mistralai
             ),
         )
 
         wrap_function_wrapper(
-            module="mistralai.agents",
-            name="Agents.stream_async",
-            wrapper=_AsyncStreamChatWrapper(
+            "mistralai.agents",
+            "Agents.stream_async",
+            _AsyncStreamChatWrapper(
                 "MistralAsyncClient.agents", self._tracer, mistralai
             ),
         )
@@ -166,16 +166,16 @@ class MistralAIInstrumentor(BaseInstrumentor):  # type: ignore
         )
         self._embedding_methods = (Embeddings.create, Embeddings.create_async)
         wrap_function_wrapper(
-            module="mistralai.embeddings",
-            name="Embeddings.create",
-            wrapper=_EmbeddingWrapper(
+            "mistralai.embeddings",
+            "Embeddings.create",
+            _EmbeddingWrapper(
                 "MistralClient.embeddings", embedding_tracer, mistralai
             ),
         )
         wrap_function_wrapper(
-            module="mistralai.embeddings",
-            name="Embeddings.create_async",
-            wrapper=_AsyncEmbeddingWrapper(
+            "mistralai.embeddings",
+            "Embeddings.create_async",
+            _AsyncEmbeddingWrapper(
                 "MistralAsyncClient.embeddings", embedding_tracer, mistralai
             ),
         )

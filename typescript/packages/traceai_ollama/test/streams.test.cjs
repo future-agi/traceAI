@@ -72,7 +72,7 @@ async function skipUnsupportedAbort(t, result) {
   await result.return();
   // Node 22 does not run afterEach after a runtime t.skip().
   await teardown();
-  t.skip('SDK 0.4 has no abort support');
+  t.skip('SDK stream has no per-stream abort() (added in ollama 0.5.2)');
 }
 
 let mode;
@@ -101,6 +101,7 @@ function fakeFetch(url, options) {
     const send = chunk => c.enqueue(new TextEncoder().encode(JSON.stringify(chunk) + '\n'));
     send(chunks[0]);
     if (mode === 'error') { send({ error: sentinel }); close(); }
+    else if (mode === 'upstream-abort') { closed = true; c.error(Object.assign(new Error('upstream aborted'), { name: 'AbortError' })); }
     else if (mode !== 'pending') { chunks.slice(1).forEach(send); close(); }
   } });
   signal?.addEventListener('abort', () => {
@@ -150,11 +151,14 @@ for (const method of ['chat', 'generate']) {
     }
   });
   test(`${method}: early break closes the span with partial output`, async () => {
-    for await (const chunk of await stream(method)) { assert.equal(chunk.done, false); break; }
+    const result = await stream(method);
+    for await (const chunk of result) { assert.equal(chunk.done, false); break; }
     const attrs = await wireSpan(0);
     assert.equal(attrs[S.OUTPUT_VALUE], 'hello ');
     assert.equal(attrs[S.LLM_TOKEN_COUNT_TOTAL], undefined);
-    if (transports[0].signal) assert.equal(transports[0].signal.aborted, true);
+    if (typeof result.abort === 'function' && transports[0].signal) {
+      assert.equal(transports[0].signal.aborted, true);
+    }
   });
   for (const consumed of [false, true]) {
     test(`${method}: return ${consumed ? 'after one chunk' : 'before first next'}`, async () => {
@@ -164,7 +168,7 @@ for (const method of ['chat', 'generate']) {
       assert.deepEqual(await iterator.return('closed'), { done: true, value: 'closed' });
       await iterator.return();
       await wireSpan(0);
-      if (transports[0].signal) assert.equal(transports[0].signal.aborted, true);
+      if (typeof result.abort === 'function' && transports[0].signal) assert.equal(transports[0].signal.aborted, true);
     });
     test(`${method}: throw ${consumed ? 'after one chunk' : 'before first next'}`, async () => {
       const result = await stream(method);
@@ -197,15 +201,21 @@ for (const method of ['chat', 'generate']) {
     await wireSpan(0);
   });
   test(`${method}: abort exists exactly when supported by the SDK`, async () => {
+    const original = client.processStreamableRequest;
+    let nativeAbort = false;
+    client.processStreamableRequest = async function (...args) {
+      const native = await original.apply(this, args);
+      nativeAbort = typeof native.abort === 'function';
+      return native;
+    };
     const result = await stream(method);
-    const nativeAbort = Boolean(transports[0].signal);
     assert.equal(typeof result.abort, nativeAbort ? 'function' : 'undefined');
     if (nativeAbort) { result.abort(); result.abort(); await wireSpan(0); }
     else { await result.return(); await wireSpan(0); }
   });
   test(`${method}: abort interrupts a pending read and ends once`, async t => {
     const result = await stream(method, 'pending');
-    if (!transports[0].signal) return skipUnsupportedAbort(t, result);
+    if (typeof result.abort !== 'function') return skipUnsupportedAbort(t, result);
     const iterator = result[Symbol.asyncIterator]();
     await iterator.next();
     const pending = iterator.next();
@@ -221,6 +231,25 @@ for (const method of ['chat', 'generate']) {
     client.abort();
     assert.equal(transports[0].signal.aborted, true);
     await wireSpan(0);
+  });
+  test(`${method}: client.abort interrupts a pending read and exports UNSET once`, async t => {
+    const result = await stream(method, 'pending');
+    if (typeof client.abort !== 'function') return skipUnsupportedAbort(t, result);
+    const iterator = result[Symbol.asyncIterator]();
+    await iterator.next();
+    const pending = iterator.next();
+    const rejected = assert.rejects(pending, { name: 'AbortError' });
+    client.abort();
+    await rejected;
+    await iterator.return();
+    assert.equal(transports[0].signal.aborted, true);
+    await wireSpan(0);
+  });
+  test(`${method}: unrelated upstream AbortError still exports ERROR once`, async () => {
+    await assert.rejects(async () => {
+      for await (const chunk of await stream(method, 'upstream-abort')) { /* consume */ }
+    }, { name: 'AbortError' });
+    await wireSpan(2);
   });
   test(`${method}: preserves the native stream prototype and binds extra methods`, async () => {
     const original = client.processStreamableRequest;
@@ -239,7 +268,7 @@ for (const method of ['chat', 'generate']) {
   });
   test(`${method}: return interrupts a pending read`, async t => {
     const result = await stream(method, 'pending');
-    if (!transports[0].signal) return skipUnsupportedAbort(t, result);
+    if (typeof result.abort !== 'function') return skipUnsupportedAbort(t, result);
     const iterator = result[Symbol.asyncIterator]();
     await iterator.next();
     const pending = assert.rejects(iterator.next(), { name: 'AbortError' });

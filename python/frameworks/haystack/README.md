@@ -42,6 +42,10 @@ Open **haystack-documents** in Future AGI to inspect the `Pipeline.run` trace an
 
 Haystack 3.x also supports `await pipeline.run_async(data)` and `pipeline.run_async_generator(data)` on the same pipeline. On Haystack 2.x, use `haystack.AsyncPipeline` for these methods. Fully consume or explicitly close asynchronous generators so their pipeline spans can finish.
 
+## One instrumentor per model call
+
+This package already records every model call in a Haystack pipeline or agent, with its tokens. If you also enable the instrumentor of the model provider, such as `traceAI-openai`, each of these calls gets a second `LLM` span, and its tokens are counted twice in the trace. Use `HaystackInstrumentor` for an application that calls its models in pipelines and agents, and the provider's instrumentor for one that calls the provider directly or runs a generator on its own.
+
 ## Content and privacy
 
 Content capture is opt-in. By default, the adapter follows `HAYSTACK_CONTENT_TRACING_ENABLED` (false unless enabled). Model names and token counts remain available when Haystack provides them, without recording prompts, replies, documents, tool arguments/results, embedding vectors, or error details.

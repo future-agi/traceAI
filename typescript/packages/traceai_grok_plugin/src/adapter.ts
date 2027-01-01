@@ -41,8 +41,37 @@ interface Installation {
   interpreter?: string;
   hook?: string;
 }
+/** `older` are the plugins that earlier versions prepared: Grok runs one of them until the user approves this one. */
+interface Receipt extends Installation {
+  older?: Installation[];
+}
 const receiptPath = (c: AdapterContext): string =>
   join(c.config.paths.configDir, "grok-plugin.json");
+async function ownRoots(context: AdapterContext): Promise<string[]> {
+  const receipt = await readJson<Receipt>(receiptPath(context));
+  return receipt ? [receipt, ...(receipt.older ?? [])].map((one) => one.root) : [];
+}
+/** Native JSON is inspected, never modified. Qualification pins its schema in tests. */
+async function installedCopies(): Promise<any[]> {
+  const listed = JSON.parse(await grok(["plugin", "list", "--json"]));
+  const rows: any[] = Array.isArray(listed) ? listed : (listed.plugins ?? []);
+  return rows.filter((p) => p.name === PLUGIN_NAME);
+}
+const removeCopy = () =>
+  grok(["plugin", "uninstall", PLUGIN_NAME, "--confirm", "--keep-data"]);
+/** All our copies have one name, and Grok removes by name whichever it finds first. So they
+ * go before the new one comes, and the one that worked comes back when that fails. */
+async function replaceCopies(copies: string[], root: string): Promise<void> {
+  for (const _ of copies) await removeCopy();
+  try {
+    await grok(["plugin", "install", root, "--trust"]);
+  } catch (error) {
+    const working = copies.find((source) => source !== root);
+    if (working)
+      await grok(["plugin", "install", working, "--trust"]).catch(() => {});
+    throw error;
+  }
+}
 /** Materialize only our own plugin. The command pins Node and the persistent installed distribution. */
 export async function materializePlugin(
   context: AdapterContext,
@@ -93,7 +122,7 @@ export async function materializePlugin(
         2,
       ) + "\n",
   };
-  const previous = await readJson<Installation>(receiptPath(context));
+  const previous = await readJson<Receipt>(receiptPath(context));
   const hashes: Record<string, string> = {};
   for (const [name, data] of Object.entries(files)) {
     const path = join(root, name),
@@ -111,18 +140,19 @@ export async function materializePlugin(
     );
     hashes[path] = contentHash(data);
   }
-  await updateJson<Installation>(receiptPath(context), () => ({
+  const { older = [], ...last } = previous ?? { root, hashes };
+  await updateJson<Receipt>(receiptPath(context), () => ({
     root,
     hashes,
     interpreter: process.execPath,
     hook,
+    older: [last, ...older].filter((one) => one.root !== root),
   }));
   return root;
 }
-async function inspect(context: AdapterContext): Promise<AdapterInspection> {
-  const receipt = await readJson<Installation>(receiptPath(context));
-  if (!receipt)
-    return { registered: false, trust: "required", detail: "SETUP_REQUIRED" };
+async function damage(
+  receipt: Installation,
+): Promise<AdapterInspection | undefined> {
   for (const [path, hash] of Object.entries(receipt.hashes)) {
     const value = await readProtected(path);
     if (!value || contentHash(value) !== hash)
@@ -136,14 +166,23 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   } catch {
     return { registered: false, trust: "unknown", detail: "RUNTIME_MISSING_OR_CHANGED", issues: ["RUNTIME_MISSING_OR_CHANGED"] };
   }
-  // Native JSON is inspected, never modified. Qualification pins its schema in tests.
-  const listed = JSON.parse(await grok(["plugin", "list", "--json"]));
-  const rows: any[] = Array.isArray(listed) ? listed : (listed.plugins ?? []);
-  const matches = rows.filter((p) => p.name === PLUGIN_NAME);
+  return undefined;
+}
+async function inspect(context: AdapterContext): Promise<AdapterInspection> {
+  const receipt = await readJson<Receipt>(receiptPath(context));
+  if (!receipt)
+    return { registered: false, trust: "required", detail: "SETUP_REQUIRED" };
+  const damaged = await damage(receipt);
+  if (damaged) return damaged;
+  const matches = await installedCopies();
   const plugin = matches[0];
+  const older = receipt.older?.find((one) => one.root === plugin?.source);
+  const damagedOlder = older && (await damage(older));
+  if (damagedOlder) return damagedOlder;
   const inventory = await grok(["inspect"]);
   const owned =
-    plugin?.status === "installed" && plugin?.source === receipt.root;
+    plugin?.status === "installed" &&
+    (!!older || plugin?.source === receipt.root);
   const registered =
     matches.length === 1 &&
     owned &&
@@ -157,11 +196,15 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   return {
     registered: registered && !duplicate,
     hostVersion: /\bgrok\s+v?(\d+\.\d+\.\d+)/.exec(await grok(["--version"]))?.[1],
+    pluginVersion: /[\\/]grok-(\d+\.\d+\.\d+)$/.exec(plugin?.source ?? "")?.[1],
     duplicate,
     trust: registered ? "confirmed" : "required",
     detail: registered
       ? "RESTART_GROK; if hooks are absent, use /reload-plugins"
       : `Approve the specific native plugin with: grok plugin install ${quote(receipt.root)} --trust`,
+    recovery: registered
+      ? undefined
+      : `Approve the plugin with: grok plugin install ${quote(receipt.root)} --trust`,
   };
 }
 export const grokAdapter: CoreAdapter = {
@@ -169,6 +212,9 @@ export const grokAdapter: CoreAdapter = {
   version: VERSION,
   // Each native hook owns its bounded export. No daemon, listener or managed worker.
   requiresWorker: false,
+  diagnostics: {
+    GROK_VERSION_UNSUPPORTED: "Use Grok 1.0.77 or later on the 1.x line.",
+  },
   async detect() {
     try {
       const output = await grok(["--version"]),
@@ -211,8 +257,14 @@ export const grokAdapter: CoreAdapter = {
     );
     // Without --trust the pinned host prints the proposed source and stops. Setup never grants execution trust.
     const existing = await inspect(context);
-    if (existing.registered) return existing;
-    if (process.stdin.isTTY && process.stderr.isTTY) {
+    const roots = await ownRoots(context);
+    const copies: string[] = (await installedCopies()).map((p) => p.source);
+    if (existing.registered && copies[0] === root) return existing;
+    const own = copies.every((source) => roots.includes(source)) ? copies : [];
+    let approved = false;
+    // The user already approved the new copy with Grok's own command.
+    if (own.length > 1 && own.includes(root)) approved = true;
+    else if (process.stdin.isTTY && process.stderr.isTTY) {
       const rl = createInterface({
         input: process.stdin,
         output: process.stderr,
@@ -221,13 +273,19 @@ export const grokAdapter: CoreAdapter = {
         const answer = await rl.question(
           `Allow the Future AGI Grok plugin at ${JSON.stringify(root)} to run tracing hooks? [y/N] `,
         );
-        if (answer.trim().toLowerCase() === "y")
-          await grok(["plugin", "install", root, "--trust"]);
+        approved = answer.trim().toLowerCase() === "y";
       } finally {
         rl.close();
       }
     } else await grok(["plugin", "install", root]).catch(() => {});
-    return inspect(context);
+    if (approved) await replaceCopies(own, root);
+    const result = await inspect(context);
+    if (approved || !result.registered) return result;
+    return {
+      ...result,
+      trust: "required",
+      detail: `The version you approved before keeps running. To approve this one, run fi-agent update grok in a terminal, or: grok plugin uninstall ${PLUGIN_NAME} --confirm --keep-data && grok plugin install ${quote(root)} --trust`,
+    };
   },
   inspect,
   async uninstall(context) {
@@ -241,22 +299,13 @@ export const grokAdapter: CoreAdapter = {
     let registered = status.registered;
     if (status.detail === "RUNTIME_MISSING_OR_CHANGED") {
       // Broken runtime files must not prevent removing an otherwise owned native registration.
-      const receipt = await readJson<Installation>(receiptPath(context));
-      const listed = JSON.parse(await grok(["plugin", "list", "--json"]));
-      const rows: any[] = Array.isArray(listed) ? listed : (listed.plugins ?? []);
-      const matches = rows.filter((p) => p.name === PLUGIN_NAME);
-      if (matches.length > 1 || matches.some((p) => p.source !== receipt?.root))
+      const roots = await ownRoots(context);
+      const matches = await installedCopies();
+      if (matches.length > 1 || matches.some((p) => !roots.includes(p.source)))
         return { registered: true, detail: "OWNERSHIP_REVIEW_REQUIRED" };
       registered = matches.length === 1 && matches[0].status === "installed";
     }
-    if (registered)
-      await grok([
-        "plugin",
-        "uninstall",
-        PLUGIN_NAME,
-        "--confirm",
-        "--keep-data",
-      ]);
+    if (registered) await removeCopy();
     return { registered: false, activated: false, detail: "PROFILE_RETAINED" };
   },
 };

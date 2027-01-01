@@ -22,6 +22,55 @@ test("nonterminal hooks do not initialize the OTel exporter", () => {
     `require(${JSON.stringify(require.resolve("../dist/hook.js"))}); if (Object.keys(require.cache).some(p => p.includes('@opentelemetry'))) throw Error('eager OTel import');`,
   ]);
 });
+test("status shows the version of the installed hook and names a newer one", async (t) => {
+  const core = require("@traceai/agent-core");
+  const { gooseAdapter, VERSION } = require("../dist/index.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "goose-version-"));
+  const original = { ...process.env };
+  const server = require("node:http").createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("{}");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    process.env = original;
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  await fs.writeFile(path.join(root, "goose"), '#!/bin/sh\necho " 1.54.0"\n', { mode: 0o755 });
+  Object.assign(process.env, {
+    PATH: root + path.delimiter + process.env.PATH,
+    GOOSE_PATH_ROOT: path.join(root, "home"),
+    FI_AGENT_CONFIG_DIR: path.join(root, "fi"),
+    XDG_STATE_HOME: path.join(root, "state"),
+    OTEL_TRACES_EXPORTER: "none",
+  });
+  const options = { agent: "goose", adapter: gooseAdapter };
+  await core.setup({
+    ...options,
+    projectName: "version",
+    credentials: { apiKey: "fixture-api", secretKey: "fixture-secret" },
+    otlpEndpoint: `http://127.0.0.1:${server.address().port}/traces`,
+    configureOnly: true,
+  });
+  const config = await core.resolveConfig(options);
+  await gooseAdapter.install({ config, scope: "user" });
+  const current = await core.inspectStatus(options);
+  assert.equal(current.registration, "REGISTERED");
+  assert.equal(current.adapterVersion, VERSION);
+  assert.equal(current.update, undefined);
+  // The hook of an earlier version lies in a folder of its own.
+  const file = path.join(config.paths.configDir, "goose-plugin.json");
+  const { runtime } = await core.readJson(file);
+  const older = runtime.replace(`goose-${VERSION}-`, "goose-0.0.9-");
+  await fs.rename(path.dirname(runtime), path.dirname(older));
+  await core.updateJson(file, (old) => ({ ...old, runtime: older }));
+  const before = await core.inspectStatus(options);
+  assert.equal(before.adapterVersion, "0.0.9");
+  assert.equal(before.update, `Version ${VERSION} is available, run fi-agent update goose`);
+});
+
 test("pin an existing interpreter symlink and prune only intact owned runtimes", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "goose-runtime-"));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

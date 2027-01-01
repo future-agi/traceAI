@@ -419,6 +419,21 @@ func TestAPIErrorBodyIsOutputByDefault(t *testing.T) {
 	}
 }
 
+func TestAPIErrorBodyHasNoRequestCredential(t *testing.T) {
+	body := `{"type":"error","error":{"type":"authentication_error","message":"no access for ` + apiKey + `"}}`
+	srv := newServer(t, jsonHandler(401, []byte(body)))
+	h := newHarness(t, modes[1], srv.URL, traceaianthropic.WithTraceConfig(traceaianthropic.TraceConfig{}))
+	_, err := h.client.Messages.New(context.Background(), params())
+	if err == nil || !strings.Contains(err.Error(), apiKey) {
+		t.Fatalf("the application's error must be unchanged, got %v", err)
+	}
+	_, a := onlySpan(t, h, modes[1])
+	wantContains(t, a, "output.value", "no access for __REDACTED__")
+	if all := allText(h.rec.Ended()); strings.Contains(all, apiKey) {
+		t.Errorf("span carries the request credential:\n%s", all)
+	}
+}
+
 func errorsAs(err error, target **anthropic.Error) bool {
 	for e := err; e != nil; {
 		if v, ok := e.(*anthropic.Error); ok {
@@ -813,6 +828,49 @@ func TestRequestCredentialsAreNeverExported(t *testing.T) {
 	}
 	if !strings.Contains(all, inMarker) || !strings.Contains(all, `"authorization_token":"__REDACTED__"`) {
 		t.Errorf("input.value lost its content or the redaction:\n%s", all)
+	}
+}
+
+// The values of settings that can hold credentials are left out of input.value
+// and of the tool definitions; messages, tool arguments, examples and schemas
+// stay as they are.
+func TestRequestSettingsThatCanHoldCredentialsAreLeftOut(t *testing.T) {
+	const token = "tok-SECRET-31c9"
+	const toolUse = `{"id":"toolu_1","input":{"headers":{"a":"b"},"password":"typed by the user"},"name":"call","type":"tool_use"}`
+	const tool = `{"input_examples":[{"headers":{"Accept":"text/html"}}],"input_schema":{"properties":{"api_key":{"type":"string"},"headers":{"type":"object"}},"type":"object"},"name":"call"}`
+	const output = `{"format":{"schema":{"properties":{"headers":{"type":"object"}},"type":"object"},"type":"json_schema"}}`
+	body := `{"model":"` + model + `","max_tokens":8,"messages":[{"role":"user","content":"hi ` + inMarker + `"},{"role":"assistant","content":[` + toolUse + `]}],` +
+		`"tools":[` + tool + `,{"type":"mcp","name":"ex","headers":{"X-Any":"` + token + `"},"authorization":"` + token + `"}],` +
+		`"mcp_servers":[{"type":"url","name":"ex","url":"https://me:` + token + `@mcp.example.com/sse?key=` + token + `"}],` +
+		`"output_config":` + output + `,"api_key":"` + token + `","extra_headers":{"X-Team":"` + token + `"}}`
+	rec := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	mw := traceaianthropic.Middleware(traceaianthropic.WithTracerProvider(tp), traceaianthropic.WithTraceConfig(traceaianthropic.TraceConfig{}))
+	req, _ := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", strings.NewReader(body))
+	var sent []byte
+	_, err := mw(req, func(r *http.Request) (*http.Response, error) {
+		sent, _ = io.ReadAll(r.Body)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(fixture(t, "message_text.json")))}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(sent) != body {
+		t.Error("the request sent to the API changed")
+	}
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("%d spans", len(spans))
+	}
+	all := allText(spans)
+	if strings.Contains(all, token) {
+		t.Errorf("token exported:\n%s", all)
+	}
+	for _, want := range []string{inMarker, toolUse, tool, output, `"url":"https://__REDACTED__@mcp.example.com/sse?key=__REDACTED__"`,
+		`"api_key":"__REDACTED__"`, `"X-Team":"__REDACTED__"`, `"X-Any":"__REDACTED__"`} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %s in:\n%s", want, all)
+		}
 	}
 }
 

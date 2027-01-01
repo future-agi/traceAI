@@ -5,28 +5,35 @@ import { generateTraceConfig, parseSwitch } from "./trace/trace-config/traceConf
 import { REDACTED_VALUE } from "./trace/trace-config/constants";
 import { stripStackTrace } from "./trace/trace-config/errorDetails";
 import { maskAttributes, redactValue } from "./trace/trace-config/maskingRules";
-import { capBase64Images } from "./trace/trace-config/imageCap";
-import { redactPiiInString } from "./trace/trace-config/piiRedaction";
+import { capBase64Images, OVERSIZED_REDACTED_MARKER } from "./trace/trace-config/imageCap";
+import { redactKeysInString, redactPiiInString } from "./trace/trace-config/piiRedaction";
 import { redactEmbeddingValues, redactRequestMetadata } from "./trace/trace-config/structuredRedaction";
 import type { TraceConfigOptions } from "./trace/trace-config/types";
 import { DROPPED_CONTENT_COUNT, isProjectionMetadata, isSamplingRatio, PROJECTION_METADATA, SAMPLING_RATIO } from "./attribute-projection";
 import { admittedRuntime, validRuntimeValue } from "./runtime-metadata";
 import { AGENT_NAME, AGENT_ID } from "./trace/trace-config/agentIdentity";
+import { keepUnchangedReads } from "./privacy-runtime";
+import { UnchangedTexts } from "./unchanged-texts";
 import { getRegisteredSecrets, registerSecret } from "./secrets";
 import { types } from "node:util";
-import type { PrivacyHints } from "./privacy-runtime";
-import { completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
+import { hideSemanticContent, isGenkitMappedAlias, carryGenkitAliases } from "./genkit-content-policy";
+import { withTextRule } from "./privacy-text-rule";
+import type { PrivacyBudget, PrivacyHints } from "./privacy-runtime";
+import { emitBudget, emitString, emitValue, fixedSecrets, longEnoughSecret,completeNonMediaMime, discoverSecrets, indexPrivacyHints, isCredentialName, mediaReplacement, scrubAttribute, scrubValue, providerResponseBinding, scrubProviderResponse, discoverProviderResponseSecrets, rememberProviderResponse, rememberSessionIdentity, isSessionIdentity, s1MediaPrefixReplacement, MAX_DISCOVERY_BODY_BYTES } from "./privacy-runtime";
 
 // Compatibility name for integration tests/packages migrating this round; the agent never reads or propagates it.
 export const LIBRARY_SECRETS = createContextKey("traceai.auto.library.credentials");
+keepUnchangedReads(new UnchangedTexts());
 // Hub session receipts are emitted by the Python session-snapshot consumer.
 // The JS SDK has no verified Hub session producer. Raw span writes, including
 // attributes copied by an FI instrumentor, retain ordinary credential policy.
 const HOST_TRUNCATED = "<unknown: host-truncated>";
 const HOST_DATA_UNKNOWN = "traceai.capture.host_data_unknown";
-// The image cap's whole-value fallback marker (module-private WHOLE_MARKER in
-// trace-config/imageCap.ts). It starts with "[" but is not JSON text.
+// The image cap's whole-value fallback markers (trace-config/imageCap.ts).
+// They start with "[" but are not JSON text.
 const IMAGE_CAP_WHOLE_MARKER = "[image-redacted]";
+const isImageCapWholeMarker = (value: string): boolean =>
+  value === IMAGE_CAP_WHOLE_MARKER || value === OVERSIZED_REDACTED_MARKER;
 const isJsonText = (text: string): boolean => { try { JSON.parse(text); return true; } catch { return false; } };
 // Closed keys AND types. No free-form text field is a non-content exemption.
 const NON_CONTENT = {
@@ -73,8 +80,14 @@ type InspectionBudget = {
   entries: WeakMap<object, [string, any][]>;
   refusedEntries: WeakSet<object>;
   suffixes: Map<string, boolean>;
+  /** Only where a list of numbers costs one node, see isNumberList. `left` is how many numbers such lists may still hold: the
+   * vectors of a span (VECTOR_NUMBERS) and once more the same numbers in the answer as JSON. */
+  numberLists?: { known: WeakMap<object, boolean>; left: number };
 };
-const inspectionBudget = (): InspectionBudget => ({ remaining: 4 * 1024 * 1024, nodes: 20000, exhausted: false, descriptors: new WeakMap(), entries: new WeakMap(), refusedEntries: new WeakSet(), suffixes: new Map() });
+/** So many numbers in the vectors of one span are read with PII redaction, for example of three texts with 1,536 each. Reading
+ * more would stop the application for too long: such a span is given up before that, and arrives without its fields. */
+const VECTOR_NUMBERS = 4608;
+const inspectionBudget = (numberLists = false): InspectionBudget => ({ remaining: 4 * 1024 * 1024, nodes: 20000, exhausted: false, descriptors: new WeakMap(), entries: new WeakMap(), refusedEntries: new WeakSet(), suffixes: new Map(), ...(numberLists ? { numberLists: { known: new WeakMap(), left: 2 * VECTOR_NUMBERS } } : {}) });
 // Synchronous and stack-restored: reentrant boundaries get their own ledger.
 let activeInspection: InspectionBudget | undefined;
 function chargeInspection(budget: InspectionBudget, characters = 0, nodes = 1): boolean {
@@ -86,8 +99,30 @@ function chargeInspection(budget: InspectionBudget, characters = 0, nodes = 1): 
 function requireInspection(budget: InspectionBudget, characters = 0, nodes = 1): void {
   if (!chargeInspection(budget, characters, nodes)) throw new Error("Privacy inspection budget");
 }
+const NUMBER_TEXT = /^[-+.\deE]*(?:<[A-Z_]+>[-+.\deE]*)*$/;
+/** A list that holds nothing but numbers, such as an embedding; also as texts, in which a rule may have replaced a part.
+ * With PII redaction it draws one node, however often it is read: the vector of one text stands in a span more than once,
+ * and number by number it would use up the whole budget. Any other list draws what it always did. */
+function isNumberList(value: unknown, budget: InspectionBudget): value is (number | string)[] {
+  if (!budget.numberLists || !Array.isArray(value) || types.isProxy(value)) return false;
+  const lists = budget.numberLists, known = lists.known.get(value);
+  if (known !== undefined) return known;
+  const isNumber = (i: number): boolean => {
+    const item: unknown = Object.getOwnPropertyDescriptor(value, String(i))?.value;
+    return typeof item === "number" || typeof item === "string" && item.length <= 60 && NUMBER_TEXT.test(item);
+  };
+  let numbers = value.length > 0 && value.length <= lists.left && isNumber(0) && Reflect.ownKeys(value).length === value.length + 1;
+  for (let i = 1; numbers && i < value.length; i++) numbers = isNumber(i);
+  if (numbers) { requireInspection(budget); lists.left -= value.length; }
+  lists.known.set(value, numbers);
+  return numbers;
+}
+/** The items of a number list, read without a method of the list: it may be an instance of a class of the application. */
+function numbersOf(list: (number | string)[]): (number | string)[] {
+  return Array.from({ length: list.length }, (_, i) => Object.getOwnPropertyDescriptor(list, String(i))!.value);
+}
 function descriptor(value: object, key: PropertyKey, budget: InspectionBudget): PropertyDescriptor | undefined {
-  requireInspection(budget, typeof key === "string" ? key.length : 0);
+  if (!isNumberList(value, budget)) requireInspection(budget, typeof key === "string" ? key.length : 0);
   let cached = budget.descriptors.get(value);
   if (cached?.has(key)) return cached.get(key);
   // The debit precedes the actual descriptor probe, including rejected accessors.
@@ -163,22 +198,28 @@ function truncatedValue(value: unknown, limit: number, budget = activeInspection
     return truncated;
   }
   if (!Array.isArray(value) || types.isProxy(value)) return false;
+  if (isNumberList(value, budget)) return numbersOf(value).some(item => typeof item === "string" && item.length >= limit);
   const length = data(value, "length", budget);
   if (length > 16384 || length > budget.nodes) throw new Error("Privacy array budget");
   for (let i = 0; i < length; i++) if (truncatedValue(data(value, String(i), budget), limit, budget, depth + 1, reuseSuffix)) return true;
   return false;
 }
+/** A span with more text or more JSON values than one export step reads is read again with its shorter texts only. */
+const KEPT_CHARACTERS = [400_000, 4_000];
+/** The fields of a resource that say to which project its spans belong. */
+const PROJECT_FIELDS = ["project_name", "project_type", "project_version_name", "project_version_id"] as const;
 // Q8b: no prefix, length, hash, digest or other content-dependent marker choice.
-function withheldMarker(key: string): string { return key === "session.id" ? "<redacted>" : HOST_TRUNCATED; }
-// Session, user and session-name grouping keys are correlation metadata, not
-// transport credentials. On spans made by an FI tracer, or converted and marked
-// by a traceAI integration, they are exempt from the credential NAME rule only:
+function withheldMarker(key: string): string { return key === "session.id" || key === "gen_ai.conversation.id" ? "<redacted>" : HOST_TRUNCATED; }
+// Session, conversation (gen_ai.conversation.id), user and session-name
+// grouping keys are correlation metadata, not transport credentials. On spans
+// made by an FI tracer, or converted and marked by a traceAI integration, they
+// are exempt from the credential NAME rule only:
 // registered secrets, credential-shaped values and media rules still apply to
 // their values, and SDK data loss still withholds them. Spans from any other
 // tracer, such as forwarded application spans, keep the credential name rule for
 // these keys. On every span, discovery reads their values without their names,
 // so an id never becomes a registered credential.
-const GROUPING_KEYS: ReadonlySet<string> = new Set(["session.id", "user.id", "session_name", "metadata.session_id", "metadata.user_id"]);
+const GROUPING_KEYS: ReadonlySet<string> = new Set(["session.id", "gen_ai.conversation.id", "user.id", "session_name", "metadata.session_id", "metadata.user_id"]);
 // Integrations that also record a session id under their own attribute name (the
 // current session id, or a resumed or forked-from one) get the same name-only exemption. Exact
 // keys only: other session-named attributes, such as session tokens and
@@ -245,7 +286,7 @@ function carryAttributeEvidence(source: unknown, target: Attributes): void {
 // No content/native objects are retained by the cells. All identities are weak.
 // Existing detached views share future observations, not a one-time copied bit.
 const LOSS_REGISTRY = Symbol.for("traceai.auto.destination.loss.v2");
-type Lineage = { parent?: Lineage; limit: number; hostLoss: boolean; uncertain: boolean; authored: number; autoAuthored?: boolean; fiAuthored?: boolean };
+type Lineage = { parent?: Lineage; limit: number; hostLoss: boolean; uncertain: boolean; authored: number; autoAuthored?: boolean; fiAuthored?: boolean; textRule?: boolean };
 type LossRegistry = { version: 2; cells: WeakMap<object, Lineage> };
 const lossHost = globalThis as typeof globalThis & { [LOSS_REGISTRY]?: LossRegistry };
 if (!lossHost[LOSS_REGISTRY]) Object.defineProperty(lossHost, LOSS_REGISTRY, { value: Object.freeze({ version: 2, cells: new WeakMap<object, Lineage>() }) });
@@ -295,6 +336,7 @@ function bindLineage(cell: Lineage, identity: unknown): Lineage {
       other.authored = Math.max(current.authored, other.authored);
       other.autoAuthored ||= current.autoAuthored === true;
       other.fiAuthored ||= current.fiAuthored === true;
+      other.textRule ||= current.textRule === true;
       current.parent = other; current = other;
     }
   }
@@ -316,6 +358,22 @@ export function rememberSpanPrivacyFailure(context: object): void {
  * Only such spans, and detached copies of them, export grouping keys as set. */
 export function rememberFITracerSpan(context: object): void {
   root(lineage(context)).fiAuthored = true;
+}
+/** Scopes whose spans keep the credential pair rule for their own texts. @traceai/mcp makes only the spans of `instrumentFastMCP`;
+ * @traceai/openrouter-agent has no release before this one. */
+const TEXT_RULE_SCOPES: ReadonlySet<unknown> = new Set(["@traceai/mcp", "@traceai/openrouter-agent"]);
+/** @internal The span keeps the credential pair rule for its attributes, status and events, on the write path and in the export filter.
+ * Keyed by its native span context; an integration in this package calls it for the spans that its wrapper returns. */
+export function rememberTextRuleSpan(context: object): void {
+  root(lineage(context)).textRule = true;
+}
+/** @internal {@link rememberTextRuleSpan} for a span whose instrumentation scope says so. */
+export function rememberTextRuleScope(span: unknown, context: object): void {
+  if (TEXT_RULE_SCOPES.has(data(data(span, "instrumentationScope") ?? data(span, "instrumentationLibrary"), "name"))) rememberTextRuleSpan(context);
+}
+function keepsTextRule(context: unknown): boolean {
+  const key = lossContext(context), cell = key && lossRegistry.cells.get(key);
+  return !!cell && root(cell).textRule === true;
 }
 /** @internal Auto-only FI write accounting. Counts caller-supplied, non-null
  * attribute values that FI admission withheld or changed before the native
@@ -345,6 +403,17 @@ export function rememberAuthoredRedactions(context: object, original: Attributes
   if (count === 0) return;
   const current = root(state);
   current.authored = Math.min(Number.MAX_SAFE_INTEGER, current.authored + count);
+}
+const changedPrompts = new WeakSet<object>();
+/** @internal FITracer start only. Some servers repeat the prompt in their answer as a list named by token ids
+ * (`prompt_logprobs`). No rule can read it, so with PII redaction it goes when the prompt itself was changed. */
+export function rememberChangedPrompt(context: object, original: Attributes, admitted: Attributes): void {
+  if (["raw.input", "input.value"].some(key => original[key] !== admitted[key])) changedPrompts.add(context);
+}
+function hidePromptTokens(answer: any): void {
+  for (const chunk of Array.isArray(answer) ? answer : [answer]) for (const part of [chunk, ...(Array.isArray(chunk?.choices) ? chunk.choices : [])]) {
+    if (part?.prompt_logprobs && typeof part.prompt_logprobs === "object") part.prompt_logprobs = "<redacted>";
+  }
 }
 function hostCount(value: unknown): number { return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0; }
 function readResource(resource: unknown, budget: InspectionBudget): unknown {
@@ -509,13 +578,73 @@ export function exportedAgentIdentity(span: object, privacy: Pick<ReturnType<typ
   const raw = data(span, "attributes");
   const hasName = typeof data(raw, AGENT_NAME) === "string", hasId = typeof data(raw, AGENT_ID) === "string";
   if (!hasName && !hasId) return {};
-  const clean = privacy.span(span as ReadableSpan).attributes;
-  // A provider can export with stricter PII settings than this wrapper; the
-  // read-back never returns more than the strictest exporter would emit.
-  const strict = (value: unknown) => typeof value === "string" ? redactPiiInString(value) : value;
-  const name = strict(clean[AGENT_NAME]), id = strict(clean[AGENT_ID]);
+  // Tighten identity PII on the detached BASE values, before the final sweep.
+  const clean = privacy.span(span as ReadableSpan, [], {}, true).attributes;
+  const name = clean[AGENT_NAME], id = clean[AGENT_ID];
   return { name: hasName && typeof name === "string" ? name : undefined,
     id: hasId && typeof id === "string" ? id : undefined };
+}
+
+/** The span's remaining text and node allowance: what projection left, spent on by final emit too. */
+type SpanAllowance = { remaining: number; nodes: number };
+/** One final emit call reads on a view of the span allowance (emitBudget), and what it read is then
+ * debited from the allowance, clamped at zero. A spent view replaces only the value it was reading. */
+function charged<T>(allowance: SpanAllowance, emit: (budget: PrivacyBudget) => T): T {
+  const budget = emitBudget(allowance.remaining, allowance.nodes), text = budget.text, nodes = budget.nodes;
+  try { return emit(budget); } finally {
+    allowance.remaining = Math.max(0, allowance.remaining - (text - budget.text));
+    allowance.nodes = Math.max(0, allowance.nodes - (nodes - budget.nodes));
+  }
+}
+
+// Only called on maps built by the boundary. A renamed or colliding slot must
+// not inherit another slot's runtime, MIME or truncation evidence.
+function emitAttributes(attrs: Attributes, secrets: readonly string[], allowance: SpanAllowance): Attributes {
+  const unchanged = new Set<string>();
+  const result: Attributes = charged(allowance, budget => emitValue(attrs, unchanged, secrets, budget));
+  function carry<T>(evidence: WeakMap<object, Map<string, T>>): void {
+    const prior = evidence.get(attrs);
+    if (prior) evidence.set(result, new Map([...prior].filter(([key]) => unchanged.has(key))));
+  }
+  carry(admittedText); carry(admittedRuntime); carry(exportedMarkers);
+  return result;
+}
+
+function emitContext(ctx: SpanContext, secrets: readonly string[], allowance: SpanAllowance): SpanContext {
+  // Serialize only the SDK state created by spanContext(), never host state.
+  // Invalid BASE members are already gone. Re-parse the emitted members so
+  // growth past a W3C length limit cannot manufacture a valid member.
+  const before = ctx.traceState?.serialize();
+  if (before?.includes("\\")) {
+    const members = new Map<string, string>();
+    for (const member of before.split(",")) {
+      const at = member.indexOf("=");
+      if (at < 1) continue;
+      const key = charged(allowance, budget => emitString(member.slice(0, at), "key", undefined, secrets, budget));
+      members.set(key, members.has(key) ? "<redacted>" : charged(allowance, budget => emitString(member.slice(at + 1), "key", undefined, secrets, budget)));
+    }
+    // Keep the detached context's identity (provider/session evidence is weakly keyed on it).
+    Object.assign(ctx, { traceState: createTraceState([...members].map(([k, v]) => `${k}=${v}`).join(",")) });
+  }
+  return ctx;
+}
+
+/** Final emit reads the projected span with the secret snapshot projection used (the same array) and
+ * spends the span's remaining allowance. Text with no backslash takes the path it took before.
+ * `keepsRule`: the attributes, status and events are read with the credential pair rule (keepsTextRule). */
+function emitSpan(base: ReadableSpan, secrets: readonly string[], allowance: SpanAllowance, keepsRule: boolean): ReadableSpan {
+  const ctx = emitContext(base.spanContext(), secrets, allowance);
+  const scope = base.instrumentationScope as ReadableSpan["instrumentationScope"] & { attributes: Attributes };
+  const text = (s: string | undefined) => charged(allowance, budget => typeof s === "string" ? emitString(s, "attribute", undefined, secrets, budget) : emitValue(s, undefined, secrets, budget));
+  const attributes = (attrs: Attributes) => emitAttributes(attrs, secrets, allowance);
+  const instrumentationScope = { ...scope, name: text(scope.name), version: text(scope.version), schemaUrl: text(scope.schemaUrl), attributes: attributes(scope.attributes) };
+  return { ...base, spanContext: () => ctx, ...(base.parentSpanContext ? { parentSpanContext: emitContext(base.parentSpanContext, secrets, allowance) } : {}),
+    name: text(base.name), attributes: withTextRule(keepsRule, () => attributes(base.attributes)), resource: resourceFromAttributes(attributes(base.resource.attributes)),
+    instrumentationScope,
+    status: base.status.message === undefined ? base.status : { ...base.status, message: withTextRule(keepsRule, () => text(base.status.message)) },
+    events: base.events.map(event => ({ ...event, name: text(event.name), attributes: withTextRule(keepsRule, () => attributes(event.attributes!)) })),
+    links: base.links.map(link => ({ ...link, context: emitContext(link.context, secrets, allowance), attributes: attributes(link.attributes!) })),
+  } as ReadableSpan;
 }
 
 /** The sole FI export boundary. No original span, resource or context is reachable from its snapshot. */
@@ -524,12 +653,12 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   for (const secret of configured) registerSecret(secret);
   // FI configuration is independently authoritative even after transport churn
   // evicts its initial seeds. Cache the merged view, not another secret registry.
-  const fixed = configured.filter(value => value.length >= 8);
+  const fixed = configured.filter(value => longEnoughSecret(value));
   let lastRegistry: readonly string[] | undefined, lastSnapshot: readonly string[] = [];
   const snapshot = () => {
     const current = getRegisteredSecrets();
     if (current !== lastRegistry) {
-      lastSnapshot = fixed.length ? [...new Set([...current, ...fixed])].sort((a, b) => b.length - a.length) : current;
+      lastSnapshot = fixedSecrets(fixed.length ? Object.freeze([...new Set([...current, ...fixed])].sort((a, b) => b.length - a.length)) : current);
       lastRegistry = current;
     }
     return lastSnapshot;
@@ -552,21 +681,33 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
   // tracer. Discovery reads grouping values without their names on every span.
   let identityExemption = true;
   const groupingKey = (key: string): boolean => identityExemption && identityKey(key);
-  const attributes = (attrs: unknown, requestSecrets?: readonly string[], operation?: unknown, capsuleDepth = 0, admission = false, incomplete = false, valueLimit = Infinity, unattestedCopy = false, spanType?: unknown, responseContext?: object, outputResponseContext?: object, withholdContent = false, authoredHints?: PrivacyHints): Attributes => {
+  // The texts of a span that keeps the credential pair rule (keepsTextRule): `ruledTexts` is on while they are cleaned, and the rule
+  // itself only during each read of one text, never while a logger of the application can be called.
+  let ruledTexts = false;
+  const ruled = <T>(read: () => T): T => withTextRule(ruledTexts, read);
+  const withRuledTexts = <T>(on: boolean, clean: () => T): T => {
+    const before = ruledTexts;
+    ruledTexts = on;
+    try { return clean(); } finally { ruledTexts = before; }
+  };
+  const attributes = (attrs: unknown, requestSecrets?: readonly string[], operation?: unknown, capsuleDepth = 0, admission = false, incomplete = false, valueLimit = Infinity, unattestedCopy = false, spanType?: unknown, responseContext?: object, outputResponseContext?: object, withholdContent = false, authoredHints?: PrivacyHints, genkit = false): Attributes => {
     if (capsuleDepth > 16) throw new Error("Privacy capsule budget");
     const secrets = requestSecrets ?? snapshot();
     const budget = spanBudget ?? { remaining: 8 * 1024 * 1024, nodes: 20000 };
-    const scanBudget = spanScanBudget ?? inspectionBudget();
+    const scanBudget = spanScanBudget ?? inspectionBudget(tc.piiRedaction);
     const vectorPolicy = (clean: string): string => tc.hideEmbeddingVectors ? redactEmbeddingValues(clean) : clean;
     const string = (value: string): string => {
       if ((budget.remaining -= value.length) < 0) throw new Error("Privacy text budget");
       // Names and non-structural scalar surfaces enter the same value policy.
-      const redacted = redactValue(tc, value) as string;
-      return vectorPolicy(redacted === REDACTED_VALUE ? redacted : scrubAttribute(redacted, secrets, unattestedCopy));
+      // The catalog reads the text before a key marker is written into it.
+      const redacted = redactValue(tc, value, true) as string;
+      const scrubbed = redacted === REDACTED_VALUE ? redacted : ruled(() => scrubAttribute(redacted, secrets, unattestedCopy));
+      return vectorPolicy(scrubbed === REDACTED_VALUE ? scrubbed : redactKeysInString(tc, scrubbed));
     };
     if (!admission && withholdContent) {
       const withheld: Attributes = Object.create(null);
-      for (const [key, item] of entries(attrs, scanBudget)) {
+      const pairs = entries(attrs, scanBudget);
+      for (const [key, item] of pairs) {
         if (item === undefined) continue;
         const name = string(key);
         if (!nonContent(key, item)) withheld[name] = withheldMarker(key);
@@ -607,6 +748,24 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     const hints = indexPrivacyHints(hintItems, "", authoredHints, !admission && incomplete ? 0 : valueLimit);
     const proven = attrs && typeof attrs === "object" ? admittedText.get(attrs) : undefined;
     const runtime = attrs && typeof attrs === "object" ? admittedRuntime.get(attrs) : undefined;
+    // The numbers of a list go through the rules as one text, with a comma between them: no rule for numbers reads across a
+    // comma. Undefined where the numbers have to be read one by one: a name or a type of a single one, a number that can be
+    // more than a number, a known value that holds a comma.
+    const numberList = (items: (number | string)[], key: string, depth: number, lostContext: boolean, ambiguousBase64: boolean): (number | string)[] | undefined => {
+      if (depth || [...hints.keys()].some(name => name.startsWith(`${key}.`))) return undefined;
+      const texts = items.map(String);
+      if (texts.some(text => text.length > 40 || text.length > 15 && !text.includes("."))) return undefined;
+      for (const type of ["number", "string"]) {
+        const one = items.find(item => typeof item === type);
+        if (one !== undefined && mediaReplacement(one, `${key}.0`, hints, true, false, false, lostContext, ambiguousBase64) !== undefined) return undefined;
+      }
+      const before = budget.remaining, known = new Set(secrets), clean = string(texts.join(",")).split(",");
+      if (clean.length !== texts.length) { budget.remaining = before; return undefined; }
+      if ((budget.nodes -= items.length) < 0) throw new Error("Privacy value budget");
+      // A known value that is a whole item goes also where it is too short to be looked for inside a text.
+      return items.map((item, i) => known.has(texts[i]) && (typeof item === "number" || clean[i] === texts[i]) ? "<redacted>" : clean[i] === texts[i] ? item : clean[i])
+        .map(item => typeof item === "number" && !Number.isFinite(item) ? String(item) : item);
+    };
     const value = (item: unknown, key: string, depth = 0, admitted = false, runtimeMatch = false): any => {
       if (!depth) runtimeMatch = !!runtime?.has(key) && sameAttribute(item, runtime.get(key));
       if (--budget.nodes < 0 || depth > 32) throw new Error("Privacy value budget");
@@ -618,7 +777,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       const ambiguousBase64 = !NON_CONTENT_KEYS.has(key) && (truncated || !runtimeMatch && !isProjectionMetadata(key.replace(/(?:\.\d+)+$/, "")));
       const mediaValue = (v: unknown) => mediaReplacement(v, key, hints, true, false, false, lostContext, ambiguousBase64);
       const grouping = groupingKey(key);
-      if (!admission && !grouping && isCredentialName(key)) return credentialAttributeSentinel;
+      if (!admission && !grouping && ruled(() => isCredentialName(key))) return credentialAttributeSentinel;
       if (tc.hideEmbeddingVectors && /(?:^|\.)(?:embedding|embeddings|vector|vectors)(?:\.|$)/i.test(key) && !/(?:count|dimension|text)/i.test(key)) return REDACTED_VALUE;
       if (typeof item === "number" || typeof item === "boolean") {
         // Numeric registered secrets outrank even media ancestry and metric roles.
@@ -634,7 +793,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
       if (typeof item === "string") {
         if ((budget.remaining -= item.length) < 0) throw new Error("Privacy text budget");
-        const redactedItem = redactValue(tc, item) as string;
+        const redactedItem = redactValue(tc, item, true) as string;
         if (secrets.includes(redactedItem)) return "<redacted>";
         // Scrub the complete value once, with its original sibling/loss context.
         // Running scrubAttribute over the result used to repeat every JSON, URL,
@@ -642,13 +801,14 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (lostContext && redactedItem.length >= valueLimit && /^\s*[\[{"]/.test(redactedItem)) {
           try { JSON.parse(redactedItem); } catch { return "<omitted: media>"; }
         }
-        const skipName = (grouping || admission) && isCredentialName(key);
+        const skipName = (grouping || admission) && ruled(() => isCredentialName(key));
         // Name-only exceptions must not discard the original media path/hints.
         let clean = redactedItem === REDACTED_VALUE ? redactedItem : (skipName ? mediaValue(redactedItem) : undefined)
           ?? s1MediaPrefixReplacement(redactedItem)
-          ?? scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64);
+          ?? ruled(() => scrubValue(redactedItem, secrets, skipName ? "" : key, 0, false, undefined, hints, true, false, lostContext, ambiguousBase64));
         // A shortened mapped URL still needs the conservative query policy.
-        if (unattestedCopy && clean !== REDACTED_VALUE) clean = scrubAttribute(clean, secrets, true);
+        if (unattestedCopy && clean !== REDACTED_VALUE) clean = ruled(() => scrubAttribute(clean, secrets, true));
+        if (clean !== REDACTED_VALUE) clean = redactKeysInString(tc, clean);
         return vectorPolicy(clean);
       }
       if (Array.isArray(item) && !types.isProxy(item)) {
@@ -656,6 +816,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (length > budget.nodes) throw new Error("Privacy array budget");
         const items = Array.from({ length }, (_, i) => data(item, String(i)));
         const media = mediaValue(items); if (media !== undefined) return media;
+        if (isNumberList(item, scanBudget)) { const clean = numberList(items, key, depth, lostContext, ambiguousBase64); if (clean) return clean; }
         return items.map((item, i) => value(item, `${key}.${i}`, depth + 1, admitted, runtimeMatch));
       }
       return string(item === null ? "null" : typeof item);
@@ -681,9 +842,13 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       return restored ? JSON.stringify(result) : cleaned;
     };
     const clean: Attributes = Object.create(null);
-    for (const [key, original] of entries(attrs)) {
+    const pairs = entries(attrs);
+    for (const [key, original] of pairs) {
       // Preserve optional usage/detail absence before value() can stringify it.
       if (original === undefined) continue;
+      // Mandatory Genkit context exclusion also applies to borrowed resources
+      // when every optional content flag is off, including legacy capsules.
+      if (genkit && key === "genkit:metadata:context") continue;
       // Do this before parsing capsules, parser-bound responses, PII, hide
       // transforms or MIME inference: a fragment can hide the rest of a secret.
       if (!admission && (unknownHints || !NON_CONTENT_KEYS.has(key) && (withholdContent || scanBudget.exhausted || !exportedMarker(attrs, key, original) && truncatedValue(original, valueLimit, scanBudget, 0, true)))) {
@@ -700,9 +865,18 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (!packed || typeof packed !== "object" || Array.isArray(packed)) throw new Error("Privacy capsule shape");
         // A capsule is an attribute map, not an unrestricted JSON blob. Apply
         // every original key's hide family, including error/prompt/image rules.
-        clean[key] = JSON.stringify(attributes(packed, secrets, operation, capsuleDepth + 1, admission, incomplete, valueLimit, unattestedCopy, spanType, responseContext, outputResponseContext, withholdContent, authoredHints));
+        clean[key] = JSON.stringify(attributes(packed, secrets, operation, capsuleDepth + 1, admission, incomplete, valueLimit, unattestedCopy, spanType, responseContext, outputResponseContext, withholdContent, authoredHints, genkit));
         continue;
       }
+      const mappedAlias = genkit && !!attrs && typeof attrs === "object" && isGenkitMappedAlias(attrs, key, original, tc);
+      if (genkit && !mappedAlias && key !== "gen_ai.input.messages" && key !== "gen_ai.output.messages" &&
+          hideSemanticContent(key.startsWith("genkit.usage.") ? key.slice("genkit.usage.".length) : key, { ...tc, hideLLMInvocationParameters: invocation })) {
+        if (!key.endsWith("mime_type")) clean[key] = REDACTED_VALUE;
+        continue;
+      }
+      // Genkit's shared side policy replaces the older broad alias rules only;
+      // credentials, media, PII, inspection budgets and loss handling still run.
+      if (!genkit) {
       // Native aliases can duplicate FI I/O under a different spelling. Treat
       // each opaque alias as a whole for granular flags, including image hiding.
       const inputAlias = /^(?:input\.|raw\.input$|gen_ai\.input\.|gen_ai\.prompt$|gen_ai\.system_instructions(?:\.|$)|gen_ai\.tool\.(?:call\.arguments|definitions|description)$|gen_ai\.request\.stop_sequences$)/.test(key)
@@ -746,6 +920,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       if (hideInput && /embedding.*text/.test(key)) continue;
       if (!messages && tc.hideInputImages && (/^(?:input\.|raw\.input$|gen_ai\.input\.)/.test(key) || /(?:image|file).*(?:url|uri)|(?:url|uri).*(?:image|file)/i.test(key))) { clean[key] = "[REDACTED]"; continue; }
       if (key === "gen_ai.audio.transcript" && (operation === "text_to_speech" ? hideInput : hideOutput)) { clean[key] = "[REDACTED]"; continue; }
+      }
       const name = string(key);
       requireInspection(scanBudget);
       const binding = providerResponseBinding(responseContext, key, item);
@@ -760,23 +935,25 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           // (for example above its scan limit). Withhold only this attribute, with a
           // fixed value-free marker, never partial content. Any other parse failure,
           // and any body that was not JSON, keeps the whole-span refusal.
-          if ((capped !== IMAGE_CAP_WHOLE_MARKER && capped !== REDACTED_VALUE) || !isJsonText(item)) throw error;
+          if ((!isImageCapWholeMarker(capped) && capped !== REDACTED_VALUE) || !isJsonText(item)) throw error;
           clean[name] = REDACTED_VALUE;
           continue;
         }
-        const textPolicy = (text: string) => maskAttributes({ config: tc, attributes: { "output.value": text } })["output.value"];
+        if (tc.piiRedaction && responseContext && changedPrompts.has(responseContext)) hidePromptTokens(payload);
+        // With PII redaction a text that is hidden already counts as changed: the tokens that repeat it go as well.
+        const textPolicy = (text: string) => tc.piiRedaction && text === "<redacted>" ? undefined : maskAttributes({ config: tc, attributes: { "output.value": text } })["output.value"];
         let sanitized = JSON.stringify(scrubProviderResponse(payload, secrets, binding.format, textPolicy, incomplete));
         // Preserve S1's opaque-JSON vector rule without re-entering generic token-name masking.
-        if (tc.hideEmbeddingVectors && /\\*"(?:embedding|embeddings|vector|vectors)\\*"\s*:/i.test(sanitized)) sanitized = REDACTED_VALUE;
+        if (tc.hideEmbeddingVectors && /"(?:embedding|embeddings|vector|vectors)\\*"\s*:/i.test(sanitized)) sanitized = REDACTED_VALUE;
         const masked = maskAttributes({ config: tc, attributes: { [name]: sanitized } })[name];
         clean[name] = masked;
         // Rebind after optional PII/hide policy, never after an arbitrary host rewrite.
         // The cap's bare whole-value marker also starts with "[" but is no provider
         // body: like REDACTED_VALUE, it is never rebound or remembered.
-        if (admission && typeof masked === "string" && /^[\[{]/.test(masked) && masked !== IMAGE_CAP_WHOLE_MARKER) binding.value = masked;
+        if (admission && typeof masked === "string" && /^[\[{]/.test(masked) && !isImageCapWholeMarker(masked)) binding.value = masked;
         // A second FI export boundary must re-check values without destroying safe
         // tokens. Carry origin only from this matched binding to its detached copy.
-        if (outputResponseContext && typeof masked === "string" && /^[\[{]/.test(masked) && masked !== IMAGE_CAP_WHOLE_MARKER) {
+        if (outputResponseContext && typeof masked === "string" && /^[\[{]/.test(masked) && !isImageCapWholeMarker(masked)) {
           rememberProviderResponse(outputResponseContext, { [name]: masked }, binding.format);
         }
       } else {
@@ -788,6 +965,12 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
     }
     const masked = maskAttributes({ config: tc, attributes: clean });
+    if (genkit && attrs && typeof attrs === "object") {
+      for (const [key, original] of entries(attrs)) {
+        if (isGenkitMappedAlias(attrs, key, original, tc) && clean[key] !== undefined) masked[key] = clean[key];
+      }
+      carryGenkitAliases(attrs, masked);
+    }
     if (!admission) carryAttributeEvidence(attrs, masked);
     return masked;
   };
@@ -800,16 +983,20 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     // exported only as its type and never read. Attribute MAPS are enumerated
     // by entries() directly and still refuse proxies without running a trap.
     if (value && typeof value === "object" && types.isProxy(value)) { requireInspection(budget); return []; }
+    if (isNumberList(value, budget)) return numbersOf(value).map((item, i) => [String(i), item]);
     const pairs = entries(value, budget);
     for (const [key, item] of pairs) requireInspection(budget, key.length + (typeof item === "string" ? item.length : 0));
     return pairs;
   };
   // Withheld content already debited ONCE when it was queued. Identity lookup
   // only: a queued host value may be a proxy, so no instanceof/prototype read.
-  const reservedSources = new WeakMap<object, readonly [string | undefined, unknown]>();
-  const paid = (key: string | undefined, value: unknown): object => {
-    const token = {}; reservedSources.set(token, [key, value]); return token;
+  const reservedSources = new WeakMap<object, readonly [string | undefined, unknown, boolean]>();
+  const paid = (key: string | undefined, value: unknown, own = false): object => {
+    const token = {}; reservedSources.set(token, [key, value, own]); return token;
   };
+  // The PII rules leave JSON valid, so discovery reads it value by value. Many values must not use up the allowance of the
+  // span: with PII redaction, JSON in which a rule replaced something has an allowance of its own.
+  const redactedJson = (value: unknown): value is string => tc.piiRedaction === true && typeof value === "string" && /^\s*[\[{]/.test(value) && /<[A-Z][A-Z_]+>/.test(value);
   const reserve = (budget: InspectionBudget, key: string | undefined, value: unknown): object => {
     requireInspection(budget, (key?.length ?? 0) + (typeof value === "string" ? value.length : 0));
     return paid(key, value);
@@ -825,8 +1012,9 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           // callback: these characters are never debited a second time. Only
           // nested maps discovery materializes go through the budgeted adapter.
           requireInspection(budget);
-          const [key, item] = reserved, root = {};
-          const read = (node: object): [string, unknown][] => node === root && key !== undefined ? [[key, item]] : discoveryEntries(node, budget);
+          const [key, item, own] = reserved, root = {};
+          const allowance = own ? { ...inspectionBudget(true), remaining: 16 * 1024 * 1024, nodes: 80_000 } : budget;
+          const read = (node: object): [string, unknown][] => node === root && key !== undefined ? [[key, item]] : discoveryEntries(node, allowance);
           for (const secret of discoverSecrets([key === undefined ? item : root], read)) registerSecret(secret);
           continue;
         }
@@ -841,15 +1029,17 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     // Incomplete accounting is never promoted to a successfully inspected view.
     if (incomplete) throw new Error("Privacy secret discovery incomplete");
   };
-  const discoverAttributes = (attrs: unknown, responseContext?: object, admission = false, depth = 0, scanBudget = activeInspection ?? inspectionBudget(), _valueLimit = Infinity, withholdContent = false, queued?: unknown[]): void => {
+  const discoverAttributes = (attrs: unknown, responseContext?: object, admission = false, depth = 0, scanBudget = activeInspection ?? inspectionBudget(tc.piiRedaction), _valueLimit = Infinity, withholdContent = false, queued?: unknown[]): void => {
     if (depth > 16) throw new Error("Privacy capsule budget");
     const sources = queued ?? [], ordinary: [string, unknown][] = [];
+    let vectorNumbers = 0;
     for (const [key, item] of entries(attrs, scanBudget)) {
       // Queue preparation visits a node, not the ordinary text a second time.
       // The queue owns its scalar roots / map values; branches bypassing that
       // queue must debit their source bytes before parsing or provider traversal.
       requireInspection(scanBudget);
       if (item === undefined) continue;
+      if (isNumberList(item, scanBudget) && (vectorNumbers += item.length) > VECTOR_NUMBERS) throw new Error("Privacy vector budget");
       if (!admission && withholdContent && !nonContent(key, item)) {
         // Q8b replaces this value: no marker probe or registered-secret match
         // runs on it. Credential discovery still does, debited once here (key
@@ -903,6 +1093,9 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         } else if (metadataParts) {
           requireInspection(scanBudget, key.length);
           sources.push(...metadataParts);
+        } else if (redactedJson(item)) {
+          requireInspection(scanBudget, key.length + item.length);
+          sources.push(paid(admission ? undefined : key, item, true));
         } else {
           // Admission deliberately does not discover original attribute names.
           // Its scalar queue still owns values; export's map callback owns both.
@@ -939,6 +1132,54 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
     else if (typeof serialized === "string") for (const part of serialized.slice(0, 4096).split(",")) { const i = part.indexOf("="); if (i > 0) add(part.slice(0, i), part.slice(i + 1)); }
     return { ...identityOnly(value), ...(state.length ? { traceState: createTraceState(state.join(",")) } : {}) };
   };
+  /**
+   * The project of a span whose content is withheld, cleaned like any other field, on a small budget of its own.
+   * A server refuses all spans of a request when one of them has no project. span() restores the budgets.
+   */
+  const projectFields = (resource: unknown, extra: Attributes): Attributes => {
+    const result: Attributes = {};
+    spanBudget = { remaining: 64 * 1024, nodes: 1000, unknown: false };
+    activeInspection = spanScanBudget = { ...inspectionBudget(), remaining: 64 * 1024, nodes: 1000 };
+    for (const key of PROJECT_FIELDS) try {
+      const value = data(extra, key) ?? data(resource, key);
+      if (typeof value !== "string" || value.length > 1024) continue;
+      const secrets = snapshot(), clean = emitAttributes(attributes({ [key]: value }, secrets), secrets, spanBudget)[key];
+      if (typeof clean === "string") result[key] = clean;
+    } catch { /* This field stays away. */ }
+    return result;
+  };
+  /**
+   * A copy of a span with REDACTED_VALUE in place of its longest texts, so that the others have at most `kept` characters.
+   * Each text that is replaced is first searched for credentials as a whole, on a budget of its own: a value that is
+   * known from it stays hidden where a shorter field repeats it. Undefined when that search does not end, or when
+   * there is nothing to replace; the span is withheld then.
+   */
+  const withoutLongest = (span: ReadableSpan, kept: number, valueLimit: number, responseContext?: object): ReadableSpan | undefined => {
+    if (types.isProxy(span)) return undefined;
+    activeInspection = spanScanBudget = inspectionBudget();
+    try {
+      const attrs: Attributes = Object.fromEntries(entries(data(span, "attributes"), activeInspection));
+      const texts = Object.entries(attrs).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > REDACTED_VALUE.length)
+        .sort(([, a], [, b]) => b.length - a.length);
+      let total = texts.reduce((sum, [, value]) => sum + value.length, 0);
+      if (total <= kept) return undefined;
+      for (const [key, value] of texts) {
+        if (total <= kept) break;
+        // A search reads each character several times. A conversation that fills the context of a model still fits.
+        if (value.length > 2 * 1024 * 1024) return undefined;
+        const budget = activeInspection = spanScanBudget = { ...inspectionBudget(), remaining: 16 * 1024 * 1024, nodes: 80_000 };
+        // A cut text can hide the beginning of a credential: the span stays withheld, as when the loss check sees it.
+        if (truncatedValue(value, valueLimit, inspectionBudget())) return undefined;
+        discoverAttributes({ [key]: value }, responseContext, false, 0, budget);
+        if (budget.exhausted) return undefined;
+        attrs[key] = REDACTED_VALUE;
+        total -= value.length;
+      }
+      const copy = Object.create(Object.getPrototypeOf(span), { ...Object.getOwnPropertyDescriptors(span), attributes: { value: attrs, enumerable: true, writable: true, configurable: true } });
+      rememberProjectedAttributeDrops(copy, projectedAttributeDrops(span));
+      return copy;
+    } catch { return undefined; }
+  };
   return {
     attributes,
     /** @internal Retain only tightening MIME/type/modality bits from FI-authored writes.
@@ -973,23 +1214,23 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
       }
       return hints;
     },
-    admissionAttributes: (attrs: unknown, responseContext?: object, authoredHints?: PrivacyHints): Attributes => {
+    admissionAttributes: (attrs: unknown, responseContext?: object, authoredHints?: PrivacyHints, context: object | undefined = responseContext): Attributes => {
       // Harvest already-materialized JSON/URLs before scrubbing removes their
       // credential fields. Keep ordinary host metadata names out of admission
       // discovery; the final detached boundary recognizes those original keys.
       discoverAttributes(attrs, responseContext, true);
-      return attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints);
+      return withRuledTexts(keepsTextRule(context), () => attributes(attrs, undefined, data(attrs, "gen_ai.operation.name"), 0, true, false, Infinity, false, undefined, responseContext, undefined, false, authoredHints));
     },
-    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}): ReadableSpan {
+    span(span: ReadableSpan, requestSecrets: readonly string[] | null = [], extraResource: Attributes = {}, strictIdentity = false, keptBefore = Infinity): ReadableSpan {
       const previousBudget = spanBudget, previousScanBudget = spanScanBudget, previousInspection = activeInspection, previousExemption = identityExemption;
       // Unknown provenance keeps the credential name rule until the lineage says otherwise.
       identityExemption = false;
-      const scanBudget = inspectionBudget();
+      const scanBudget = inspectionBudget(tc.piiRedaction);
       activeInspection = scanBudget; spanScanBudget = scanBudget;
       spanBudget = { remaining: 8 * 1024 * 1024, nodes: 20000, unknown: false };
       // Even failure to access the lineage registry must restore the active ledger.
       let cell: Lineage = { limit: Infinity, hostLoss: false, uncertain: false, authored: 0 };
-      let rawContext: unknown, statusCode = 0;
+      let rawContext: unknown, resourceRead: unknown, limitRead = Infinity, certainBefore = false, statusCode = 0;
       let identity: SpanContext = { ...INVALID_SPAN_CONTEXT };
       const base: any = { kind: 0, startTime: [0, 0], endTime: [0, 0], duration: [0, 0], ended: true, droppedAttributesCount: 0, droppedEventsCount: 0, droppedLinksCount: 0 };
       try {
@@ -1012,6 +1253,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         const observedDrops = base.droppedAttributesCount > projectedAttributeDrops(span) || base.droppedEventsCount > 0 || base.droppedLinksCount > 0;
         cell.hostLoss = observedDrops;
         cell = bindLineage(lineage(span), rawContext);
+        certainBefore = !root(cell).uncertain;
         root(cell).hostLoss ||= observedDrops;
         // Grouping keys export as set only on spans made by an FI tracer.
         identityExemption = root(cell).fiAuthored === true;
@@ -1024,13 +1266,14 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         // Preparation refusals must not bypass later independent surfaces. Empty
         // local placeholders are never certified: the failure flag survives.
         let rawAttrs: unknown = {}, events: any[] = [], links: any[] = [];
-        attemptDiscovery(() => { rawAttrs = readResource(resource, scanBudget); });
+        attemptDiscovery(() => { rawAttrs = readResource(resource, scanBudget); resourceRead = rawAttrs; });
         attemptDiscovery(() => { events = surfaceArray(data(span, "events"), scanBudget); });
         attemptDiscovery(() => { links = surfaceArray(data(span, "links"), scanBudget); });
         const nativeLimit = data(span, "_attributeValueLengthLimit") ?? data(data(span, "_spanLimits"), "attributeValueLengthLimit");
         const priorLimit = root(cell).limit;
         const configuredLimit = nativeLimit ?? (Number.isFinite(priorLimit) ? priorLimit : undefined) ?? globalValueLimit() ?? Number(process.env.OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT ?? process.env.OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT);
         const valueLimit = Math.min(typeof configuredLimit === "number" && configuredLimit >= 0 ? configuredLimit : Infinity, priorLimit);
+        limitRead = valueLimit;
         const facts = inspectAttributeLoss(span, valueLimit, scanBudget, rawAttrs, extraResource, root(cell).uncertain, root(cell).hostLoss);
         retainLoss(cell, valueLimit, facts);
         discoveryIncomplete ||= facts.exhausted;
@@ -1101,7 +1344,7 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         if (spanBudget.unknown) root(cell).uncertain = true;
         if (root(cell).uncertain) throw new Error("Privacy lineage inspection incomplete");
         const unknownCopy = root(cell).hostLoss;
-        const currentSecrets = snapshot(), secrets = imageReferences.length ? [...currentSecrets, ...imageReferences] : currentSecrets;
+        const currentSecrets = snapshot(), secrets = imageReferences.length ? fixedSecrets(Object.freeze([...currentSecrets, ...imageReferences])) : currentSecrets;
         const ctx = unknownCopy ? identity : spanContext(rawContext, secrets);
         bindLineage(cell, ctx);
         const unattestedCopy = nativeLimit === undefined && !Number.isFinite(priorLimit) && valueLimit < Infinity;
@@ -1110,14 +1353,17 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
         // conservative media classification only to that projected attribute map;
         // Q8b's lineage-wide blanket remains gated solely by actual host loss.
         const projectedContext = projectedAttributeDrops(span) > 0;
-        const cleanAttributes = (value: unknown, responseContext?: object) => attributes(value, secrets, operation, 0, false, unknownCopy || projectedContext && value === attrs, valueLimit, unattestedCopy, spanType, responseContext, responseContext ? ctx : undefined, unknownCopy);
+        const genkit = data(scope, "name") === "genkit-tracer" || typeof data(attrs, "genkit:type") === "string";
+        const cleanAttributes = (value: unknown, responseContext?: object) => attributes(value, secrets, operation, 0, false, unknownCopy || projectedContext && value === attrs, valueLimit, unattestedCopy, spanType, responseContext, responseContext ? ctx : undefined, unknownCopy, undefined, genkit);
+        if (TEXT_RULE_SCOPES.has(data(scope, "name"))) rememberTextRuleSpan(ctx);
+        const keepsRule = keepsTextRule(ctx);
         const boundaryText = (value: unknown, stripStack = false): string => unknownCopy ? HOST_TRUNCATED : text(stripStack && typeof value === "string" ? stripStackTrace(value) : value, secrets);
         const result = { ...base, spanContext: () => ctx, ...(parent ? { parentSpanContext: unknownCopy ? identityOnly(parent) : spanContext(parent, secrets) } : {}),
-          name: boundaryText(data(span, "name") ?? ""), attributes: cleanAttributes(attrs, lossContext(rawContext)),
+          name: boundaryText(data(span, "name") ?? ""), attributes: withRuledTexts(keepsRule, () => cleanAttributes(attrs, lossContext(rawContext))),
           resource: resourceFromAttributes({ ...cleanAttributes(rawAttrs), ...cleanAttributes(extraResource) }),
           instrumentationScope: { name: boundaryText(data(scope, "name") ?? ""), version: boundaryText(data(scope, "version") ?? ""), schemaUrl: boundaryText(data(scope, "schemaUrl") ?? ""), attributes: cleanAttributes(data(scope, "attributes")) },
-          status: { code: statusCode, ...((unknownCopy || !tc.hideErrorDetails) && data(status, "message") !== undefined ? { message: boundaryText(data(status, "message"), true) } : {}) },
-          events: events.map(event => ({ name: boundaryText(data(event, "name") ?? ""), time: times(data(event, "time")), attributes: cleanAttributes(data(event, "attributes")), droppedAttributesCount: Math.max(hostCount(data(event, "_droppedAttributesCount")), hostCount(data(event, "droppedAttributesCount"))) })),
+          status: { code: statusCode, ...((unknownCopy || !tc.hideErrorDetails) && data(status, "message") !== undefined ? { message: withRuledTexts(keepsRule, () => boundaryText(data(status, "message"), true)) } : {}) },
+          events: events.map(event => ({ name: boundaryText(data(event, "name") ?? ""), time: times(data(event, "time")), attributes: withRuledTexts(keepsRule, () => cleanAttributes(data(event, "attributes"))), droppedAttributesCount: Math.max(hostCount(data(event, "_droppedAttributesCount")), hostCount(data(event, "droppedAttributesCount"))) })),
           links: links.map(link => ({ context: unknownCopy ? identityOnly(data(link, "context")) : spanContext(data(link, "context"), secrets), attributes: cleanAttributes(data(link, "attributes")), droppedAttributesCount: Math.max(hostCount(data(link, "_droppedAttributesCount")), hostCount(data(link, "droppedAttributesCount"))) })),
         } as ReadableSpan;
         // Nothing partially built is returned after a late failure/observation.
@@ -1131,13 +1377,27 @@ export function privacyFilter(options: PrivacyOptions = {}, configured: readonly
           else delete result.attributes[DROPPED_CONTENT_COUNT];
         }
         if (unknownCopy) result.attributes[HOST_DATA_UNKNOWN] = true;
-        rememberProjectedAttributeDrops(result, projectedAttributeDrops(span));
-        bindLineage(cell, result); return result;
+        if (strictIdentity) for (const key of [AGENT_NAME, AGENT_ID]) {
+          const value = result.attributes[key];
+          if (typeof value === "string") result.attributes[key] = redactPiiInString(value);
+        }
+        // The same secrets array as projection (no second registry read) and the span's remaining allowance.
+        const emitted = emitSpan(result, secrets, spanBudget, keepsRule);
+        rememberProjectedAttributeDrops(emitted, projectedAttributeDrops(span));
+        bindLineage(cell, emitted); return emitted;
       } catch {
+        // Too much to read, and nothing else is wrong: read the span again, by the same rules, with its shorter texts only.
+        if (scanBudget.exhausted && certainBefore && !root(cell).hostLoss) for (const kept of KEPT_CHARACTERS) {
+          if (kept >= keptBefore) continue;
+          const shorter = withoutLongest(span, kept, limitRead, lossContext(rawContext));
+          if (!shorter) continue;
+          root(cell).uncertain = false;
+          return this.span(shorter, requestSecrets, extraResource, strictIdentity, kept);
+        }
         root(cell).uncertain = true;
         // FI refusal is not host loss. Preserve validated structural fields and
         // discard all content without further host probes or stale exemptions.
-        const result = { ...base, spanContext: () => identity, name: HOST_TRUNCATED, attributes: root(cell).hostLoss ? { [HOST_DATA_UNKNOWN]: true } : {}, status: { code: statusCode }, events: [], links: [], resource: resourceFromAttributes({}), instrumentationScope: { name: HOST_TRUNCATED } } as ReadableSpan;
+        const result = { ...base, spanContext: () => identity, name: HOST_TRUNCATED, attributes: root(cell).hostLoss ? { [HOST_DATA_UNKNOWN]: true } : {}, status: { code: statusCode }, events: [], links: [], resource: resourceFromAttributes(projectFields(resourceRead, extraResource)), instrumentationScope: { name: HOST_TRUNCATED } } as ReadableSpan;
         try {
           rememberProjectedAttributeDrops(result, projectedAttributeDrops(span));
           bindLineage(cell, identity); bindLineage(cell, result);

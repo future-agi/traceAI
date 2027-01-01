@@ -64,17 +64,17 @@ class CrewAIInstrumentor(BaseInstrumentor):  # type: ignore
             import_module("crewai").Task, "_execute_core", None
         )
         wrap_function_wrapper(
-            module="crewai",
-            name="Task._execute_core",
-            wrapper=execute_core_wrapper,
+            "crewai",
+            "Task._execute_core",
+            execute_core_wrapper,
         )
 
         kickoff_wrapper = _KickoffWrapper(tracer=self._tracer)
         self._original_kickoff = getattr(import_module("crewai").Crew, "kickoff", None)
         wrap_function_wrapper(
-            module="crewai",
-            name="Crew.kickoff",
-            wrapper=kickoff_wrapper,
+            "crewai",
+            "Crew.kickoff",
+            kickoff_wrapper,
         )
 
         use_wrapper = _ToolUseWrapper(tracer=self._tracer)
@@ -82,9 +82,9 @@ class CrewAIInstrumentor(BaseInstrumentor):  # type: ignore
             import_module("crewai.tools.tool_usage").ToolUsage, "_use", None
         )
         wrap_function_wrapper(
-            module="crewai.tools.tool_usage",
-            name="ToolUsage._use",
-            wrapper=use_wrapper,
+            "crewai.tools.tool_usage",
+            "ToolUsage._use",
+            use_wrapper,
         )
 
         # These entry points do not exist on the supported 0.41.1 floor.

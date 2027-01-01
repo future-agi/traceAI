@@ -17,6 +17,13 @@ final class Lifecycle {
         if (INSIDE.get()) return;
         dispatch(action, timeout, wait, WORKER);
     }
+    /** Waits on the caller's own thread, so that waiting for the end of the agent holds up no flush. The result must be the agent's own. */
+    static void await(CompletableResultCode result, Duration timeout) {
+        if (INSIDE.get() || timeout == null || timeout.isNegative()) return;
+        long nanos;
+        try { nanos = timeout.toNanos(); } catch (ArithmeticException ignored) { nanos = TimeUnit.SECONDS.toNanos(5); }
+        result.join(nanos, TimeUnit.NANOSECONDS);
+    }
     private static void dispatch(Supplier<CompletableResultCode> action, Duration timeout, boolean wait, ExecutorService worker) {
         if (timeout == null || timeout.isNegative() || timeout.isZero()) {
             // A zero wait budget must not abandon owned resources.

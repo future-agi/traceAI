@@ -20,7 +20,7 @@ Framework-specific instrumentation packages for TypeScript.
 
 ```bash
 # Install core and your frameworks
-npm install @traceai/fi-core @traceai/openai @opentelemetry/instrumentation
+npm install @traceai/fi-core @traceai/openai @opentelemetry/instrumentation@^0.202.0
 
 # Or multiple frameworks
 npm install @traceai/fi-core @traceai/openai @traceai/anthropic @traceai/langchain
@@ -52,7 +52,7 @@ import X from "x";
 const client = new X();
 ```
 
-**Important**: Register instrumentations BEFORE creating framework clients!
+**Important**: Register instrumentations BEFORE creating framework clients! With ES modules, imports run before the rest of the file, wherever they stand. Then the library is loaded before the instrumentation is registered: pass it to `manuallyInstrument()` before you create a client, as in the examples below. With CommonJS, register the instrumentation before `require("x")` instead.
 
 ## @traceai/openai
 
@@ -77,6 +77,7 @@ registerInstrumentations({
 
 // Now use OpenAI
 import OpenAI from "openai";
+instrumentation.manuallyInstrument(OpenAI);
 const openai = new OpenAI();
 
 const response = await openai.chat.completions.create({
@@ -106,19 +107,23 @@ if (isPatched()) {
 
 ## @traceai/anthropic
 
+This package is for `@anthropic-ai/sdk` 0.27. Newer SDKs with built-in OpenTelemetry trace by themselves and do not need it: see the [package README](../../typescript/packages/traceai_anthropic/README.md#sdks-with-native-opentelemetry). The command below installs SDK 0.27, also in a project that has a newer one.
+
 ```bash
-npm install @traceai/anthropic @anthropic-ai/sdk
+npm install @traceai/anthropic @anthropic-ai/sdk@^0.27.3
 ```
 
 ```typescript
 import { AnthropicInstrumentation } from "@traceai/anthropic";
 
+const instrumentation = new AnthropicInstrumentation();
 registerInstrumentations({
     tracerProvider: provider,
-    instrumentations: [new AnthropicInstrumentation()],
+    instrumentations: [instrumentation],
 });
 
 import Anthropic from "@anthropic-ai/sdk";
+instrumentation.manuallyInstrument(Anthropic);
 const anthropic = new Anthropic();
 
 const response = await anthropic.messages.create({

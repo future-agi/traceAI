@@ -49,6 +49,7 @@ type spanRecord struct {
 	// the SDK does); the span gets that many placeholders when it ends so its dropped counts stay the SDK's.
 	eventsDropped, linksDropped int
 	status                      *rawStatus
+	pairs                       bool // the module's texts follow the credential pair rule (see moduleMask)
 	// ending is set by the update that takes End's snapshot: what is added after it is ignored, so the record stays the
 	// snapshot the span replayed.
 	ending bool
@@ -186,7 +187,7 @@ func (p *processorRegistration) endPrivacy(span sdktrace.ReadOnlySpan) (*string,
 	if r := store.spans[key]; r != nil {
 		session = r.session
 		if r.raw != nil || r.rawName != nil || r.events != nil || r.links != nil || r.status != nil {
-			raw = &rawSpan{attrs: r.raw, name: r.rawName, events: r.events, links: r.links, status: r.status}
+			raw = &rawSpan{attrs: r.raw, name: r.rawName, events: r.events, links: r.links, status: r.status, pairs: r.pairs}
 		}
 	}
 	delete(store.spans, key)
@@ -204,6 +205,7 @@ type rawSpan struct {
 	events []rawEvent
 	links  []rawLink
 	status *rawStatus
+	pairs  bool // see spanRecord
 	// What the record let go of past the provider's count limits (see spanRecord).
 	eventsDropped, linksDropped int
 }
@@ -432,6 +434,9 @@ type spanSanitizer struct {
 	// ContextWithSessionID (see sessionID). Every other session.id, including
 	// one another span processor set or replaced, is redacted by name.
 	session *string
+	// pairs, set for what a module wrote on its span (see moduleMask), walks and
+	// emits those texts under the credential pair rule.
+	pairs bool
 }
 
 func (s *spanSanitizer) spend(n, bytes, depth int) {
@@ -443,8 +448,39 @@ func (s *spanSanitizer) spend(n, bytes, depth int) {
 }
 func (s *spanSanitizer) text(key, value string) string {
 	s.spend(1, len(value), 0)
-	value = wire.PrivacyAttributeStringWithMasker(key, value, s.secrets.replace)
+	if s.pairs {
+		value = s.registered().PairRuleValue(value, key, nil, s.secrets.replace, nil).(string)
+	} else {
+		value = s.registered().Value(value, key, nil, s.secrets.replace, nil).(string)
+	}
 	return sanitize(value, s.config.TraceConfig).(string)
+}
+
+// registered is the indexed values of the span's one secret snapshot (the
+// same list its masker replaces), for the quoted-piece mapping and for final
+// emission. It never reads the registry again.
+func (s *spanSanitizer) registered() *wire.KnownValues {
+	if s.secrets == nil {
+		return nil
+	}
+	return s.secrets.known()
+}
+
+// takeText charges final emission's escaped-spelling reads to the span's own
+// byte budget. Unlike spend it never panics: when the budget is exhausted the
+// emitter redacts the enclosing exported value (a whole map or array
+// attribute value), never the whole span.
+func (s *spanSanitizer) takeText(size int) bool {
+	s.bytes -= size
+	return s.bytes >= 0
+}
+
+// emitter is the span's one final emitter. Build it only after every walk and
+// projection of the span has run: nothing spends the budget after emission.
+func (s *spanSanitizer) emitter() spanEmitter {
+	emit := s.registered().Emitter(s.takeText)
+	emit.Pairs = s.pairs
+	return spanEmitter{emit: emit}
 }
 
 // sessionID scrubs a top-level session.id on one of the agent's wire spans.
@@ -459,10 +495,19 @@ func (s *spanSanitizer) sessionID(value string) (string, bool) {
 		return s.text("", value), true
 	case s.risk != nil && s.risk.Truncated != nil && s.risk.Truncated(value) && strings.HasPrefix(*s.session, value):
 		s.spend(1, len(value), 0)
-		value = wire.PrivacyValueFailClosed(value, "", nil, s.secrets.replace, *s.risk).(string)
+		value = s.registered().Value(value, "", nil, s.secrets.replace, s.risk).(string)
 		return sanitize(value, s.config.TraceConfig).(string), true
 	}
 	return "", false
+}
+
+// walk is the catalog walk of one attribute object, in the fail-closed media
+// mode when its MIME/type context may be incomplete.
+func (s *spanSanitizer) walk(values, siblings map[string]any) any {
+	if s.pairs {
+		return s.registered().PairRuleValue(values, "", siblings, s.secrets.replace, s.risk)
+	}
+	return s.registered().Value(values, "", siblings, s.secrets.replace, s.risk)
 }
 
 func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int, _ int) []attribute.KeyValue {
@@ -491,11 +536,37 @@ func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int,
 		original[key] = kv.Value
 		values[key] = s.native(kv.Value, depth+1)
 	}
-	var clean any
-	if s.risk != nil {
-		clean = wire.PrivacyValueFailClosed(values, "", s.siblings, s.secrets.replace, *s.risk)
-	} else {
-		clean = wire.PrivacyValueWithMasker(values, "", s.siblings, s.secrets.replace)
+	clean := s.walk(values, s.siblings)
+	if clean == wire.CredentialRedacted {
+		// A name of more than the catalog's depth budget makes its exported
+		// value the placeholder. Each attribute is one exported value: walk
+		// them one by one, every attribute still a sibling hint of the others.
+		siblings := make(map[string]any, len(s.siblings)+len(values))
+		for key, value := range s.siblings {
+			siblings[key] = value
+		}
+		for key, value := range values {
+			siblings[key] = value
+		}
+		each := make(map[string]any, len(values))
+		for _, kv := range attrs {
+			key := string(kv.Key)
+			value, ok := values[key]
+			if !ok {
+				continue
+			}
+			one, _ := s.walk(map[string]any{key: value}, siblings).(map[string]any)
+			if one == nil {
+				one = map[string]any{s.text("", key): wire.CredentialRedacted}
+			}
+			for name, value := range one {
+				if _, collision := each[name]; collision {
+					value = wire.CredentialRedacted
+				}
+				each[name] = value
+			}
+		}
+		clean = each
 	}
 	// Hide references with the same detached sibling context as the catalog
 	// walk. Per-value hiding cannot associate flattened MIME/type hints with URLs.
@@ -520,14 +591,17 @@ func (s *spanSanitizer) attrs(attrs []attribute.KeyValue, event bool, depth int,
 			delete(session, key)
 			continue
 		}
-		if value, ok := fields[key]; ok {
+		// The catalog walk scrubs keys as it scrubs text; keys that are one
+		// after scrubbing keep one key (the first one's place).
+		name := s.text("", key)
+		if value, ok := fields[name]; ok {
 			// The host hide-policy marker is not raw base64. Keep that stronger
 			// policy's stable result even if its spelling resembles media magic.
 			if old := original[key]; old.Type() == attribute.STRING && old.AsString() == RedactedValue {
 				value = RedactedValue
 			}
-			out = append(out, attribute.KeyValue{Key: attribute.Key(s.text("", key)), Value: s.typed(value, original[key], depth+1)})
-			delete(fields, key)
+			out = append(out, attribute.KeyValue{Key: attribute.Key(name), Value: s.typed(value, original[key], depth+1)})
+			delete(fields, name)
 		}
 	}
 	return out
@@ -542,14 +616,15 @@ func (s *spanSanitizer) protectedOnly(clean any, attrs []attribute.KeyValue, ori
 	out := map[string]any{}
 	for _, kv := range attrs {
 		key := string(kv.Key)
-		value, present := fields[key]
+		name := s.text("", key)
+		value, present := fields[name]
 		old, kept := original[key]
 		if !present || !kept || protectedAttributePriority(attribute.KeyValue{Key: kv.Key, Value: old}) < 0 {
 			continue
 		}
-		if one, ok := sanitize(map[string]any{key: value}, s.config.TraceConfig).(map[string]any); ok {
-			if value, ok := one[key]; ok {
-				out[key] = value
+		if one, ok := sanitize(map[string]any{name: value}, s.config.TraceConfig).(map[string]any); ok {
+			if value, ok := one[name]; ok {
+				out[name] = value
 			}
 		}
 	}
@@ -883,6 +958,8 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 			s.operation = kv.Value.AsString()
 		}
 	}
+	raw, _ := rawView(span)
+	s.pairs = raw.pairs
 	status := span.Status()
 	status.Description = s.text("", status.Description)
 	if hidesContent(c.TraceConfig) {
@@ -907,7 +984,8 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 		links[i].Attributes = s.attrs(links[i].Attributes, false, 0, 0)
 		links[i].SpanContext = s.spanContext(links[i].SpanContext)
 	}
-	s.risk = nil // Resource and scope attributes have no span limits.
+	// Resource and scope attributes have no span limits, and are the same for every span of the provider.
+	s.risk, s.pairs = nil, false
 	r := exportResource(span.Resource(), res)
 	if r != nil {
 		r = resource.NewWithAttributes(s.text("", r.SchemaURL()), s.attrs(r.Attributes(), false, 0, 0)...)
@@ -915,11 +993,224 @@ func exportSpanLimited(span sdktrace.ReadOnlySpan, c Config, res *resource.Resou
 	scope := span.InstrumentationScope()
 	scope.Name, scope.Version, scope.SchemaURL = s.text("", scope.Name), s.text("", scope.Version), s.text("", scope.SchemaURL)
 	scope.Attributes = attribute.NewSet(s.attrs(scope.Attributes.ToSlice(), false, 0, 0)...)
-	s.risk = mediaRisk(span.Attributes(), span.DroppedAttributes(), valueLimit)
+	s.risk, s.pairs = mediaRisk(span.Attributes(), span.DroppedAttributes(), valueLimit), raw.pairs
 	if own, ok := span.(sessionSpan); ok {
 		s.session = &own.session
 	}
-	attrs := s.attrs(span.Attributes(), false, 0, 0)
+	written := span.Attributes()
+	if failedResult(span, s.operation) {
+		written = s.resultErrors(written)
+		if status.Description != "" {
+			status.Description = s.resultStatus(span)
+		}
+	}
+	attrs := s.attrs(written, false, 0, 0)
 	attrs, events = capAfterReplacement(span, attrs, events, valueLimit)
-	return privateSpan{ReadOnlySpan: span, name: s.text("", span.Name()), attrs: attrs, events: events, links: links, status: status, res: r, scope: scope, ctx: s.spanContext(span.SpanContext()), parent: s.spanContext(span.Parent())}
+	view := privateSpan{ReadOnlySpan: span, name: s.text("", span.Name()), attrs: attrs, events: events, links: links, status: status, res: r, scope: scope, ctx: s.spanContext(span.SpanContext()), parent: s.spanContext(span.Parent())}
+	// Every walk and projection above is done; emission reads only the view.
+	return s.emitter().span(view)
+}
+
+const (
+	responsesScope  = "github.com/future-agi/traceAI/go/openai"
+	errorMessageKey = "error.message"
+	// The status of a failed result begins with it (setResponseError in go/openai/stream.go).
+	resultErrorStatus = "error in response"
+)
+
+// failedResult reports a go/openai span of a Responses call that was answered without an HTTP error and has an error message: the
+// provider's message of a failed result or of a stream's error event, which always follows the credential pair rule. A span at
+// its attribute limit may have dropped both attributes, so the words go/openai begins such a status with decide too (that of an
+// HTTP error begins with "HTTP").
+func failedResult(span sdktrace.ReadOnlySpan, operation string) bool {
+	if operation != "generate_content" || span.InstrumentationScope().Name != responsesScope {
+		return false
+	}
+	answered, message := false, false
+	for _, kv := range span.Attributes() {
+		switch kv.Key {
+		case "http.response.status_code":
+			answered = kv.Value.AsInt64() < 400
+		case errorMessageKey:
+			message = true
+		}
+	}
+	return answered && message || strings.HasPrefix(span.Status().Description, resultErrorStatus)
+}
+
+// pairText is text for a value that always follows the credential pair rule.
+func (s *spanSanitizer) pairText(key, value string, risk *wire.MediaRisk) string {
+	s.spend(1, len(value), 0)
+	value = s.registered().PairRuleString(key, value, s.secrets.replace, risk)
+	return sanitize(value, s.config.TraceConfig).(string)
+}
+
+// resultErrors is a failed result's attributes with the error message through the pair rule, before the walk of all of them.
+func (s *spanSanitizer) resultErrors(attrs []attribute.KeyValue) []attribute.KeyValue {
+	out := append([]attribute.KeyValue(nil), attrs...)
+	for i, kv := range out {
+		if kv.Key == errorMessageKey && kv.Value.Type() == attribute.STRING {
+			out[i].Value = attribute.StringValue(s.pairText(errorMessageKey, kv.Value.AsString(), s.risk))
+		}
+	}
+	return out
+}
+
+// resultStatus is a failed result's status text. The message at its end is read on its own, so that the provider's error code
+// before it is no name of a pair.
+func (s *spanSanitizer) resultStatus(span sdktrace.ReadOnlySpan) string {
+	description := span.Status().Description
+	for _, kv := range span.Attributes() {
+		if kv.Key != errorMessageKey || kv.Value.Type() != attribute.STRING || kv.Value.AsString() == "" {
+			continue
+		}
+		if start, found := strings.CutSuffix(description, ": "+kv.Value.AsString()); found {
+			return s.text("", start) + ": " + s.pairText("", kv.Value.AsString(), nil)
+		}
+	}
+	return s.pairText("", description, nil)
+}
+
+// spanEmitter is the final emission of one span's export view. Its one
+// wire.PrivacyEmitter carries the snapshot the span's sanitizer masked with
+// and charges the span's remaining byte budget; it never reads the registry.
+// A string value, a string-array element and an attribute key are each one
+// emitted value; a map or array attribute value (attribute.MAP or
+// attribute.SLICE) is one emitted value as a whole. When a budget runs out
+// (the escaped-spelling text budget or the name path budget) that value
+// becomes the placeholder, never the whole span. Text without a backslash
+// takes the emitter's unchanged path. The zero value emits with no secrets and
+// no outer budget.
+type spanEmitter struct{ emit wire.PrivacyEmitter }
+
+// All inputs are detached, already masked export values. No capture,
+// truncation or policy decision may depend on the spelling emitted here.
+func (e spanEmitter) span(s privateSpan) privateSpan {
+	s.name = e.emit.String(s.name)
+	s.status.Description = e.emit.String(s.status.Description)
+	s.attrs = e.attrs(s.attrs)
+	for i := range s.events {
+		ev := &s.events[i]
+		ev.Name, ev.Attributes = e.emit.String(ev.Name), e.attrs(ev.Attributes)
+	}
+	for i := range s.links {
+		l := &s.links[i]
+		l.SpanContext, l.Attributes = e.context(l.SpanContext), e.attrs(l.Attributes)
+	}
+	s.ctx, s.parent = e.context(s.ctx), e.context(s.parent)
+	e.emit.Pairs = false // As they were walked: see exportSpanLimited.
+	if s.res != nil {
+		s.res = resource.NewWithAttributes(e.emit.String(s.res.SchemaURL()), e.attrs(s.res.Attributes())...)
+	}
+	s.scope.Name, s.scope.Version, s.scope.SchemaURL = e.emit.String(s.scope.Name), e.emit.String(s.scope.Version), e.emit.String(s.scope.SchemaURL)
+	s.scope.Attributes = attribute.NewSet(e.attrs(s.scope.Attributes.ToSlice())...)
+	return s
+}
+
+// attrs emits keys and values; keys that coincide after emission keep one
+// key (the first one's place) holding the placeholder.
+func (e spanEmitter) attrs(attrs []attribute.KeyValue) []attribute.KeyValue {
+	return emitAttrs(attrs, e.emit.Key, e.value)
+}
+
+// emitAttrs is attrs with the key and value emission supplied by the caller:
+// the span's attributes use one emitted value per key and per value, the
+// members of a map attribute value use the leaves of that one enclosing value.
+func emitAttrs(attrs []attribute.KeyValue, key func(string) string, value func(attribute.Value) attribute.Value) []attribute.KeyValue {
+	if len(attrs) == 0 {
+		return attrs
+	}
+	out := make([]attribute.KeyValue, 0, len(attrs))
+	seen := make(map[attribute.Key]int, len(attrs))
+	for _, kv := range attrs {
+		kv.Key = attribute.Key(key(string(kv.Key)))
+		if index, exists := seen[kv.Key]; exists {
+			out[index].Value = attribute.StringValue(wire.CredentialRedacted)
+			continue
+		}
+		kv.Value = value(kv.Value)
+		seen[kv.Key] = len(out)
+		out = append(out, kv)
+	}
+	return out
+}
+
+func (e spanEmitter) value(v attribute.Value) attribute.Value {
+	switch v.Type() {
+	case attribute.STRING:
+		return attribute.StringValue(e.emit.String(v.AsString()))
+	case attribute.STRINGSLICE:
+		values := append([]string(nil), v.AsStringSlice()...)
+		for i := range values {
+			values[i] = e.emit.String(values[i])
+		}
+		return attribute.StringSliceValue(values)
+	case attribute.SLICE, attribute.MAP:
+		// A map or array attribute value is one exported value: a leaf or a
+		// key anywhere inside it that exhausts a budget (the escaped-spelling
+		// text budget or the name path budget) makes the whole value the
+		// placeholder (fail closed), as the reference exports it.
+		exceeded := false
+		clean := e.enclosed(v, &exceeded)
+		if exceeded {
+			return attribute.StringValue(wire.CredentialRedacted)
+		}
+		return clean
+	default:
+		return v
+	}
+}
+
+// enclosed emits the leaves and keys of one map or array attribute value, each
+// as before, and sets *exceeded when any of them exhausts a budget. After
+// that no further leaf is read: the caller discards the whole value.
+func (e spanEmitter) enclosed(v attribute.Value, exceeded *bool) attribute.Value {
+	leaf := func(s string, key bool) string {
+		if *exceeded {
+			return wire.CredentialRedacted
+		}
+		clean, over := e.emit.Leaf(s, key)
+		*exceeded = over
+		return clean
+	}
+	switch v.Type() {
+	case attribute.STRING:
+		return attribute.StringValue(leaf(v.AsString(), false))
+	case attribute.STRINGSLICE:
+		values := append([]string(nil), v.AsStringSlice()...)
+		for i := range values {
+			values[i] = leaf(values[i], false)
+		}
+		return attribute.StringSliceValue(values)
+	case attribute.SLICE:
+		values := append([]attribute.Value(nil), v.AsSlice()...)
+		for i := range values {
+			values[i] = e.enclosed(values[i], exceeded)
+		}
+		return attribute.SliceValue(values...)
+	case attribute.MAP:
+		key := func(s string) string { return leaf(s, true) }
+		member := func(value attribute.Value) attribute.Value { return e.enclosed(value, exceeded) }
+		return attribute.MapValue(emitAttrs(v.AsMap(), key, member)...)
+	default:
+		return v
+	}
+}
+
+func (e spanEmitter) context(ctx trace.SpanContext) trace.SpanContext {
+	// Start from BASE's surviving members, in order. Insert prepends, so
+	// rebuild in reverse. A value that becomes invalid is dropped, not repaired.
+	var members [][2]string
+	ctx.TraceState().Walk(func(k, v string) bool {
+		// Both halves of a tracestate member are prose, never JSON documents.
+		members = append(members, [2]string{e.emit.Key(k), e.emit.Key(v)})
+		return true
+	})
+	var state trace.TraceState
+	for i := len(members) - 1; i >= 0; i-- {
+		if next, err := state.Insert(members[i][0], members[i][1]); err == nil {
+			state = next
+		}
+	}
+	return ctx.WithTraceState(state)
 }

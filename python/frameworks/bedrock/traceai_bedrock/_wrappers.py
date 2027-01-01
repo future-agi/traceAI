@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable
 
 import wrapt
@@ -8,7 +9,10 @@ from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.trace import Status, StatusCode, Tracer
 
+from fi_instrumentation import TraceConfig, safe_json_dumps
+from fi_instrumentation.instrumentation.config import REDACTED_VALUE
 from traceai_bedrock._attribute_extractor import AttributeExtractor
+from traceai_bedrock._proxy import _no_err
 from traceai_bedrock._rag_wrappers import _RagEventStream
 from traceai_bedrock._response_accumulator import _ResponseAccumulator
 from traceai_bedrock.utils import _EventStream, _use_span
@@ -85,6 +89,77 @@ class _InvokeModelWithResponseStream(_WithTracer):
             return response
 
 
+class _AgentEventStream(_EventStream):
+    """Finalize agent telemetry when the caller closes without exhausting the stream."""
+
+    def close(self) -> Any:
+        callback = _no_err(self._self_callback)
+        try:
+            result = self.__wrapped__.close()
+        except BaseException as exc:
+            callback(exc)
+            raise
+        callback(StopIteration())
+        return result
+
+
+# Arguments of invoke_agent that name or configure the call. Every other argument, such as inputText
+# and sessionState, can hold what the user wrote and follows the settings that hide input.
+_AGENT_SETTINGS = frozenset({
+    "agentAliasId", "agentId", "bedrockModelConfigurations", "enableTrace", "endSession", "memoryId",
+    "promptCreationConfigurations", "sessionId", "sourceArn", "streamingConfigurations",
+})
+# Session attributes can pass credentials to the functions of an agent.
+_CREDENTIAL_NAME = re.compile(
+    r"api_?key|access_?key|private_?key|secret(?!ar[iy])|passw|credential|authorization|cookie|token$"
+)
+# Tokens a model reads and marks of a position in a list, such as eos_token and nextPageToken.
+_PLAIN_TOKEN = re.compile(
+    r"(?:^|[^A-Za-z]|(?<=[a-z])(?=[A-Z]))"
+    r"(?i:bos|cls|continuation|end|eos|mask|max|next|pad|page|prev|previous|sep|start|stop|unk)"
+    r"[\W_]?(?i:token)$"
+)
+
+
+def _is_credential_name(name: str) -> bool:
+    found = _CREDENTIAL_NAME.search(name.lower().replace("-", "_"))
+    return found is not None and not (found.group() == "token" and _PLAIN_TOKEN.search(name))
+
+
+def _without_credentials(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            name: REDACTED_VALUE
+            if _is_credential_name(str(name))
+            else _without_credentials(member)
+            for name, member in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_without_credentials(item) for item in value]
+    return value
+
+
+def _agent_request_attributes(tracer: Tracer, request: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of invoke_agent under their own names."""
+    config = getattr(tracer, "_self_config", None) or TraceConfig()
+    attributes = {}
+    for name, value in request.items():
+        if value is None:
+            continue
+        if name not in _AGENT_SETTINGS and any(
+            getattr(config, setting, False)
+            for setting in ("hide_inputs", "hide_input_messages", "hide_input_text", "hide_input_images")
+        ):
+            value = REDACTED_VALUE
+        elif not isinstance(value, (bool, int, float, str)):
+            try:
+                value = safe_json_dumps(_without_credentials(value))
+            except (TypeError, ValueError, RecursionError):
+                continue  # boto3 reports an argument of the wrong type to the caller
+        attributes[name] = value
+    return attributes
+
+
 class _InvokeAgentWithResponseStream(_WithTracer):
     _name = "bedrock_agent.invoke_agent"
 
@@ -104,6 +179,7 @@ class _InvokeAgentWithResponseStream(_WithTracer):
             end_on_exit=False,
         ) as span:
             attributes = {
+                **_agent_request_attributes(self._tracer, kwargs),
                 SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.AGENT.value,
                 SpanAttributes.GEN_AI_PROVIDER_NAME: FiLLMProviderValues.AWS.value,
             }
@@ -112,7 +188,7 @@ class _InvokeAgentWithResponseStream(_WithTracer):
             span.set_attributes({k: v for k, v in attributes.items() if v is not None})
             try:
                 response = wrapped(*args, **kwargs)
-                response["completion"] = _EventStream(
+                response["completion"] = _AgentEventStream(
                     response["completion"],
                     _ResponseAccumulator(span, self._tracer, kwargs),
                     _use_span(span),

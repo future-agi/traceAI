@@ -228,7 +228,7 @@ eval_tags = [
         eval_name=EvalName.TASK_COMPLETION,
         custom_eval_name="agent_task_completion",
         mapping={
-            "task": "raw.input",
+            "input": "raw.input",
             "output": "raw.output"
         },
         model=ModelChoices.TURING_SMALL
@@ -239,7 +239,7 @@ eval_tags = [
         value=EvalSpanKind.LLM,
         eval_name=EvalName.COMPLETENESS,
         custom_eval_name="output_completeness",
-        mapping={"output": "raw.output"},
+        mapping={"input": "raw.input", "output": "raw.output"},
         model=ModelChoices.TURING_SMALL
     )
 ]

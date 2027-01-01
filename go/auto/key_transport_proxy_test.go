@@ -229,9 +229,9 @@ func TestKeyTransportHTTPSNoProxyGoesDirect(t *testing.T) {
 	}
 }
 
-// A key-carrying plaintext send is direct: no proxy variable, in either case, carries it. The dialed address is
-// the target itself, never the proxy, and the proxy sees nothing.
-func TestKeyTransportPlaintextIsNeverProxied(t *testing.T) {
+// A plaintext send to another host uses HTTP_PROXY, in either case. The other proxy variables do not apply to it: the
+// dialed address is then the target itself and the proxy sees nothing.
+func TestKeyTransportPlaintextUsesTheHTTPProxyOnly(t *testing.T) {
 	for _, env := range []string{"HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy"} {
 		t.Run(env, func(t *testing.T) {
 			clearProxyEnv(t)
@@ -249,9 +249,15 @@ func TestKeyTransportPlaintextIsNeverProxied(t *testing.T) {
 			// A named, non-loopback host the proxy variables would normally cover; its connections go to the local collector.
 			resp, err := post(exporterTo(nil, "collector.internal:4318", collector.Listener.Addr().String(), &dialed, &mu), "http://collector.internal:4318/tracer/v1/traces")
 			if err != nil {
-				t.Fatalf("the opted-in plaintext send failed: %v", err)
+				t.Fatalf("the plaintext send failed: %v", err)
 			}
 			resp.Body.Close()
+			if strings.EqualFold(env, "HTTP_PROXY") {
+				if proxy.plain.Load() != 1 || received.Load() != nil {
+					t.Fatalf("the proxy was not used: proxied=%d received=%v", proxy.plain.Load(), received.Load())
+				}
+				return
+			}
 			if received.Load() != proxyTestKey {
 				t.Fatalf("the collector did not receive the keys: %v", received.Load())
 			}
@@ -287,14 +293,17 @@ func TestKeyTransportLoopbackPlaintextIsDirectWithProxyVariablesSet(t *testing.T
 	}
 }
 
-// The proxy decision itself, read per request: https follows the environment, plaintext is always direct.
+// The proxy decision itself, read per request: it follows the environment.
 func TestKeyTransportProxyDecision(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("HTTP_PROXY", "http://proxy.internal:3128")
 	t.Setenv("HTTPS_PROXY", "http://proxy.internal:3129")
 	proxy := exporterClient("", false).Transport.(*collectorTransport).Transport.Proxy
 	for target, want := range map[string]string{
-		"http://collector.internal:4318/x":  "",
+		"http://collector.internal:4318/x":  "http://proxy.internal:3128",
+		"http://localhost:4318/x":           "",
+		"http://127.0.0.1:4318/x":           "",
+		"http://[::1]:4318/x":               "",
 		"https://api.futureagi.com/x":       "http://proxy.internal:3129",
 		"https://collector.internal:4318/x": "http://proxy.internal:3129",
 	} {

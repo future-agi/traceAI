@@ -1,7 +1,7 @@
 import logging
 import sys
 from urllib.parse import urlsplit
-from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 from fi_instrumentation import safe_json_dumps
 from opentelemetry import trace as trace_api
@@ -43,6 +43,25 @@ def is_deepseek_client(instance: Any) -> bool:
     except Exception:
         pass
     return False
+
+
+def _reusable_messages(arguments: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The same arguments, with a one-time iterable of messages as a list that tracing and the SDK can both read."""
+    messages = arguments.get("messages")
+    if isinstance(messages, Iterable) and not isinstance(messages, (list, tuple, str, Mapping)):
+        return {**arguments, "messages": list(messages)}
+    return arguments
+
+
+def _readable_attributes(attributes: Iterable[Tuple[str, AttributeValue]]) -> Dict[str, AttributeValue]:
+    """The attributes up to the first that cannot be read. Tracing never makes the application's call fail."""
+    result: Dict[str, AttributeValue] = {}
+    try:
+        for key, value in attributes:
+            result[key] = value
+    except Exception as error:
+        logger.warning("Could not record a part of the request (%s)", type(error).__name__)
+    return result
 
 
 def _to_dict(obj: Any) -> Dict[str, Any]:

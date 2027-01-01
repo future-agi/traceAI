@@ -20,6 +20,10 @@ defaults:
   run:
     shell: bash
 
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
 jobs:
   compatibility:
     name: Temporal ${{ matrix.temporal }} / Python ${{ matrix.python }}
@@ -33,7 +37,7 @@ jobs:
             temporal: '1.34.0'
             otel: '1.39.0'
           - python: '3.13'
-            temporal: '1.35.0'
+            temporal: '1.38.0'
             otel: '1.45.2'
     env:
       REQUIRE_TEMPORAL_INTEGRATION: '1'
