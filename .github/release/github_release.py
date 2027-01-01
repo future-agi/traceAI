@@ -6,13 +6,20 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import release_notes
 
 # Release-please writes no changelog (skip-changelog), so a release's notes list its commits instead.
 COMMIT_PAGES = 5
+CREATE_ATTEMPTS = 5
+CREATE_PAUSE = 15  # seconds, times the number of the attempt: 2.5 minutes in all
+# gh's words for a server error or a broken connection. A refusal (4xx) is not tried again.
+GITHUB_FAILED = re.compile(r"HTTP 5\d\d|error connecting|connection reset|timeout|unexpected EOF", re.I)
 
 
 def _version_key(version: str) -> tuple[int, int, int] | None:
@@ -109,15 +116,56 @@ def release_commits(repo: str, tag: str, version: str, sha: str, path: str | Non
     return since, [subject for c_sha, _, subject in reversed(compared) if c_sha in path_shas]
 
 
+def release_state(tag: str) -> str | None:
+    """"public", "draft", or None when GitHub shows no release for ``tag``."""
+    shown = subprocess.run(["gh", "release", "view", tag, "--json", "isDraft", "--jq", ".isDraft"],
+                           capture_output=True, text=True)
+    if shown.returncode != 0:
+        return None
+    return "draft" if shown.stdout == "true\n" else "public"
+
+
+def create_release(tag: str, command: list[str]) -> None:
+    """Run ``gh release create``, again after a pause when GitHub itself failed.
+
+    One package's server error must not stop the packages after it. gh makes a draft, uploads the
+    files and then publishes the draft, so an attempt can leave a draft, or a finished release
+    although the answer was an error.
+    """
+    for attempt in range(1, CREATE_ATTEMPTS + 1):
+        created = subprocess.run(command, stderr=subprocess.PIPE, text=True)
+        if created.returncode == 0:
+            return
+        print(created.stderr, file=sys.stderr, flush=True)
+        if attempt == CREATE_ATTEMPTS or not GITHUB_FAILED.search(created.stderr):
+            # Another writer, or an answer that got lost: a public release is what was wanted.
+            if release_state(tag) == "public":
+                print(f"Release {tag} is there")
+                return
+            raise SystemExit(f"GitHub did not create the release {tag}")
+        time.sleep(CREATE_PAUSE * attempt)
+        state = release_state(tag)
+        if state == "public":
+            print(f"Release {tag} is there")
+            return
+        if state == "draft":
+            subprocess.run(["gh", "release", "delete", tag, "--yes"], check=False)  # keeps the tag
+        print(f"Creating the release {tag} again ({attempt + 1}/{CREATE_ATTEMPTS})", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", required=True)
     parser.add_argument("--dist")
     args = parser.parse_args()
     tag, name, version = (os.environ[k] for k in ("TAG", "NAME", "VERSION"))
-    if subprocess.run(["gh", "release", "view", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+    state = release_state(tag)
+    if state == "public":
         print(f"Release {tag} already exists")
         return
+    if state == "draft":
+        # Left by a run that was stopped before it could publish the draft.
+        subprocess.run(["gh", "release", "delete", tag, "--yes"], check=True)
     changelog = Path(os.environ.get("CHANGELOG") or "__no_changelog__")
     text = changelog.read_text() if changelog.is_file() else None
     since = commits = None
@@ -141,7 +189,7 @@ def main():
     # newly built artifacts to its historical release; only new uploads get asset attachments.
     if args.dist and os.environ.get("REGISTRY_PUBLISHED") != "true":
         command += [str(p) for p in sorted(Path(args.dist).glob("*")) if p.is_file()]
-    subprocess.run(command, check=True)
+    create_release(tag, command)
 
 
 if __name__ == "__main__":

@@ -143,6 +143,52 @@ class ReleaseCommitsTests(unittest.TestCase):
             self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, 'python/frameworks/a'), (None, None))
 
 
+class CreateReleaseTests(unittest.TestCase):
+    CREATE = ['gh', 'release', 'create', 'a-v1.2.0']
+
+    def _run(self, *answers):
+        """Each answer is (command, returncode, text); the commands must come in this order."""
+        calls = []
+
+        def run(command, **kwargs):
+            word, code, text = answers[len(calls)]
+            calls.append(command)
+            self.assertEqual(command[2], word)
+            return Mock(returncode=code, stdout=text, stderr=text)
+        with patch('subprocess.run', side_effect=run), patch.object(github_release.time, 'sleep') as sleep, \
+             patch('sys.stderr'), patch('sys.stdout'):
+            try:
+                github_release.create_release('a-v1.2.0', self.CREATE)
+            finally:
+                self.assertEqual(len(calls), len(answers))
+                self.pauses = [c.args[0] for c in sleep.call_args_list]
+
+    def test_server_error_is_tried_again_after_a_pause(self):
+        self._run(('create', 1, 'HTTP 500 (https://api.github.com/repos/o/r/releases/1)'), ('view', 1, 'release not found'),
+                  ('create', 0, ''))
+        self.assertEqual(self.pauses, [github_release.CREATE_PAUSE])
+
+    def test_release_that_is_public_after_an_error_is_done(self):
+        self._run(('create', 1, 'HTTP 502'), ('view', 0, 'false\n'))
+
+    def test_draft_left_by_an_error_is_removed_first(self):
+        self._run(('create', 1, 'HTTP 500'), ('view', 0, 'true\n'), ('delete', 0, ''), ('create', 0, ''))
+
+    def test_refusal_is_not_tried_again(self):
+        with self.assertRaises(SystemExit):
+            self._run(('create', 1, 'HTTP 403: Resource not accessible by integration'), ('view', 1, ''))
+        self.assertEqual(self.pauses, [])
+
+    def test_already_there_counts_as_done(self):
+        self._run(('create', 1, 'HTTP 422: Validation Failed\nRelease.tag_name already exists'), ('view', 0, 'false\n'))
+
+    def test_gives_up_after_the_last_attempt(self):
+        again = (('create', 1, 'HTTP 503'), ('view', 1, ''))
+        with self.assertRaises(SystemExit):
+            self._run(*again * github_release.CREATE_ATTEMPTS)
+        self.assertEqual(len(self.pauses), github_release.CREATE_ATTEMPTS - 1)
+
+
 class MainTests(unittest.TestCase):
     def _run(self, release_commits):
         with tempfile.TemporaryDirectory() as d:
