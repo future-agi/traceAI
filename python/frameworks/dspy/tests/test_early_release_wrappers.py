@@ -55,6 +55,33 @@ def test_module_whose_forward_does_not_call_its_instance_self(tracing):
 
 
 @pytest.mark.parametrize(
+    ("wrapper", "results", "documents"),
+    [
+        # ColBERTv2(...)(query, simplify=True) answers with texts
+        (_RetrieverModelCallWrapper, ["Paris", "Rome"], [("Paris", None), ("Rome", None)]),
+        (_RetrieverModelCallWrapper, [{"pid": 7, "text": "Paris", "score": 0.5}, {"text": "Rome"}], [("Paris", 7), ("Rome", None)]),
+        (_RetrieverForwardWrapper, dspy.Prediction(passages=["Paris"]), [("Paris", None)]),
+        # DSPy 2.5 answers several queries with a list
+        (_RetrieverForwardWrapper, [dspy.Prediction(passages=["Paris"]), dspy.Prediction(passages=["Rome"])], [("Paris", None), ("Rome", None)]),
+        (_RetrieverForwardWrapper, None, []),
+    ],
+)
+def test_every_form_of_documents(tracing, wrapper, results, documents):
+    tracer, exporter = tracing
+
+    def call(query, **kwargs):
+        return results
+
+    assert wrapper(tracer)(call, SimpleNamespace(), (), {"query": "q"}) is results
+    (span,) = exporter.get_finished_spans()
+    assert span.status.status_code == StatusCode.OK
+    for index, (text, pid) in enumerate(documents):
+        assert span.attributes[f"retrieval.documents.{index}.document.content"] == text
+        assert span.attributes.get(f"retrieval.documents.{index}.document.id") == pid
+    assert f"retrieval.documents.{len(documents)}.document.content" not in span.attributes
+
+
+@pytest.mark.parametrize(
     "wrapper",
     [_LMCallWrapper, _ModuleForwardWrapper, _AdapterCallWrapper, _RetrieverForwardWrapper, _RetrieverModelCallWrapper],
 )

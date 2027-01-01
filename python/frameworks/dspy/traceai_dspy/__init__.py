@@ -556,12 +556,7 @@ class _RetrieverForwardWrapper(_WithTracer):
                 self._attributes(
                     _flatten(
                         {
-                            RETRIEVAL_DOCUMENTS: [
-                                {
-                                    DocumentAttributes.DOCUMENT_CONTENT: document_text,
-                                }
-                                for document_text in prediction.get("passages", [])
-                            ],
+                            RETRIEVAL_DOCUMENTS: _documents(prediction),
                             **dict(_raw_output(prediction)),
                         }
                     )
@@ -569,6 +564,28 @@ class _RetrieverForwardWrapper(_WithTracer):
             )
             span.set_status(StatusCode.OK)
         return prediction
+
+
+def _documents(results: Any) -> List[Dict[str, Any]]:
+    """The documents of a retriever, which answers with records, with texts or with predictions."""
+    documents: List[Dict[str, Any]] = []
+    for result in results if isinstance(results, (list, tuple)) else [results]:
+        if isinstance(result, str):
+            documents.append({DocumentAttributes.DOCUMENT_CONTENT: result})
+        elif isinstance(result, Mapping):
+            documents.append(
+                {
+                    DocumentAttributes.DOCUMENT_ID: result.get("pid"),
+                    DocumentAttributes.DOCUMENT_CONTENT: result.get("text"),
+                    DocumentAttributes.DOCUMENT_SCORE: result.get("score"),
+                }
+            )
+        elif hasattr(result, "get"):
+            documents.extend(
+                {DocumentAttributes.DOCUMENT_CONTENT: passage}
+                for passage in result.get("passages", None) or []
+            )
+    return documents
 
 
 class _RetrieverModelCallWrapper(_WithTracer):
@@ -607,14 +624,7 @@ class _RetrieverModelCallWrapper(_WithTracer):
                 self._attributes(
                     _flatten(
                         {
-                            RETRIEVAL_DOCUMENTS: [
-                                {
-                                    DocumentAttributes.DOCUMENT_ID: doc["pid"],
-                                    DocumentAttributes.DOCUMENT_CONTENT: doc["text"],
-                                    DocumentAttributes.DOCUMENT_SCORE: doc["score"],
-                                }
-                                for doc in retrieved_documents
-                            ],
+                            RETRIEVAL_DOCUMENTS: _documents(retrieved_documents),
                             **dict(_raw_output(retrieved_documents)),
                         }
                     )
