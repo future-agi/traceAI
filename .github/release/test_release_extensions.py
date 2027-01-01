@@ -116,10 +116,10 @@ class ExtensionTests(unittest.TestCase):
         planned = release_plan.plan(gems, {**release_plan.load_config(), 'skip': {}}, offline=True)
         self.assertEqual([p['name'] for p in planned['ruby']], ['traceai-auto', 'traceai-openai', 'traceai-roast'])
         self.assertEqual(planned['skipped'], [])
-        # The release config holds both gems by their ruby-scoped names, so no other registry is affected.
+        # The release config holds the gems by their ruby-scoped names, so no other registry is affected.
         held = release_plan.plan(gems, release_plan.load_config(), offline=True)
-        self.assertEqual([p['name'] for p in held['ruby']], ['traceai-openai'])
-        self.assertEqual([p['name'] for p in held['skipped']], ['traceai-auto', 'traceai-roast'])
+        self.assertEqual(held['ruby'], [])
+        self.assertEqual(sorted(p['name'] for p in held['skipped']), ['traceai-auto', 'traceai-openai', 'traceai-roast'])
 
     def test_ruby_registry_versions_use_the_public_versions_api(self):
         for name in ('traceai-auto', 'traceai-roast'):
