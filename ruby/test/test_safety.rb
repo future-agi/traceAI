@@ -187,6 +187,17 @@ class SafetyTest < Minitest::Test
   ensure
     file&.unlink
   end
+  def test_traces_url_names_the_collector
+    env = {'FI_BASE_URL' => 'http://localhost:8000', 'FI_CONFIG_FILE' => 'no-such-file.toml'}
+    ['http://localhost:8100', ' http://localhost:8100/ ', 'http://localhost:8100/tracer/v1/traces', 'http://localhost:8100/tracer/v1/traces/'].each do |url|
+      config = TraceAI::Auto::Config.new({}, env: env.merge('FI_TRACES_URL' => url))
+      assert_equal 'http://localhost:8100', config['base_url']
+      refute config.values.key?('traces_url')
+      assert_equal 'http://localhost:8100', TraceAI::Auto::Config.new({}, env: {'FI_TRACES_URL' => url, 'FI_CONFIG_FILE' => 'no-such-file.toml'})['base_url']
+      assert_equal 'http://code', TraceAI::Auto::Config.new({base_url: 'http://code'}, env: env.merge('FI_TRACES_URL' => url))['base_url']
+    end
+    assert_equal 'http://localhost:8000', TraceAI::Auto::Config.new({}, env: env.merge('FI_TRACES_URL' => ' '))['base_url']
+  end
   def test_project_name_fallback
     c = TraceAI::Auto::Config.new({}, env: {'OTEL_SERVICE_NAME' => 'otel-service'}, cwd: ROOT); assert_equal 'otel-service', c['project_name']
     c = TraceAI::Auto::Config.new({}, env: {}, cwd: ROOT); assert_equal 'ruby', c['project_name']; assert_equal 'observe', c['project_type']
