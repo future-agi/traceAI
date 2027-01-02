@@ -4,7 +4,7 @@ import { safeParents, contentHash } from "@traceai/agent-core/files";
 import { redact, redactValue } from "@traceai/agent-core/privacy";
 import type { ResolvedConfig } from "@traceai/agent-core/config";
 import type { UsageInput } from "@traceai/agent-core/tracer";
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const TESTED_HOST = "2.1.318";
 // Updates within the qualified major line retain the hook/transcript contract.
 export const supportedHost = (version: unknown): version is string =>

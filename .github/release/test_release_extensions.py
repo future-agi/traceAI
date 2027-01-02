@@ -1,5 +1,6 @@
 """All tests are offline: fixtures, fake HTTP, fake gh. No publishing credentials."""
 import importlib
+import io
 import json
 import os
 import re
@@ -115,10 +116,10 @@ class ExtensionTests(unittest.TestCase):
         planned = release_plan.plan(gems, {**release_plan.load_config(), 'skip': {}}, offline=True)
         self.assertEqual([p['name'] for p in planned['ruby']], ['traceai-auto', 'traceai-openai', 'traceai-roast'])
         self.assertEqual(planned['skipped'], [])
-        # The release config holds both gems by their ruby-scoped names, so no other registry is affected.
+        # The release config holds the gems by their ruby-scoped names, so no other registry is affected.
         held = release_plan.plan(gems, release_plan.load_config(), offline=True)
-        self.assertEqual([p['name'] for p in held['ruby']], ['traceai-openai'])
-        self.assertEqual([p['name'] for p in held['skipped']], ['traceai-auto', 'traceai-roast'])
+        self.assertEqual(held['ruby'], [])
+        self.assertEqual(sorted(p['name'] for p in held['skipped']), ['traceai-auto', 'traceai-openai', 'traceai-roast'])
 
     def test_ruby_registry_versions_use_the_public_versions_api(self):
         for name in ('traceai-auto', 'traceai-roast'):
@@ -133,7 +134,7 @@ class ExtensionTests(unittest.TestCase):
         package = {'ecosystem': 'ruby', 'name': 'traceai-auto'}
         for status in (404, 401, 403, 429, 503):
             error = urllib.error.HTTPError('https://rubygems.org/api/v1/versions/traceai-auto.json', status, 'failed', {}, None)
-            with self.subTest(status=status), patch('urllib.request.urlopen', side_effect=error):
+            with self.subTest(status=status), patch('urllib.request.urlopen', side_effect=error), patch('time.sleep'):
                 if status == 404:
                     self.assertIsNone(release_plan.published_versions(package))
                 else:
@@ -276,9 +277,25 @@ class ExtensionTests(unittest.TestCase):
     def test_registry_error_is_not_treated_as_unpublished(self):
         for status in (401, 403, 429, 503):
             error = urllib.error.HTTPError('https://example.com', status, 'failed', {}, None)
-            with patch('urllib.request.urlopen', side_effect=error):
+            with patch('urllib.request.urlopen', side_effect=error) as get, patch('time.sleep'):
                 with self.assertRaises(urllib.error.HTTPError):
                     release_plan._get_json('https://example.com')
+                self.assertEqual(get.call_count, release_plan.ASK_ATTEMPTS if status == 503 else 1)
+
+    def test_registry_timeout_or_server_error_is_asked_again(self):
+        for failure in (urllib.error.URLError('The handshake operation timed out'), TimeoutError('read'),
+                        urllib.error.HTTPError('https://example.com', 502, 'bad gateway', {}, None)):
+            answer = Mock(__enter__=lambda s: io.StringIO('{"a": 1}'), __exit__=lambda *a: False)
+            with self.subTest(failure=failure), patch('urllib.request.urlopen', side_effect=[failure, answer]), \
+                 patch('time.sleep') as sleep:
+                self.assertEqual(release_plan._get_json('https://example.com'), {'a': 1})
+                sleep.assert_called_once_with(release_plan.ASK_PAUSE)
+
+    def test_registry_that_stays_silent_is_not_unpublished(self):
+        with patch('urllib.request.urlopen', side_effect=urllib.error.URLError('timed out')) as get, patch('time.sleep'):
+            with self.assertRaises(urllib.error.URLError):
+                release_plan._get_json('https://example.com')
+            self.assertEqual(get.call_count, release_plan.ASK_ATTEMPTS)
 
     def test_registry_404_means_missing(self):
         with patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError('https://example.com', 404, 'missing', {}, None)):

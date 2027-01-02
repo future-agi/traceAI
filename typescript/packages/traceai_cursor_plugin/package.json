@@ -1,13 +1,17 @@
 {
   "name": "@traceai/cursor-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cursor IDE and CLI hook adapter for finalized Future AGI turn traces",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "typesVersions": {
     "*": {
-      "cli": ["dist/cli/index.d.ts"],
-      "cloud": ["dist/cloud.d.ts"]
+      "cli": [
+        "dist/cli/index.d.ts"
+      ],
+      "cloud": [
+        "dist/cloud.d.ts"
+      ]
     }
   },
   "exports": {

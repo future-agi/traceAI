@@ -15,6 +15,7 @@ import reactor.core.publisher.Mono;
  */
 public final class AnnotatedApp {
     public static final String SECRET_ARG = "very-secret-argument-value";
+    private static CompletableFuture<String> asked;
 
     public static void main(String[] args) throws Exception {
         String scenario = args[0];
@@ -89,7 +90,8 @@ public final class AnnotatedApp {
             case "async_one_by_one" -> {
                 var open = new java.util.ArrayDeque<CompletableFuture<String>>();
                 for (int i = 0; i < 5; i++) open.add(service.late());
-                service.asked(() -> { if (!open.isEmpty()) open.poll().complete("late"); });
+                // The agent holds a future weakly, and here only this one leads to the others: without the field a garbage collection takes them all.
+                asked = service.asked(() -> { if (!open.isEmpty()) open.poll().complete("late"); });
                 System.out.println("DONE");
                 return;
             }

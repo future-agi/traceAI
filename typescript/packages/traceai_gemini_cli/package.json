@@ -1,6 +1,6 @@
 {
   "name": "@traceai/gemini-cli",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Daemon-free Gemini CLI hooks for Future AGI turn tracing",
   "main": "./dist/index.js",

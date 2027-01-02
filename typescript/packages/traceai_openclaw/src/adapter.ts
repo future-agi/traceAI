@@ -23,7 +23,7 @@ export function supportedHostVersion(version: unknown): version is string {
   const [minYear, minMonth, minPatch] = HOST_VERSION.split('.').map(Number);
   return (year - minYear || month - minMonth || patch - minPatch) >= 0;
 }
-const VERSION = '0.1.1'; // x-release-please-version
+const VERSION = '0.1.2'; // x-release-please-version
 const EXPORTER_CONFLICT = 'EXISTING_OPENCLAW_EXPORTER: diagnostics.otel.enabled is true. Keep your existing direct exporter instead of this launcher, or deliberately disable that route in OpenClaw before running setup again.';
 const PLUGIN = 'futureagi-openclaw';
 const BUSY_ATTEMPTS = 5;

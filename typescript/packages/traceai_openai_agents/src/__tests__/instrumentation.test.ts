@@ -39,7 +39,7 @@ describe("OpenAIAgentsInstrumentation", () => {
 
   describe("VERSION", () => {
     it("should export VERSION constant", () => {
-      expect(VERSION).toBe("0.2.1");
+      expect(VERSION).toBe(require("../../package.json").version);
     });
   });
 
