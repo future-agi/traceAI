@@ -29,7 +29,45 @@ def get_env_traces_endpoint() -> Optional[str]:
 
 
 def get_env_grpc_collector_endpoint() -> Optional[str]:
-    return os.getenv("FI_GRPC_URL", "https://grpc.futureagi.com")
+    """The gRPC endpoint: FI_GRPC_URL, else the Future AGI cloud's when no other host is named.
+
+    None when FI_GRPC_URL is not set and FI_BASE_URL or FI_TRACES_URL names a host other than
+    api.futureagi.com: the gRPC address of that host is not known, and its spans and keys must
+    not go to another host.
+    """
+    return grpc_endpoint_beside(os.getenv("FI_BASE_URL"), os.getenv("FI_TRACES_URL"))
+
+
+def grpc_endpoint_beside(*addresses: Optional[str]) -> Optional[str]:
+    """FI_GRPC_URL, else the default endpoint, or None when one of the HTTP *addresses* names another host."""
+    explicit = os.getenv("FI_GRPC_URL")
+    if explicit is not None:
+        return explicit
+    return "https://grpc.futureagi.com" if other_host(*addresses) is None else None
+
+
+def other_host(*addresses: Optional[str]) -> Optional[str]:
+    """The host of the first address that is not api.futureagi.com, as written."""
+    for address in addresses:
+        address = (address or "").strip()
+        if not address:
+            continue
+        try:
+            host = urllib.parse.urlsplit(address if "//" in address else f"//{address}").hostname
+        except ValueError:
+            host = None
+        if (host or "").rstrip(".") != "api.futureagi.com":
+            return host or "an address that cannot be read"
+    return None
+
+
+def grpc_off_message(host: str) -> str:
+    """Why no spans go out over gRPC. TypeScript and C# print the same text."""
+    return (
+        f"gRPC export is off: FI_BASE_URL or FI_TRACES_URL names another host ({host}) and FI_GRPC_URL is not set. "
+        "No spans are sent over gRPC. Set FI_GRPC_URL to the gRPC address of your Future AGI server, "
+        "or use HTTP export, which works without it."
+    )
 
 
 def get_env_project_name() -> str:
@@ -148,7 +186,11 @@ def get_custom_eval_template(
 
     base_url = base_url.rstrip("/")
     url = f"{base_url}/tracer/custom-eval-config/get_custom_eval_by_name/"
-    from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys
+    from fi_instrumentation.otel import (
+        _guard_future_agi_request,
+        _post_with_keys,
+        _setup_error_text,
+    )
 
     send_keys = _guard_future_agi_request(url, allow=allow_insecure_http, base=base_url, from_env=from_env)
 
@@ -168,4 +210,4 @@ def get_custom_eval_template(
         response.raise_for_status()
         return response.json().get("result", {})
     except Exception as e:
-        raise ValueError(f"Failed to check custom eval template: {e}")
+        raise ValueError(f"Failed to check custom eval template: {_setup_error_text(e)}")

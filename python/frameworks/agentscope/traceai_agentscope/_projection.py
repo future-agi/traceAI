@@ -10,6 +10,14 @@ from opentelemetry.sdk.trace import Event, ReadableSpan
 from opentelemetry.sdk.util.instrumentation import InstrumentationScope
 from opentelemetry.trace import Link, SpanContext, Status, StatusCode
 
+try:
+    from fi_instrumentation.instrumentation._export_settings import carry_settings
+except ImportError:
+    # An older core keeps no settings on a span.
+    def carry_settings(source: ReadableSpan, copied: ReadableSpan) -> None:
+        return None
+
+
 KINDS = {"invoke_agent": "AGENT", "chat": "LLM", "execute_tool": "TOOL"}
 TOOL_ERROR = "traceai.agentscope.tool.error"
 MAX_CONTENT = 65536
@@ -207,7 +215,7 @@ def project(
                 else {}
             )
             events.append(Event("exception", safe, event.timestamp))
-    return ReadableSpan(
+    copied = ReadableSpan(
         name=name,
         context=_context(span.context),
         parent=_context(span.parent),
@@ -227,3 +235,6 @@ def project(
         end_time=span.end_time,
         instrumentation_scope=InstrumentationScope("agentscope"),
     )
+    # The settings of register() are noted on the span; the exporter reads them from this copy.
+    carry_settings(span, copied)
+    return copied

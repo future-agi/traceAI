@@ -225,7 +225,7 @@ function redactAssignments(text: string): string {
   // Backslashes belong to quote delimiters or complete Unicode escapes, not
   // an overlapping greedy key class that can backtrack over an entire payload.
   const assignment =
-    /(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
+    /(^|[^a-z0-9_.\\-])((?:\\*["'])?((?:[a-z_]|\\u[a-f0-9]{4})(?:[a-z0-9_.-]|\\u[a-f0-9]{4})*)(?:\\*["'])?\s*[:=]\s*)(\\*["'])?/gi;
   // Value checks are sticky and run at the value offset in the full text, so no
   // per-match copy of the remaining text is needed.
   const markerAt = /\[REDACTED(?:_[A-Z]+)*\](?=$|[\s,;])/y,
@@ -495,12 +495,20 @@ function redactCredentialFlags(text: string): string {
   );
 }
 
+/** A private key from its BEGIN line to its END line or, without one, to the end of the text, as in fi-core.
+ * Also encrypted and PGP keys. Public keys and certificates have other labels. */
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----|$)/g;
 function redactText(
   text: string,
   depth = 0,
   secrets: readonly string[] = [],
   contextKey: (key: string) => boolean = () => false,
 ): string {
+  // First: behind a name, as in `PRIVATE_KEY=-----BEGIN ...`, the rule for names takes the BEGIN line,
+  // and no later rule finds the block. The marker is fi-core's: a bracket would read as a structure.
+  if (text.includes("-----BEGIN "))
+    text = text.replace(PRIVATE_KEY_BLOCK, JSON_MEMBER_PLACEHOLDER);
   let out = redactAssignments(
     exactSecrets(redactEmbeddedJson(text, depth, secrets, contextKey), secrets),
   );

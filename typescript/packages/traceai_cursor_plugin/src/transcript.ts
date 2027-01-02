@@ -4,6 +4,7 @@ import {
   contentHash,
   redact,
   safeParents,
+  sharedWritable,
   type ResolvedConfig,
 } from "@traceai/agent-core";
 import { object, filtered, toolResultFailed } from "./events.js";
@@ -112,7 +113,7 @@ export class TranscriptReader {
         !stat.isFile() ||
         stat.nlink !== 1 ||
         (process.getuid && stat.uid !== process.getuid()) ||
-        stat.mode & 0o022
+        sharedWritable(stat)
       )
         return { turns: [], gap: "TRANSCRIPT_PATH_REJECTED" };
       const identity = `${stat.dev}:${stat.ino}:${file}`;

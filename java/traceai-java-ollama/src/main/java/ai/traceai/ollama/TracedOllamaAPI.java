@@ -129,6 +129,7 @@ public class TracedOllamaAPI {
                 inputMessages.add(FITracer.message(role, content));
             }
             tracer.setInputMessages(span, inputMessages);
+            tracer.setInputValue(span, tracer.toJson(inputMessages));
 
             tracer.setRawInput(span, messages);
 
@@ -173,6 +174,7 @@ public class TracedOllamaAPI {
             // Set system attributes
             span.setAttribute(SemanticConventions.LLM_SYSTEM, "ollama");
             span.setAttribute(SemanticConventions.LLM_PROVIDER, "ollama");
+            span.setAttribute(SemanticConventions.LLM_REQUEST_MODEL, model);
             span.setAttribute(SemanticConventions.EMBEDDING_MODEL_NAME, model);
 
             // Capture input
@@ -214,6 +216,7 @@ public class TracedOllamaAPI {
             // Set system attributes
             span.setAttribute(SemanticConventions.LLM_SYSTEM, "ollama");
             span.setAttribute(SemanticConventions.LLM_PROVIDER, "ollama");
+            span.setAttribute(SemanticConventions.LLM_REQUEST_MODEL, model);
             span.setAttribute(SemanticConventions.EMBEDDING_MODEL_NAME, model);
             span.setAttribute(SemanticConventions.EMBEDDING_VECTOR_COUNT, (long) texts.size());
 

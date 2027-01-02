@@ -72,6 +72,17 @@ def test_pii_flattened_and_raw_copies_share_leaf_redaction(separator, hide_image
     assert messages == original
 
 
+@pytest.mark.parametrize("setting", ["hide_input_images", "hide_input_text", "pii_redaction"])
+def test_audio_is_hidden_in_the_raw_and_the_flattened_copy(setting):
+    audio = {"type": "input_audio", "input_audio": {"data": "UklGRgQUJD", "format": "wav"}}
+    messages = [{"role": "user", "content": [{"type": "text", "text": TEXT}, audio]}]
+    config = TraceConfig(**{setting: True})
+    attrs = _get_input_attributes("model", messages, config=config)
+    masked = json.dumps({key: config.mask(key, value) for key, value in attrs.items()})
+    assert "UklGRgQUJD" not in masked
+    assert (TEXT in masked) is (setting != "hide_input_text")
+
+
 def test_fake_omission_objects_and_sdk_subclasses_are_not_trusted():
     class NotGiven:
         def touch(self, *args, **kwargs):

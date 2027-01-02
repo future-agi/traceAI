@@ -1,5 +1,8 @@
 package ai.traceai.koog
 
+import ai.traceai.privacy.CredentialText
+import ai.traceai.privacy.ErrorEvents
+import ai.traceai.privacy.SecretReplacingSpanExporter
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.api.trace.StatusCode
@@ -26,7 +29,8 @@ import kotlinx.serialization.json.JsonPrimitive
  *    masked again, the raw error text in the span status is blanked (Koog does not mask it), and span
  *    events are dropped. The status code and `error.type` are kept. Stack traces are never exported:
  *    with content on, the `stackTrace` fields Koog serializes into node inputs/outputs are emptied and
- *    `exception.stacktrace` is removed from span events.
+ *    `exception.stacktrace` is removed from span events. Credentials are replaced: every form of them in
+ *    error text, and the values of known secrets and provider key variables in all content.
  * 2. Display. It adds `fi.span.kind` where Future AGI would otherwise show `unknown`
  *    (`invoke_agent` / `create_agent` become AGENT; Koog strategy, node and subgraph spans become CHAIN),
  *    and copies `gen_ai.conversation.id` to `session.id` so runs show up in Sessions.
@@ -36,10 +40,13 @@ import kotlinx.serialization.json.JsonPrimitive
  *    and [shutdown] waits for in-flight exports. Failed or timed-out operations return failure.
  */
 class FutureAgiSpanExporter(
-    private val delegate: SpanExporter,
+    delegate: SpanExporter,
     private val captureContent: Boolean,
     private val exportTimeoutMillis: Long = 30_000,
 ) : SpanExporter {
+
+    /** Replaces the values of known secrets and provider key variables in everything that is exported. */
+    private val delegate: SpanExporter = SecretReplacingSpanExporter.wrap(delegate)
 
     init {
         require(exportTimeoutMillis > 0) { "Export timeout must be positive." }
@@ -105,6 +112,7 @@ class FutureAgiSpanExporter(
         private val SESSION_ID = AttributeKey.stringKey("session.id")
         private val KOOG_CHAIN_KEYS = listOf("koog.strategy.name", "koog.node.id", "koog.subgraph.id")
         private val EXCEPTION_STACKTRACE = AttributeKey.stringKey("exception.stacktrace")
+        private val EXCEPTION_MESSAGE = AttributeKey.stringKey("exception.message")
 
         /** Remove serialized traces, including JSON strings nested inside node results. */
         internal fun stripStackTraces(text: String): String = runCatching {
@@ -160,7 +168,7 @@ class FutureAgiSpanExporter(
             spanKindFor(attributes)?.let { builder.put(FI_SPAN_KIND, it) }
             val conversation = attributes.get(CONVERSATION_ID)
             if (conversation != null && attributes.get(SESSION_ID) == null) builder.put(SESSION_ID, conversation)
-            return builder.build()
+            return ErrorEvents.withoutCredentials(builder.build())
         }
 
         internal fun transform(span: SpanData, captureContent: Boolean): SpanData {
@@ -168,14 +176,18 @@ class FutureAgiSpanExporter(
             val status = if (!captureContent && span.status.statusCode == StatusCode.ERROR && span.status.description.isNotEmpty()) {
                 StatusData.create(StatusCode.ERROR, "")
             } else {
-                span.status
+                val description = CredentialText.replace(span.status.description)
+                if (description == span.status.description) span.status else StatusData.create(span.status.statusCode, description)
             }
             val events: List<EventData> = if (!captureContent) emptyList() else span.events.map { event ->
-                if (event.attributes.get(EXCEPTION_STACKTRACE) == null) event
+                val message = event.attributes.get(EXCEPTION_MESSAGE)
+                val replaced = CredentialText.replace(message)
+                if (event.attributes.get(EXCEPTION_STACKTRACE) == null && message == replaced) event
                 else EventData.create(
                     event.epochNanos,
                     event.name,
-                    event.attributes.toBuilder().remove(EXCEPTION_STACKTRACE).build(),
+                    event.attributes.toBuilder().remove(EXCEPTION_STACKTRACE)
+                        .apply { if (replaced != null) put(EXCEPTION_MESSAGE, replaced) }.build(),
                     event.totalAttributeCount,
                 )
             }

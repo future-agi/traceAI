@@ -23,10 +23,10 @@ Set up your environment variables to authenticate with FutureAGI.
 ```python
 import os
 
-os.environ["AWS_ACCESS_KEY_ID"] = AWS_ACCESS_KEY_ID
-os.environ["AWS_SECRET_ACCESS_KEY"] = AWS_SECRET_ACCESS_KEY
-os.environ["FI_API_KEY"] = FI_API_KEY
-os.environ["FI_SECRET_KEY"] = FI_SECRET_KEY
+os.environ["AWS_ACCESS_KEY_ID"] = "your-aws-access-key-id"
+os.environ["AWS_SECRET_ACCESS_KEY"] = "your-aws-secret-access-key"
+os.environ["FI_API_KEY"] = "your-future-agi-api-key"
+os.environ["FI_SECRET_KEY"] = "your-future-agi-secret-key"
 ```
 
 ## Quickstart
@@ -57,6 +57,10 @@ BedrockInstrumentor().instrument(tracer_provider=trace_provider)
 Set up your Bedrock client with built-in observability.
 
 ```python
+import boto3
+
+client = boto3.client("bedrock-runtime", region_name="us-east-1")
+
 def converse_with_claude():
     system_prompt = [{"text": "You are an expert at creating music playlists"}]
     messages = [
@@ -69,7 +73,7 @@ def converse_with_claude():
 
     try:
         response = client.converse(
-            modelId="model_id",
+            modelId="your-model-id",  # A model that your account can use
             system=system_prompt,
             messages=messages,
             inferenceConfig=inference_config,

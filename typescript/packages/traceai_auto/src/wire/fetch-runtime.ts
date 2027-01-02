@@ -1,7 +1,7 @@
 import { build, checkRequest, header, isBinary, match, RequestData, ResponseData, retainBodySecrets, SpanResult } from "./core";
 import { encodeBytes, byteLength, concatBytes } from "./bytes";
 import { BodyDecoder, decodeResponse, responseEncoding } from "./encoding";
-import { streamingMilestones } from "./stream-timing";
+import { endsWithDoneEvent, streamingMilestones } from "./stream-timing";
 export interface FetchContext<T> {
   active(): T; skip(parent: T): boolean; run<R>(parent: T, fn: () => R): R;
   observe?<R>(promise: Promise<R>, ok: (value: R) => void, fail: (error: unknown) => void): void;
@@ -232,7 +232,8 @@ export function createFetchHook<T>(max: number, emit: (result: SpanResult, paren
               // not transport failures. Only an errored source rejects reader.closed.
               data.error = error instanceof Error ? error : new Error("Response stream failure"); finalize(end);
             };
-            const cancel = () => { if (!finished) { data.incomplete = expected === undefined || data.size !== expected; finalize(Date.now()); } };
+            const terminal = () => header(data.headers, "content-type").startsWith("text/event-stream") && endsWithDoneEvent(concatBytes(chunks, buffered));
+            const cancel = () => { if (!finished) { data.incomplete = (expected === undefined || data.size !== expected) && !terminal(); finalize(Date.now()); } };
             observeMethod(stream, "getReader", reader => {
               if (consumers.has(reader)) return; consumers.add(reader);
               observeMethod(reader, "read", promise => observe(promise, read, error => {

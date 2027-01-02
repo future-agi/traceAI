@@ -1,4 +1,4 @@
-import { Attributes, Context, Span, SpanStatusCode, context } from "@opentelemetry/api";
+import { Attributes, Context, Span, SpanStatusCode, context, diag } from "@opentelemetry/api";
 import { SemanticConventions as S, MimeType } from "@traceai/fi-semantic-conventions";
 import { safelyJSONStringify } from "@traceai/fi-core";
 
@@ -93,7 +93,8 @@ function usageAttributes(usage?: Usage): Attributes {
 }
 
 function completionAttributes(result: Completion): Attributes {
-  const choices = [...result.choices].sort((a, b) => a.index - b.index);
+  // An answer without choices is recorded as it came; it never fails the call.
+  const choices = (Array.isArray(result.choices) ? result.choices : []).filter(Boolean).sort((a, b) => a.index - b.index);
   return {
     [S.OUTPUT_VALUE]: safelyJSONStringify(result) ?? undefined,
     [S.OUTPUT_MIME_TYPE]: MimeType.JSON,
@@ -123,7 +124,8 @@ class Accumulator {
     this.id = chunk.id ?? this.id;
     this.model = chunk.model ?? this.model;
     this.usage = mergeUsage(this.usage, responseUsage(chunk));
-    for (const choice of chunk.choices ?? []) {
+    for (const choice of Array.isArray(chunk.choices) ? chunk.choices : []) {
+      if (!choice) continue;
       let acc = this.choices.get(choice.index);
       if (!acc) {
         acc = { message: { role: "assistant", content: "" }, tools: new Map() };
@@ -135,10 +137,10 @@ class Accumulator {
       if (delta.role) acc.message.role = delta.role;
       if (delta.content) acc.message.content += delta.content;
       if (delta.reasoning) acc.message.reasoning = (acc.message.reasoning ?? "") + delta.reasoning;
-      for (const tool of delta.tool_calls ?? []) {
+      for (const tool of Array.isArray(delta.tool_calls) ? delta.tool_calls : []) {
         // The SDK requires an index for streamed tools. Do not merge malformed
         // index-less deltas into an unrelated tool at array position zero.
-        if (tool.index === undefined) continue;
+        if (!tool || tool.index === undefined) continue;
         const previous = acc.tools.get(tool.index) ?? { function: { name: "", arguments: "" } };
         if (tool.id) previous.id = tool.id;
         if (tool.type) previous.type = tool.type;
@@ -165,6 +167,16 @@ class Accumulator {
     attributes[S.OUTPUT_VALUE] = choices[0]?.message.content ?? "";
     attributes[S.OUTPUT_MIME_TYPE] = MimeType.TEXT;
     return attributes;
+  }
+}
+
+/** The application gets every answer and chunk, also one that cannot be recorded. */
+function record<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/groq: could not record part of a call", error);
+    return undefined;
   }
 }
 
@@ -195,13 +207,18 @@ export function observeResponse<T>(
       return result;
     }
     const completion = result as Result;
+    // An empty or plain text body.
+    if (completion === null || typeof completion !== "object") {
+      end({ [S.OUTPUT_VALUE]: safelyJSONStringify(completion) ?? undefined });
+      return result;
+    }
     if (observed.has(completion)) return observed.get(completion)!;
     if (Symbol.asyncIterator in completion) {
       const stream = observeStream(completion, execContext, end) as T;
       observed.set(completion, stream);
       return stream;
     }
-    end(completionAttributes(completion));
+    end(record(() => completionAttributes(completion)));
     observed.set(completion, result);
     return result;
   };
@@ -250,7 +267,7 @@ function observeStream(
     if (finished) return;
     finished = true;
     stream.controller.signal.removeEventListener("abort", onAbort);
-    end(acc.attributes(), error === undefined ? acc.error : error, cancelled);
+    end(record(() => acc.attributes()), error === undefined ? acc.error : error, cancelled);
   };
   const onAbort = () => {
     // SDK iterators abort in their error cleanup too. Let the pending next()
@@ -270,7 +287,7 @@ function observeStream(
       pending++;
       try {
         const item = await context.with(execContext, operation);
-        if (!finished && !item.done) acc.add(item.value);
+        if (!finished && !item.done) record(() => acc.add(item.value));
         if (item.done || cancelled || stream.controller.signal.aborted) {
           finish(undefined, cancelled || stream.controller.signal.aborted);
         }

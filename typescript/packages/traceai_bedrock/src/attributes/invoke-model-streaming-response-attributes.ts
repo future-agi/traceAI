@@ -123,7 +123,7 @@ interface StreamProcessingState {
 }
 
 /** Exported in place of tool arguments that never formed valid JSON. */
-const INCOMPLETE_TOOL_ARGUMENTS = "<omitted: incomplete tool arguments>";
+export const INCOMPLETE_TOOL_ARGUMENTS ="<omitted: incomplete tool arguments>";
 
 /** Parse complete tool input; never export an unparsed argument fragment. */
 function finalizeToolInput(
@@ -618,6 +618,12 @@ const unconsumedStreams = typeof FinalizationRegistry === "undefined"
     }
   });
 
+/** Receives each event the caller pulls, then one call when the stream is over. */
+export interface StreamEventObserver {
+  onEvent(event: unknown): void;
+  onFinish(): void;
+}
+
 /**
  * Observes Bedrock events only when the user requests them. No tee or background
  * reader is created, so an idle/slow consumer cannot queue extra response data.
@@ -636,6 +642,7 @@ export function observeBedrockStream({
   onEnd,
   onError,
   startedAt = performance.now(),
+  events,
 }: {
   stream: AsyncIterable<unknown>;
   span: Span;
@@ -643,6 +650,8 @@ export function observeBedrockStream({
   onEnd: (cancelled: boolean) => void;
   onError: (error: unknown) => void;
   startedAt?: number;
+  /** Reads typed events (ConverseStream) instead of InvokeModel's byte chunks. */
+  events?: StreamEventObserver;
 }): AsyncIterable<unknown> {
   const state: StreamProcessingState = {
     outputText: "",
@@ -664,7 +673,12 @@ export function observeBedrockStream({
   // These safety boundaries are synchronous and never wrap upstream operations.
   const processChunk = withSafety({
     fn: (chunk: unknown) => {
-      if (lifecycle.ended || !isValidStreamChunk(chunk)) return;
+      if (lifecycle.ended) return;
+      if (events) {
+        events.onEvent(chunk);
+        return;
+      }
+      if (!isValidStreamChunk(chunk)) return;
       const text = new TextDecoder().decode(chunk.chunk.bytes);
       const lines = text.split("\n").filter((line) => line.trim());
       for (const line of lines) {
@@ -698,6 +712,10 @@ export function observeBedrockStream({
       lifecycle.ended = true;
       unconsumedStreams?.unregister(lifetime);
       try {
+        if (events) {
+          events.onFinish();
+          return;
+        }
         // Preserve complete or partial arguments on completion, failure or cancellation.
         for (const block of state.toolBlocksByIndex.values()) {
           finalizeToolInput(block);

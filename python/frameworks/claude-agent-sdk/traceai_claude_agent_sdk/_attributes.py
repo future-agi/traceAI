@@ -39,6 +39,13 @@ class ClaudeAgentAttributes:
     GEN_AI_SPAN_KIND = "gen_ai.span.kind"
 
     # =========================================================================
+    # Canonical Attributes (shown as a span's input, output and model)
+    # =========================================================================
+    INPUT_VALUE = "input.value"
+    OUTPUT_VALUE = "output.value"
+    GEN_AI_REQUEST_MODEL = "gen_ai.request.model"
+
+    # =========================================================================
     # Agent/Conversation Attributes
     # =========================================================================
     GEN_AI_AGENT_NAME = "claude_agent.name"
@@ -136,6 +143,12 @@ class ClaudeAgentAttributes:
 
     # Cost tracking
     COST_TOTAL_USD = "claude_agent.cost.total_usd"
+    # What this conversation cost; the SDK's own number above is a running total of the session.
+    GEN_AI_COST_TOTAL = "gen_ai.cost.total"
+    # True when a resumed session's earlier totals are not known in this process.
+    USAGE_BASELINE_UNKNOWN = "claude_agent.usage.baseline_unknown"
+    # True when the model answered and the SDK gave no result with the usage for it.
+    USAGE_UNKNOWN = "claude_agent.usage.unknown"
     COST_INPUT_USD = "claude_agent.cost.input_usd"
     COST_OUTPUT_USD = "claude_agent.cost.output_usd"
 

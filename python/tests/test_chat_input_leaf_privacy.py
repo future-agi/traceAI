@@ -67,6 +67,35 @@ def test_mixed_case_data_scheme_keeps_base64_limit(limit):
     assert result["messages"][0]["content"][0]["image_url"] == (url if limit == 32 else REDACTED_VALUE)
 
 
+@pytest.mark.parametrize("settings,recorded", [
+    ({}, True),
+    ({"hide_outputs": True}, True),
+    ({"hide_llm_invocation_parameters": True}, True),
+    ({"hide_input_images": True}, False),
+    ({"hide_input_text": True}, False),
+    ({"pii_redaction": True}, False),
+    ({"hide_input_images": True, "pii_redaction": True}, False),
+])
+def test_audio_is_recorded_only_while_no_input_setting_hides_content(settings, recorded):
+    text = {"type": "text", "text": "what is said here"}
+    audio = {"type": "input_audio", "input_audio": {"data": "UklGRgQUJD", "format": "wav"}}
+    payload = {"model": "model", "messages": [{"role": "user", "content": [text, audio]}]}
+    exported = TraceConfig(**settings).mask("input.value", ChatInput(payload))
+    hidden_text = {"type": "text", "text": REDACTED_VALUE}
+    assert json.loads(exported)["messages"][0]["content"] == [
+        hidden_text if "hide_input_text" in settings else text,
+        audio if recorded else REDACTED_VALUE,
+    ]
+
+
+def test_hidden_audio_without_format_keeps_the_text():
+    text = {"type": "text", "text": "what is said here"}
+    audio = {"type": "input_audio", "input_audio": {"data": "UklGRgQUJD"}}
+    payload = {"model": "model", "messages": [{"role": "user", "content": [text, audio]}]}
+    exported = TraceConfig(hide_input_images=True).mask("input.value", ChatInput(payload))
+    assert json.loads(exported)["messages"][0]["content"] == [text, REDACTED_VALUE]
+
+
 @pytest.mark.parametrize("content_nodes,count,allowed", [
     (0, 9999, True), (0, 10000, False), (0, 10001, False),
     (1, 9998, True), (1, 9999, False),

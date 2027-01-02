@@ -162,17 +162,16 @@ func validConfig(c Config) bool {
 	return (c.ProjectType == "observe" || c.ProjectType == "experiment") && c.WireMaxBodyBytes > 0 && !math.IsNaN(c.SampleRate) && c.SampleRate >= 0 && c.SampleRate <= 1
 }
 
-// collectorEndpoint is the FI trace endpoint for a valid FI_BASE_URL.
+// collectorEndpoint is the FI trace endpoint for a valid FI_TRACES_URL or
+// FI_BASE_URL.
 func collectorEndpoint(c Config) (*url.URL, error) {
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-		return nil, fmt.Errorf("invalid FI_BASE_URL")
+		return nil, fmt.Errorf("invalid %s", addressSetting(c))
 	}
-	if err := keyTransport(c.BaseURL, u); err != nil {
-		return nil, err
-	}
-	if err := ambientHeaderKeys(c); err != nil {
-		return nil, err
+	written, u := futureAGIOverTLS(c.BaseURL, u)
+	if err := keyTransport(written, u); err != nil {
+		return nil, fmt.Errorf("%s: %w", addressSetting(c), err)
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/tracer/v1/traces"
 	u.RawPath, u.Fragment, u.RawFragment = "", "", ""
@@ -399,7 +398,7 @@ func (s *agentState) shutdown(ctx context.Context) error {
 				http.DefaultTransport = unwrapTransport(s.transport).(*wireTransport).base
 			}
 			agent.current = nil
-			agent.last = makeReport(s.config, false, "disabled")
+			agent.last = shutdownReport(s.config)
 		}
 		agent.Unlock()
 		// Never invoke user callbacks under sync.Once or the agent lock. OTel's

@@ -58,13 +58,13 @@ test("pinned host, native install, idempotence, no installer credentials and own
   assert(s.calls.every((c) => !c.credentialPresent));
   assert.equal((await ohMyPiAdapter.uninstall(f.c)).registered, false);
 });
-test("auto-updates on the qualified major line remain supported", async (t) => {
+test("auto-updates on the qualified major lines remain supported", async (t) => {
   const f = await fixture(t);
-  for (const version of ["18.17.1", "18.18.0", "18.99.7"]) {
+  for (const version of ["18.17.1", "18.18.0", "18.99.7", "19.0.0", "19.9.0"]) {
     await f.write({ ...(await f.read()), version });
     assert.equal((await ohMyPiAdapter.detect(f.c)).supported, true, version);
   }
-  for (const version of ["18.16.9", "19.0.0", "18.18.0-unknown", "unknown"]) {
+  for (const version of ["18.16.9", "20.0.0", "18.18.0-unknown", "unknown"]) {
     await f.write({ ...(await f.read()), version });
     assert.equal((await ohMyPiAdapter.detect(f.c)).supported, false, version);
   }
@@ -98,7 +98,7 @@ test("legacy copied hooks block duplicate registration; unsupported host is expl
   );
   assert.equal((await ohMyPiAdapter.install(f.c)).duplicate, true);
   const s = await f.read();
-  s.version = "19.0.0";
+  s.version = "20.0.0";
   await f.write(s);
   assert.equal((await ohMyPiAdapter.detect(f.c)).supported, false);
   assert.equal(

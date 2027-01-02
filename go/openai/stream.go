@@ -21,6 +21,8 @@ type streamBody struct {
 	span   trace.Span
 	tc     TraceConfig
 	op     operation
+	// secrets are the request's credentials, scrubbed from error text.
+	secrets []string
 
 	mu     sync.Mutex
 	parser sseParser
@@ -28,8 +30,8 @@ type streamBody struct {
 	ended  bool
 }
 
-func newStreamBody(reqCtx context.Context, rc io.ReadCloser, span trace.Span, tc TraceConfig, op operation) io.ReadCloser {
-	return &streamBody{rc: rc, reqCtx: reqCtx, span: span, tc: tc, op: op, acc: newAccumulator()}
+func newStreamBody(reqCtx context.Context, rc io.ReadCloser, span trace.Span, tc TraceConfig, op operation, secrets []string) io.ReadCloser {
+	return &streamBody{rc: rc, reqCtx: reqCtx, span: span, tc: tc, op: op, secrets: secrets, acc: newAccumulator()}
 }
 
 func (s *streamBody) Read(p []byte) (int, error) {
@@ -89,14 +91,14 @@ func (s *streamBody) end(err error) {
 		s.span.SetAttributes(attribute.String(ErrorType, f.errType))
 		s.span.SetStatus(codes.Error, f.desc)
 	default:
-		setResponseError(s.span, s.acc.streamErr, s.tc, s.op)
+		setResponseError(s.span, s.acc.streamErr, s.tc, s.op, s.secrets)
 	}
 	s.span.End()
 }
 
 // setResponseError handles API-level failures in successful HTTP responses,
 // including Responses failed/incomplete results and streaming error events.
-func setResponseError(span trace.Span, e *apiError, tc TraceConfig, op operation) {
+func setResponseError(span trace.Span, e *apiError, tc TraceConfig, op operation, secrets []string) {
 	if e == nil {
 		return
 	}
@@ -113,7 +115,7 @@ func setResponseError(span trace.Span, e *apiError, tc TraceConfig, op operation
 		desc += " " + e.Code
 	}
 	attrs := []attribute.KeyValue{attribute.String(ErrorType, errType)}
-	if msg := truncate(e.Message, maxErrorMessage); msg != "" {
+	if msg := truncate(scrub(e.Message, secrets), maxErrorMessage); msg != "" {
 		attrs = append(attrs, attribute.String(ErrorMessage, msg))
 		if tc.errorMessageAllowed() {
 			desc += ": " + msg

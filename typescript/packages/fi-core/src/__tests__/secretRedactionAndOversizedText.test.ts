@@ -2,11 +2,13 @@ import type { TraceConfig } from "../trace/trace-config/types";
 import { redactValue } from "../trace/trace-config/maskingRules";
 import fs from "node:fs";
 import path from "node:path";
+import { SpanStatusCode } from "@opentelemetry/api";
 import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { privacyFilter } from "../export-privacy";
 import { FITracer } from "../trace/trace-config/FITracer";
 import {
   __resetOversizedWarningsForTest,
@@ -15,7 +17,6 @@ import {
 } from "../trace/trace-config/imageCap";
 import { mask } from "../trace/trace-config/maskingRules";
 import {
-  keyCarriesFreeText,
   redactPiiInString,
   redactSecretsInString,
   redactSecretsInValue,
@@ -38,7 +39,7 @@ function sampleSecrets() {
   };
 }
 
-describe("default-on secret redaction and oversized plain-text truncation", () => {
+describe("default-on secret redaction and oversized values", () => {
   const prevPii = process.env.FI_PII_REDACTION;
   const prevSecret = process.env.FI_SECRET_REDACTION;
 
@@ -99,15 +100,16 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
     expect(nested.items[0]).not.toContain(secrets.openrouter);
   });
 
-  it("truncates >1 MiB plain text with byte count and redacts prefix secrets/PII", () => {
+  it.each([
+    ["text", (text: string) => text],
+    ["JSON", (text: string) => JSON.stringify({ document: text })],
+    ["base64", (text: string) => Buffer.from(text).toString("base64")],
+  ])("keeps no part of a %s value over 1 MiB", (_kind, encode) => {
     delete process.env.FI_PII_REDACTION;
     delete process.env.FI_SECRET_REDACTION;
 
-    const secrets = sampleSecrets();
-    const header = `Intro email bob@example.com key ${secrets.openrouter} ${secrets.bearer}\n`;
-    const plain2mb =
-      header + "Plain document paragraph line for long context testing.\n".repeat(40000);
-    expect(plain2mb.length).toBeGreaterThan(2_000_000);
+    const value = encode("Plain document paragraph line for long context testing.\n".repeat(40000));
+    expect(value.length).toBeGreaterThan(2_000_000);
 
     const exporter = new InMemorySpanExporter();
     const provider = new NodeTracerProvider({
@@ -115,22 +117,25 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
     });
     const tracer = new FITracer({
       tracer: provider.getTracer("oversized-text"),
-      traceConfig: { piiRedaction: true },
     });
 
     const span = tracer.startSpan("huge-text");
-    span.setAttribute("input.value", plain2mb);
+    span.setAttribute("input.value", value);
+    span.recordException(new Error(value));
+    span.setStatus({ code: SpanStatusCode.ERROR, message: value });
     span.end();
 
-    const recorded = String(exporter.getFinishedSpans()[0].attributes["input.value"]);
-    expect(recorded).not.toBe("[image-redacted]");
-    expect(recorded).toContain(`[truncated, ${Buffer.byteLength(plain2mb, "utf8")} bytes]`);
-    expect(recorded).not.toContain("bob@example.com");
-    expect(recorded).toContain("<EMAIL_ADDRESS>");
-    expect(recorded).not.toContain(secrets.openrouter);
+    const [recorded] = exporter.getFinishedSpans();
+    const exported = privacyFilter().span(recorded);
+    for (const { attributes, events, status } of [recorded, exported]) {
+      expect(attributes["input.value"]).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(status.message).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(events[0].attributes?.["exception.message"]).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(events[0].attributes?.["exception.stacktrace"]).toBe(OVERSIZED_REDACTED_MARKER);
+    }
   });
 
-  it("matches shared cross-SDK secret redaction vectors and key exemptions", () => {
+  it("matches shared cross-SDK secret redaction vectors and scans every key", () => {
     const fixture = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, "utf8")) as {
       vectors: Array<{ name: string; parts: string[]; expected_redacted: string }>;
       exempt_correlation_keys: string[];
@@ -145,20 +150,51 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
 
     const cfgPii = generateTraceConfig({ piiRedaction: true, secretRedaction: true });
     const openrouter = fixture.vectors[0].parts.join("");
-    for (const key of fixture.exempt_correlation_keys) {
-      expect(keyCarriesFreeText(key)).toBe(false);
-      expect(mask({ config: cfgPii, key, value: "alice@example.com" })).toBe(
-        "alice@example.com",
-      );
+    // The exemption list applies to Python only: here PII redaction reads identifiers too.
+    for (const key of [...fixture.exempt_correlation_keys, ...fixture.non_exempt_keys]) {
       expect(String(mask({ config: cfgPii, key, value: `sess-${openrouter}` }))).not.toContain(
         openrouter,
       );
-    }
-    for (const key of fixture.non_exempt_keys) {
-      expect(keyCarriesFreeText(key)).toBe(true);
       expect(mask({ config: cfgPii, key, value: "alice@example.com" })).toBe(
         "<EMAIL_ADDRESS>",
       );
+    }
+  });
+
+  it("leaves names, links and paths that start like a key unchanged", () => {
+    const { unchanged_texts: texts } = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, "utf8")) as {
+      unchanged_texts: Array<string | string[]>;
+    };
+    expect(texts.length).toBeGreaterThan(20);
+    for (const stored of texts) {
+      const text = [stored].flat().join(""); // a text that key scanners stop at is stored in parts
+      for (const value of [
+        text,
+        `See ${text}, then continue.`,
+        JSON.stringify({ link: text, next: `line\n${text}` }),
+      ]) {
+        expect(redactSecretsInString(value)).toBe(value);
+      }
+    }
+  });
+
+  it("finds a model provider key in the places errors put it", () => {
+    const { vectors } = JSON.parse(fs.readFileSync(SHARED_VECTORS_PATH, "utf8")) as {
+      vectors: Array<{ name: string; parts: string[] }>;
+    };
+    const names = /^(groq|xai|hugging_face|replicate|cerebras|fireworks|perplexity|together|voyage)_/;
+    const keys = vectors.filter(({ name }) => names.test(name)).map(({ parts }) => parts.join(""));
+    expect(keys).toHaveLength(9);
+    for (const key of keys) {
+      for (const text of [
+        `Incorrect API key provided: ${key}.`,
+        `Invalid key '${key}' (401)`,
+        JSON.stringify({ error: `bad key\n${key}` }),
+        `https://api.example.com/v1?api_key=${key}&x=1`,
+        `export PROVIDER_KEY=${key}`,
+      ]) {
+        expect(redactSecretsInString(text)).toBe(text.replace(key, "<API_KEY>"));
+      }
     }
   });
 
@@ -175,23 +211,25 @@ describe("default-on secret redaction and oversized plain-text truncation", () =
       expect(capBase64Images(lateImage, 64)).toBe("[image-redacted]");
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("image payload"));
 
-      // 2) Unscannable oversized binary/control payload uses distinct '[oversized-value-redacted]' marker + console.warn.
+      // 2) Unscannable oversized binary/control payload gets the same marker, and a console.warn that names no image.
       warnSpy.mockClear();
       __resetOversizedWarningsForTest();
       const unscannable = "\x00\x01\x02binary-blob" + "B".repeat(1_100_000);
       expect(capBase64Images(unscannable, 64)).toBe(OVERSIZED_REDACTED_MARKER);
-      expect(OVERSIZED_REDACTED_MARKER).toBe("[oversized-value-redacted]");
+      expect(OVERSIZED_REDACTED_MARKER).toBe("[image-redacted]");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("[oversized-value-redacted]"),
+        expect.stringContaining("could not be safely scanned"),
       );
 
       // 3) Plain oversized text emits console.warn by default even without an OTel diag logger.
       warnSpy.mockClear();
       __resetOversizedWarningsForTest();
       const plain = "Readable plain text line.\n".repeat(50_000);
-      const truncated = String(capBase64Images(plain, 64));
-      expect(truncated).toContain(`[truncated, ${Buffer.byteLength(plain, "utf8")} bytes]`);
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("truncating plain text"));
+      expect(capBase64Images(plain, 64)).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(capBase64Images(plain, 64)).toBe(OVERSIZED_REDACTED_MARKER);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`(${plain.length} bytes)`));
     } finally {
       warnSpy.mockRestore();
     }
@@ -217,7 +255,6 @@ describe("TraceConfig backwards compatibility (optional secretRedaction)", () =>
     const out = redactValue(
       legacyConfig,
       "Bearer sk-proj-abcdefghijklmnopqrstuvwxyz123456",
-      "custom.note",
     );
     expect(String(out)).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz123456");
   });

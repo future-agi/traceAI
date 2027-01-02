@@ -406,6 +406,24 @@ def test_the_allow_pii_opt_out_keeps_content_out_of_the_export(
         assert [k for k in attributes if k.startswith("lk.pii.")] == []
 
 
+def test_the_fi_hide_settings_keep_content_out_of_the_export(
+    monkeypatch: pytest.MonkeyPatch, collector: _Collector, make_provider: Any
+) -> None:
+    monkeypatch.delenv("LIVEKIT_TELEMETRY_ALLOW_PII", raising=False)
+    monkeypatch.setenv("FI_HIDE_INPUTS", "true")
+    monkeypatch.setenv("FI_HIDE_OUTPUTS", "true")
+    provider = make_provider()
+    assert enable_http_attribute_mapping() is True
+
+    asyncio.run(_run_one_turn())
+    provider.force_flush()
+
+    spans = collector.spans()
+    assert spans["llm_node"][SpanAttributes.GEN_AI_SPAN_KIND] == "LLM"
+    assert USER_TEXT not in str(spans)
+    assert REPLY_TEXT not in str(spans)
+
+
 # Recording rows use real LiveKit telemetry, but never start an RPC/collector.
 @pytest.mark.parametrize('allow_pii', [True, False])
 def test_recording_metadata_respects_livekit_pii_opt_out_and_cloud_redaction(

@@ -13,6 +13,10 @@ import io.opentelemetry.sdk.trace.SpanProcessor;
  * Stamps {@code fi.sample.bucket} on every recording span on start so an external
  * OpenTelemetry Collector can apply contact-consistent {@code numeric_attribute}
  * tail-sampling policies.
+ *
+ * <p>A span without a contact of its own gets the bucket of its local parent. The bucket is set
+ * when a span starts, so set the contact before the root starts, or in its start attributes. A
+ * trace whose root gets its contact later has the bucket of the trace ID on every span.</p>
  */
 public final class SampleBucketSpanProcessor implements SpanProcessor {
 
@@ -47,6 +51,15 @@ public final class SampleBucketSpanProcessor implements SpanProcessor {
         }
         String contactId = ContactSampling.extractContactId(
                 parentContext, existingAttrs, contactAttribute, contextKey);
+        if (contactId == null) {
+            // Before the parent's contact: the parent may have got it after its own bucket.
+            Long parentBucket = ContactSampling.parentBucket(parentContext);
+            if (parentBucket != null) {
+                span.setAttribute(ContactSampling.SAMPLE_BUCKET_KEY, parentBucket);
+                return;
+            }
+            contactId = ContactSampling.parentContactId(parentContext, contactAttribute);
+        }
         if (contactId != null) {
             span.setAttribute(
                     ContactSampling.SAMPLE_BUCKET_KEY,

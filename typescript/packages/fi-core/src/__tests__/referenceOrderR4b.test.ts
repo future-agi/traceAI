@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A text with a JSON opener that no closer matches (or a complete JSON owner after a stray opener) is read in the reference's order:
 // the URL and data URI catalog, then each known secret (longest first), then the value shapes, then the pair rule. A value shape

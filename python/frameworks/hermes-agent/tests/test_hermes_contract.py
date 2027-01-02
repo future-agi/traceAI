@@ -17,6 +17,27 @@ def test_entry_point_is_declared():
     assert {(ep.name, ep.value) for ep in eps} >= {("futureagi", "traceai_hermes_agent:register")}
 
 
+def test_entry_point_serves_loaders_that_read_a_register_attribute():
+    """Hermes 0.19 calls ``ep.load().register(ctx)``; later versions call ``ep.load()(ctx)``."""
+    (entry_point,) = [ep for ep in importlib.metadata.entry_points(group="hermes_agent.plugins")
+                      if ep.name == "futureagi"]
+    loaded = entry_point.load()
+    for register in (loaded, getattr(loaded, "register", None)):
+        ctx = FakeContext()
+        register(ctx)
+        assert set(HOOKS) <= set(ctx.hooks)
+
+
+def test_installed_hermes_enables_the_plugin(monkeypatch, tmp_path):
+    plugins = pytest.importorskip("hermes_cli.plugins")
+    (tmp_path / "config.yaml").write_text("plugins:\n  enabled:\n    - futureagi\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    manager = plugins.PluginManager()
+    manager.discover_and_load()
+    listed = {plugin["name"]: plugin for plugin in manager.list_plugins()}
+    assert listed["futureagi"]["enabled"], listed["futureagi"].get("error")
+
+
 def test_every_hook_is_a_valid_hermes_hook():
     plugins = pytest.importorskip("hermes_cli.plugins")
     assert set(HOOKS) <= set(plugins.VALID_HOOKS)

@@ -1,5 +1,6 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
 import { scrubText, scrubValue, type PrivacyBudget } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
 
 // A JSON object or array in prose, or a name:value pair in prose, whose raw bytes hold a known secret is read two ways: leaf by leaf, and on
 // its raw bytes with the known secrets replaced there. Where a string inside it is a JSON text nested a few layers deep, the readings of the
@@ -59,7 +60,10 @@ const single: [string, (m: string) => string, number, number][] = [
   ["a spaced object with a string nested four JSON layers deep", m => `note {"k": "${m}", "v": ${JSON.stringify(spaced(4))}} end`, 10, 7073],
 ];
 
+// The readings are weighed as written while the text rule is on.
 describe("an object or pair in prose whose leaf read has too many readings to weigh is charged for the read it exports", () => {
+  beforeAll(() => { textRule.on = true; });
+  afterAll(() => { textRule.on = false; });
   test.each(single)("%s: the nodes and text characters charged are those of the read that is exported", (_label, make, nodes, text) => {
     const r = charged(make(S));
     expect(r.out).toBe(make(S).split(S).join("<redacted>"));
@@ -73,6 +77,15 @@ describe("an object or pair in prose whose leaf read has too many readings to we
     // The exported text is shorter by what the placeholder saves on the secret, and so is the text charged for it.
     expect(withSecret.text).toBe(control.text - (S.length - "<redacted>".length));
   });
+});
+
+// Without the rule they are weighed without quotes and blanks, which stay within the bound: the leaf read is exported.
+test.each(single)("%s: the leaf read is exported and charged as with a plain value in its place", (_label, make) => {
+  const withSecret = charged(make(S)), control = charged(make(C));
+  expect({ nodes: withSecret.nodes, text: withSecret.text }).toEqual({ nodes: control.nodes, text: control.text });
+  expect(shown(withSecret.out as string)).toEqual([]);
+  const compact = (text: string) => text.replace(/([:,]) /g, "$1"); // JSON that is written again has no blanks.
+  expect(compact(withSecret.out as string)).toBe(compact(make(S).split(S).join("<redacted>")));
 });
 
 // k copies in prose of an object (or pair) of 1000 zeros and a string nested three JSON layers deep: about 1014 nodes each, so 16 fit in

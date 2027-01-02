@@ -129,7 +129,7 @@ test('one shutdown budget bounds active and queued work and persists deadline dr
 test('unsafe external-volume project layer falls back to the protected user route and reports it', async t => {
   const f=await fixture(t);
   await c.setup({...f.options,otlpEndpoint:f.endpoint,configureOnly:true});
-  const volume=path.join(f.home,'shared-volume'); await fs.mkdir(volume); await fs.chmod(volume,0o775);
+  const volume=path.join(f.home,'shared-volume'); await fs.mkdir(volume); await fs.chmod(volume,0o777);
   const projectDir=path.join(volume,'project'); await fs.mkdir(projectDir);
   await fs.mkdir(path.join(projectDir,'.futureagi'));
   await fs.writeFile(path.join(projectDir,'.futureagi','agents.json'),JSON.stringify({openclaw:{schemaVersion:1,transport:{endpoint:'https://unapproved.invalid/traces'}}}));
@@ -148,6 +148,6 @@ test('unsafe external-volume project layer falls back to the protected user rout
   assert.equal(symlinked.endpoint,f.endpoint);
   assert.ok(symlinked.issues.includes('PROJECT_CONFIG_IGNORED'));
   // The same fallback never applies to the user's credential directory.
-  await fs.chmod(config.paths.configDir,0o775);
+  await fs.chmod(config.paths.configDir,0o777);
   await assert.rejects(c.resolveConfig(options),/UNSAFE_DIRECTORY_MODE/);
 });

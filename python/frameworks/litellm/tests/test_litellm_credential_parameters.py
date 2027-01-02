@@ -153,8 +153,7 @@ def test_completion_provider_credentials_not_exported(
     }
     assert attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-mini"
     if with_messages:
-        # input.value is the structured chat input: {"model": ..., "messages": [...]}.
-        assert json.loads(attributes[SpanAttributes.INPUT_VALUE])["messages"] == kwargs["messages"]
+        assert json.loads(attributes[SpanAttributes.INPUT_VALUE]) == kwargs["messages"]
 
 
 @pytest.mark.parametrize("with_messages", [True, False], ids=["messages", "no-messages"])

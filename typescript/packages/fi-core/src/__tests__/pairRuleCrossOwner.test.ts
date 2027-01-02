@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Known secrets that cross a JSON owner, a name glued to a bare base64 run, and the name path budget on every path. Each expected
 // text is what Reference.scrub (spec/auto-instrumentation/generate_privacy_fixtures.py) gives for the same input. Test values are

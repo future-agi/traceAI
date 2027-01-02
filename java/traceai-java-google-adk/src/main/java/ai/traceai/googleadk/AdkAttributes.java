@@ -179,6 +179,7 @@ public final class AdkAttributes {
         Map<String, Object> parameters = new LinkedHashMap<>(config);
         parameters.remove("systemInstruction");
         parameters.remove("tools");
+        parameters.remove("httpOptions"); // headers and extra body fields: how to reach the service, not how to generate
         if (!parameters.isEmpty()) put(attrs, "gen_ai.request.parameters", toJson(parameters));
 
         List<Map<String, Object>> input = new ArrayList<>();

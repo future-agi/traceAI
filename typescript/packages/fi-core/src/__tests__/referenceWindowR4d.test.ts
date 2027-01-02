@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A secret that takes a JSON owner out whole leaves the pair rule to read the text with that owner gone. A pair reads its name across any
 // run of white space or any other characters the reference reads before its value, so what the reference redacts is redacted wherever it

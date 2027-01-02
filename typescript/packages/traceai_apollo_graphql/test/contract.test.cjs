@@ -168,6 +168,41 @@ test('exporter rejection is bounded and does not crash the application', async (
   } finally { await c.close(); }
 });
 
+test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins over both', async () => {
+  const c = await collector();
+  let warnings = '';
+  const code = `const { IN_CODE } = process.env;
+    const telemetry = require('@traceai/apollo-graphql').configure({ baseUrl: IN_CODE === 'null' ? null : IN_CODE });
+    require('@opentelemetry/api').trace.getTracer('address').startSpan('address').end();
+    telemetry.shutdown().then(ok => { process.exitCode = ok ? 0 : 1; });`;
+  const send = async env => {
+    const child = spawn(process.execPath, ['-e', code], { cwd: root, env: { ...process.env, FI_API_KEY: 'synthetic-key',
+      FI_SECRET_KEY: 'synthetic-secret', FI_BASE_URL: `${c.url}/api`, ...env } });
+    let stderr = '';
+    child.stderr.on('data', data => { stderr += data; });
+    assert.equal(await new Promise(resolve => child.on('close', resolve)), 0, stderr);
+    warnings = stderr;
+    return c.requests.pop()?.path;
+  };
+  try {
+    for (const [value, expected] of [[c.url, '/tracer/v1/traces'], [`${c.url}/behind/a/path/`, '/behind/a/path/tracer/v1/traces'],
+      [`${c.url}/tracer/v1/traces`, '/tracer/v1/traces'], [`${c.url}/v1/traces`, '/tracer/v1/traces'],
+      [`${c.url}/otel/v1/traces/?tenant=a`, '/otel/tracer/v1/traces?tenant=a'], [' ', '/api/tracer/v1/traces']]) {
+      assert.equal(await send({ FI_TRACES_URL: value }), expected);
+    }
+    assert.equal(await send({ FI_TRACES_URL: c.url, IN_CODE: `${c.url}/in-code` }), '/in-code/tracer/v1/traces');
+    // null and a blank text count as not given.
+    for (const IN_CODE of ['null', '', ' ']) assert.equal(await send({ IN_CODE }), '/api/tracer/v1/traces');
+    // An unusable address in the environment gives one warning; the application goes on and nothing is sent.
+    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
+      ['FI_TRACES_URL', 'https://'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', `${c.url}?query=1`],
+      ['FI_BASE_URL', 'collector'], ['FI_BASE_URL', 'https://']]) {
+      assert.equal(await send({ [name]: address }), undefined);
+      assert.equal(warnings.split(`No traces are exported: the address in ${name} cannot be used`).length, 2, warnings);
+    }
+  } finally { await c.close(); }
+});
+
 test('invalid configuration fails before registering a provider', () => {
   const code = `const assert = require('node:assert/strict'); const {configure}=require('@traceai/apollo-graphql');
     const valid = {apiKey:'synthetic-key', secretKey:'synthetic-secret', baseUrl:'http://127.0.0.1:9'};

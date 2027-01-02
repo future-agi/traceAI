@@ -132,18 +132,16 @@ final class AzureOpenAITrace {
 
         // Capture output messages
         if (result.getChoices() != null && !result.getChoices().isEmpty()) {
-            List<Map<String, String>> outputMessages = new ArrayList<>();
+            List<Map<String, Object>> outputMessages = new ArrayList<>();
             for (int i = 0; i < result.getChoices().size(); i++) {
                 ChatChoice choice = result.getChoices().get(i);
                 captureOutputChoice(span, i, choice, outputMessages);
             }
-            tracer.setOutputMessages(span, outputMessages);
-
-            // Set primary output value
-            ChatChoice firstChoice = result.getChoices().get(0);
-            if (firstChoice.getMessage() != null && firstChoice.getMessage().getContent() != null) {
-                tracer.setOutputValue(span, firstChoice.getMessage().getContent());
+            // The output value is the text of the first choice, or its tool calls when it has no text.
+            if (result.getChoices().get(0).getMessage() != null) {
+                tracer.setOutputMessage(span, outputMessages.get(0));
             }
+            tracer.setOutputMessages(span, outputMessages);
         }
 
         // Token usage
@@ -165,6 +163,7 @@ final class AzureOpenAITrace {
         // Set system attributes
         span.setAttribute(SemanticConventions.LLM_SYSTEM, "azure-openai");
         span.setAttribute(SemanticConventions.LLM_PROVIDER, "azure");
+        span.setAttribute(SemanticConventions.LLM_REQUEST_MODEL, deploymentOrModelName);
         span.setAttribute(SemanticConventions.EMBEDDING_MODEL_NAME, deploymentOrModelName);
 
         // Capture raw input
@@ -286,13 +285,27 @@ final class AzureOpenAITrace {
         return FITracer.message(role, content);
     }
 
+    private static List<Map<String, Object>> toolCalls(ChatResponseMessage message) {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        if (message.getToolCalls() != null) {
+            for (ChatCompletionsToolCall toolCall : message.getToolCalls()) {
+                if (toolCall instanceof ChatCompletionsFunctionToolCall) {
+                    FunctionCall function = ((ChatCompletionsFunctionToolCall) toolCall).getFunction();
+                    if (function != null) {
+                        calls.add(FITracer.toolCall(toolCall.getId(), function.getName(), function.getArguments()));
+                    }
+                }
+            }
+        }
+        return calls;
+    }
+
     private void captureOutputChoice(Span span, int index, ChatChoice choice,
-                                     List<Map<String, String>> outputMessages) {
+                                     List<Map<String, Object>> outputMessages) {
         if (choice.getMessage() != null) {
             ChatResponseMessage message = choice.getMessage();
             String role = message.getRole() != null ? message.getRole().toString() : "assistant";
-            String content = message.getContent();
-            outputMessages.add(FITracer.message(role, content));
+            outputMessages.add(FITracer.toolCallMessage(role, message.getContent(), toolCalls(message)));
 
             // Capture finish reason
             if (choice.getFinishReason() != null) {

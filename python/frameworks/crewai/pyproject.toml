@@ -29,10 +29,14 @@ classifiers = [
 [tool.poetry.dependencies]
 python = ">=3.10, <3.14"
 crewai = ">=0.41.1"
-fi-instrumentation-otel = ">=1.2.2"
+fi-instrumentation-otel = ">=1.5.3"
 # CrewAI 0.41.1 imports pkg_resources, removed in setuptools 81.
 setuptools = ">=78.1.1,<81"
 
+# Test with the core of this repository, before it exists on PyPI. This dev-only
+# source never appears in the wheel's runtime requirements (which keep >=1.5.3).
+[tool.poetry.group.dev.dependencies]
+fi-instrumentation-otel = {path = "../..", develop = true}
 
 [tool.poetry.urls]
 Homepage = "https://futureagi.com"

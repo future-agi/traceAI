@@ -390,7 +390,7 @@ deferred is delivery, not the recorded data. Delivery is bounded:
   call `provider.shutdown()` in its shutdown lifecycle before exiting;
   `register()` does not install or replace signal handlers. Default SIGTERM
   skips Python exit hooks and can lose held and queued spans. See
-  [application-owned shutdown](../../README.md#application-owned-shutdown)
+  [application-owned shutdown](../../README.md#shutdown-on-termination)
   for a standalone example; use your server's shutdown hook in a hosted app.
   A flush
   leaves a span whose `wait()`/`cancel()` is still running to that call;

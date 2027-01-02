@@ -6,13 +6,48 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace-base';
 
-// Same rule as @traceai/fi-core: FI_BASE_URL is a base URL, so one trailing slash is dropped and the
-// collector path appended. An explicit endpoint is a full URL and wins over the environment.
-const DEFAULT_BASE_URL = 'https://api.futureagi.com';
+// Same rule as @traceai/fi-core: FI_TRACES_URL (a collector apart from the platform API) wins over
+// FI_BASE_URL. Both are base URLs, so the collector path is appended; FI_TRACES_URL may also be the full
+// address of a collector, `/v1/traces` or `/tracer/v1/traces`.
+// An explicit endpoint is a full URL and wins over the environment. A blank or null value counts as not given.
+const DEFAULT_URL = 'https://api.futureagi.com/tracer/v1/traces';
 const COLLECTOR_PATH = '/tracer/v1/traces';
-function collectorUrl(endpoint?: string): string {
-  return endpoint ?? `${(process.env.FI_BASE_URL || DEFAULT_BASE_URL).replace(/\/$/, '')}${COLLECTOR_PATH}`;
+function collectorExporter({ endpoint, apiKey, secretKey }: ReporterOptions): SpanExporter {
+  let url = endpoint?.trim() ? endpoint : undefined;
+  for (const variable of url ? [] : ['FI_TRACES_URL', 'FI_BASE_URL']) {
+    const value = process.env[variable]?.trim();
+    if (!value) continue;
+    url = tracesAddress(variable, value);
+    if (!url) return unusableAddress(variable);
+    break;
+  }
+  return new OTLPTraceExporter({
+    url: url ?? DEFAULT_URL,
+    headers: {
+      'x-api-key': apiKey ?? process.env.FI_API_KEY ?? '',
+      'x-secret-key': secretKey ?? process.env.FI_SECRET_KEY ?? '',
+    },
+  });
 }
+/** The traces address for a value in the environment, or undefined when it is not an http(s) URL with a host. A query stays. */
+function tracesAddress(variable: string, value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || /^\w+:\/{3}/.test(value)) return undefined;
+    const path = variable === 'FI_TRACES_URL' ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, '') : url.pathname;
+    url.pathname = path.replace(/\/+$/, '') + COLLECTOR_PATH;
+    url.hash = '';
+    return url.href;
+  } catch { return undefined; }
+}
+/** A mistake in the environment must not end the test run: it is only reported. */
+function unusableAddress(variable: string): SpanExporter {
+  const error = new Error(`no traces are exported, the address in ${variable} cannot be used. Set it to an http or https URL.`);
+  const exporter: SpanExporter = { export: (_spans, done) => done({ code: ExportResultCode.FAILED, error }), shutdown: async () => {} };
+  unusable.add(exporter);
+  return exporter;
+}
+const unusable = new WeakSet<SpanExporter>();
 // Future AGI files every span under its resource's project; a batch without project_name is refused.
 const DEFAULT_PROJECT = 'vitest-evals';
 function projectResource(projectName?: string) {
@@ -44,7 +79,10 @@ export type ReporterOptions = {
   apiKey?: string;
   secretKey?: string;
   projectName?: string;
-  /** When true, reject onTestRunEnd if trace export fails. Default false (warn only so CI test runs do not fail on collector errors). */
+  /**
+   * Whether the test run fails when its traces cannot be sent. Default true, except for an address in the environment
+   * that cannot be used. With false there is only a warning.
+   */
   failOnExportError?: boolean;
 };
 
@@ -140,14 +178,15 @@ export class VitestEvalsReporter {
   private exportFailureWarned = false;
   constructor(options: ReporterOptions = {}) {
     this.resource = projectResource(options.projectName);
-    this.failOnExportError = options.failOnExportError === true;
-    this.exporter = options.exporter ?? new OTLPTraceExporter({
-      url: collectorUrl(options.endpoint),
-      headers: {
-        'x-api-key': options.apiKey ?? process.env.FI_API_KEY ?? '',
-        'x-secret-key': options.secretKey ?? process.env.FI_SECRET_KEY ?? '',
-      },
-    });
+    this.exporter = options.exporter ?? collectorExporter(options);
+    this.failOnExportError = options.failOnExportError ?? !unusable.has(this.exporter);
+  }
+  /** Says once why the traces did not arrive. */
+  private warn(error: unknown): void {
+    if (this.exportFailureWarned) return;
+    this.exportFailureWarned = true;
+    const effect = this.failOnExportError ? 'The test run fails for this; failOnExportError: false turns that off.' : 'The test run is not affected.';
+    console.warn(`[@traceai/vitest-evals] Trace export failed: ${(error instanceof Error ? error.message : String(error)).replace(/\.?\s*$/, '.')} ${effect}`);
   }
   async onTestRunEnd(modules: ReadonlyArray<ModuleLike>): Promise<void> {
     const spans: ReadableSpan[] = [];
@@ -168,47 +207,23 @@ export class VitestEvalsReporter {
       }
     }
     if (!spans.length) return;
-    await new Promise<void>((resolve, reject) => {
-      try {
-        this.exporter.export(spans, result => {
-          if (result.code === ExportResultCode.SUCCESS) {
-            this.exportFailureWarned = false;
-            resolve();
-            return;
-          }
-          const err = result.error ?? new Error('OTLP trace export failed');
-          if (this.failOnExportError) {
-            reject(err);
-            return;
-          }
-          if (!this.exportFailureWarned) {
-            this.exportFailureWarned = true;
-            console.warn(`[@traceai/vitest-evals] Trace export failed (test run unaffected): ${err instanceof Error ? err.message : String(err)}`);
-          }
-          resolve();
-        });
-      } catch (err) {
-        if (this.failOnExportError) {
-          reject(err);
-          return;
-        }
-        if (!this.exportFailureWarned) {
-          this.exportFailureWarned = true;
-          console.warn(`[@traceai/vitest-evals] Trace export threw (test run unaffected): ${err instanceof Error ? err.message : String(err)}`);
-        }
-        resolve();
-      }
-    });
+    try {
+      await new Promise<void>((resolve, reject) => this.exporter.export(spans, result => {
+        if (result.code === ExportResultCode.SUCCESS) resolve();
+        else reject(result.error ?? new Error('OTLP trace export failed'));
+      }));
+      this.exportFailureWarned = false;
+    } catch (error) {
+      this.warn(error);
+      if (this.failOnExportError) throw error;
+    }
   }
   async onClose(): Promise<void> {
     try {
       await this.exporter.shutdown();
-    } catch (err) {
-      if (this.failOnExportError) throw err;
-      if (!this.exportFailureWarned) {
-        this.exportFailureWarned = true;
-        console.warn(`[@traceai/vitest-evals] Trace exporter shutdown failed: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    } catch (error) {
+      this.warn(error);
+      if (this.failOnExportError) throw error;
     }
   }
 }

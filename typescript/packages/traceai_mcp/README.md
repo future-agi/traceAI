@@ -10,7 +10,7 @@ Install the package alongside the MCP SDK your application uses:
 npm install @traceai/mcp
 ```
 
-Use `@modelcontextprotocol/sdk` 1.x (1.10.2 or later), or `@modelcontextprotocol/server` 2.4.x. The SDK peers are optional so split-package applications do not have to install the legacy SDK. Initialize your OpenTelemetry provider, async context manager and W3C trace-context propagator in **both** processes before handling requests. For Future AGI, use [`register()` from `@traceai/fi-core`](https://docs.futureagi.com/docs/integrations/traceai/mcp) only after installing a release that configures all three; version 1.1.0 does not. With 1.1.0, configure the context manager and W3C propagator separately, or use a standard OpenTelemetry Node provider.
+Use `@modelcontextprotocol/sdk` 1.x (1.10.2 or later), or `@modelcontextprotocol/server` 2.4.x. npm adds `@modelcontextprotocol/sdk` when your application does not list it; an application that uses only the server package can leave it unused. `@traceai/fi-core` and `@traceai/fi-semantic-conventions` are included. Initialize your OpenTelemetry provider and async context manager in **both** processes before handling requests. For Future AGI, use [`register()` from `@traceai/fi-core`](https://docs.futureagi.com/docs/integrations/traceai/mcp); version 1.1.0 installs no context manager, so configure one yourself there. MCP requests use the propagator your application registered with OpenTelemetry. When there is none, they carry W3C trace context (`traceparent`), and no other request of your application changes.
 
 ## Instrument a server
 
@@ -76,7 +76,7 @@ Explicit instrumentation is the portable route for ESM, preloaded modules and bu
 - `instrumentation.disable()` restores module methods and callbacks on active transports. Closed transports release their instrumentation state. Reapply explicit instrumentation before the next connection if you want to turn a manually instrumented server back on.
 - Without `instrumentFastMCP()`, no execution spans are added. Keep argument/result capture and privacy controls in the application or framework that creates those spans.
 
-If a server span appears in a separate trace, instrument both endpoints, start a client application span before making the request, and ensure both providers register a W3C propagator and an async context manager. A server that only propagates context and never creates spans has nothing to export by itself.
+If a server span appears in a separate trace, instrument both endpoints, start a client application span before making the request, and ensure both processes have an async context manager and use the same propagation format. A server that only propagates context and never creates spans has nothing to export by itself.
 
 ## Trace npm FastMCP operations
 

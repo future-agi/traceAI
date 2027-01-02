@@ -131,7 +131,7 @@ crossTest('special-file reads are bounded and unsafe workspace config falls back
   assert.equal(pythonResolution(f, 'a', projectDir).enabled, true);
   await fs.unlink(p.project);
   await fs.writeFile(p.project, '{"hermes":{"schemaVersion":1,"enabled":false}}');
-  await fs.chmod(projectDir, 0o775); // /Volumes/<disk> and shared mount ancestry
+  await fs.chmod(projectDir, 0o777); // /Volumes/<disk> and shared mount ancestry
   const status = await core.inspectStatus({ ...f.options('a'), projectDir });
   assert.equal(status.enabled, true);
   assert.ok(status.issues.includes('PROJECT_CONFIG_IGNORED'));

@@ -167,6 +167,7 @@ def test_sync_operation_shape_and_return_identity(sdk, telemetry, operation):
     (span,) = exporter.get_finished_spans()
     assert span.name == f"milvus {operation}"
     assert span.kind == SpanKind.CLIENT
+    assert span.attributes["gen_ai.span.kind"] == "VECTOR_DB"
     assert span.attributes["db.system"] == "milvus"
     assert span.attributes["db.namespace"] == "documents"
     assert span.status.status_code == StatusCode.OK

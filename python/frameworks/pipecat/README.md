@@ -19,7 +19,14 @@ export FI_SECRET_KEY="your-futureagi-secret-key"
 
 For self-hosted Future AGI, also set `FI_BASE_URL` to your collector origin.
 
-**Content privacy:** Native Pipecat spans can contain transcripts, prompts, model output, synthesized text, tool arguments/results and error details. Mapping preserves native attributes; it is not a content filter. Do not rely on `FI_HIDE_INPUTS` or `FI_HIDE_OUTPUTS` to remove native Pipecat content. Leave native tracing disabled if exporting that content is incompatible with your data policy.
+**Content privacy:** Native Pipecat spans can contain transcripts, prompts, model output, synthesized text, tool arguments/results and error details. They are exported unless a setting hides them. To remove all of this content, also from the native attributes, set **both** `FI_HIDE_INPUTS` and `FI_HIDE_OUTPUTS` to `true` before you create the exporter, and use `fi-instrumentation-otel` 1.2.2 or newer. With 1.1.0, system instructions and the arguments and results of tools are still exported.
+
+- One of the two settings is not enough. What the caller said is the *output* of the speech-to-text span, so `FI_HIDE_INPUTS` alone still exports it. Synthesized text is the *input* of the text-to-speech span.
+- `FI_HIDE_INPUT_TEXT`, `FI_HIDE_INPUT_MESSAGES`, `FI_HIDE_OUTPUT_TEXT` and `FI_HIDE_OUTPUT_MESSAGES` cover the text of messages, transcripts and synthesized speech only. System instructions and the arguments and results of tools can still be exported.
+- Each of these settings also hides error details. `FI_HIDE_ERROR_DETAILS` hides error details only.
+- With all of these settings on, the names and definitions of tools, the settings and parameters of services, and identifiers are still exported.
+
+The settings apply to `MappedSpanExporter` and to the exporters and helpers below. Any other exporter on the same provider receives the original spans.
 
 ## Configure one exporter
 
@@ -42,6 +49,8 @@ trace_provider = register(
 ```
 
 `MappedSpanExporter` retains the configured exporter itself, including explicit headers, timeout, compression, TLS settings and custom session. It forwards export results, flushes and shutdown. Attach only the wrapper, not both exporters. When using the provider above, do not separately call Pipecat's `setup_tracing()` or install another exporter for the same destination.
+
+With `fi-instrumentation-otel` newer than 1.5.2, the Future AGI exporter applies the hide settings as well, also those given to `register(trace_config=...)`, and hides more than the list under "Content privacy" says. `FI_HIDE_INPUTS`, `FI_HIDE_INPUT_TEXT` and `FI_HIDE_INPUT_MESSAGES` each hide what the caller said on every span, system instructions, the arguments and definitions of tools, and the `prompt` and `instructions` in the settings of a service. `FI_HIDE_OUTPUTS`, `FI_HIDE_OUTPUT_TEXT` and `FI_HIDE_OUTPUT_MESSAGES` each hide tool results too.
 
 Enable Pipecat's native tracing and turn tracking in your existing pipeline worker, then run your bot normally. See the [Pipecat tracing guide](https://docs.pipecat.ai/server/utilities/opentelemetry) for the API matching your Pipecat version.
 
@@ -76,4 +85,4 @@ These compatibility helpers inspect OpenTelemetry processor internals. Prefer ex
 - **No spans:** enable native tracing in your pipeline and use one global provider. Mapping does not create spans itself.
 - **No matching exporter:** for compatibility helpers, call `register()` first with `set_global_tracer_provider=True` and choose the matching HTTP or gRPC helper.
 - **Last spans are missing:** let the runner finish, then flush and shut down the provider. Do not shut it down after each conversation in a shared process.
-- **Sensitive content appears:** disable native tracing if this data cannot leave your application. Attribute mapping alone does not redact it.
+- **Sensitive content appears:** set both `FI_HIDE_INPUTS` and `FI_HIDE_OUTPUTS` to `true` before you create the exporter, with `fi-instrumentation-otel` 1.2.2 or newer. See content privacy above for what each setting covers and what stays. If no such data may leave your application in any form, leave native tracing off.

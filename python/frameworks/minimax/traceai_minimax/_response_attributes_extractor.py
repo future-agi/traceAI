@@ -4,15 +4,38 @@ from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 from fi_instrumentation.fi_types import (
     MessageAttributes,
     SpanAttributes,
+    ToolCallAttributes,
 )
 from opentelemetry.util.types import AttributeValue
+
+from traceai_minimax._utils import _masked_alias
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 
+def _tool_call_attributes(
+    config: Any, message_index: int, index: int, tool_call: Mapping[str, Any]
+) -> Iterator[Tuple[str, AttributeValue]]:
+    """One output tool call, under the standard message keys and the package's own `minimax.*` keys."""
+    standard = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}.{message_index}.{MessageAttributes.MESSAGE_TOOL_CALLS}.{index}"
+    alias = f"minimax.tool_calls.{index}"
+    function = tool_call.get("function") or {}
+    for standard_name, alias_name, value in (
+        (ToolCallAttributes.TOOL_CALL_ID, "id", tool_call.get("id") or ""),
+        (ToolCallAttributes.TOOL_CALL_FUNCTION_NAME, "function.name", function.get("name") or ""),
+        (ToolCallAttributes.TOOL_CALL_FUNCTION_ARGUMENTS_JSON, "function.arguments", function.get("arguments") or ""),
+    ):
+        yield f"{standard}.{standard_name}", value
+        yield from _masked_alias(config, f"{standard}.{standard_name}", f"{alias}.{alias_name}", value)
+    yield f"{alias}.type", tool_call.get("type") or "function"
+
+
 class _ChatCompletionResponseAttributesExtractor:
     """Extract span attributes from MiniMax chat completion response."""
+
+    def __init__(self, config: Any = None) -> None:
+        self._config = config
 
     def get_attributes(
         self,
@@ -70,11 +93,7 @@ class _ChatCompletionResponseAttributesExtractor:
             if tool_calls:
                 yield "minimax.tool_calls_count", len(tool_calls)
                 for j, tc in enumerate(tool_calls[:10]):  # Limit
-                    yield f"minimax.tool_calls.{j}.id", tc.get("id", "")
-                    yield f"minimax.tool_calls.{j}.type", tc.get("type", "function")
-                    if "function" in tc:
-                        yield f"minimax.tool_calls.{j}.function.name", tc["function"].get("name", "")
-                        yield f"minimax.tool_calls.{j}.function.arguments", tc["function"].get("arguments", "")
+                    yield from _tool_call_attributes(self._config, i, j, tc)
 
             # Finish reason
             finish_reason = choice.get("finish_reason", "")
@@ -97,7 +116,8 @@ class _ChatCompletionResponseAttributesExtractor:
 class _StreamingChatCompletionResponseExtractor:
     """Extract attributes from streaming MiniMax response chunks."""
 
-    def __init__(self):
+    def __init__(self, config: Any = None):
+        self._config = config
         self._content_parts = []
         self._tool_calls = {}
         self._finish_reason = None
@@ -182,10 +202,7 @@ class _StreamingChatCompletionResponseExtractor:
         if self._tool_calls:
             yield "minimax.tool_calls_count", len(self._tool_calls)
             for idx, tc in self._tool_calls.items():
-                yield f"minimax.tool_calls.{idx}.id", tc["id"]
-                yield f"minimax.tool_calls.{idx}.type", tc["type"]
-                yield f"minimax.tool_calls.{idx}.function.name", tc["function"]["name"]
-                yield f"minimax.tool_calls.{idx}.function.arguments", tc["function"]["arguments"]
+                yield from _tool_call_attributes(self._config, 0, idx, tc)
 
         # Finish reason
         if self._finish_reason:

@@ -25,7 +25,9 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Traces Milvus vector operations without changing SDK results or exceptions.
+ * Traces Milvus vector operations without changing SDK results.
+ * {@code search}, {@code insert}, {@code upsert}, {@code delete}, {@code get} and {@code query} throw a
+ * {@link RuntimeException} with the SDK's exception as its cause. The other methods throw the SDK's exception.
  * Synchronous and iterator operations support SDK 2.6.12; native async operations
  * require an SDK exposing those methods (such as 3.0.12). Administrative operations
  * remain available, untraced, through {@link #unwrap()}.
@@ -47,8 +49,9 @@ public class TracedMilvusClient {
     }
 
     public SearchResp search(SearchReq request) {
-        return trace("Search", "search", FISpanKind.RETRIEVER, request.getCollectionName(),
-                span -> searchInput(span, request), () -> client.search(request), this::searchOutput);
+        return orFail("Milvus search failed", () -> trace("Search", "search", FISpanKind.RETRIEVER,
+                request.getCollectionName(), span -> searchInput(span, request), () -> client.search(request),
+                this::searchOutput));
     }
 
     public SearchResp hybridSearch(HybridSearchReq request) {
@@ -57,39 +60,44 @@ public class TracedMilvusClient {
     }
 
     public InsertResp insert(InsertReq request) {
-        return trace("Insert", "insert", FISpanKind.VECTOR_DB, request.getCollectionName(),
+        return orFail("Milvus insert failed", () -> trace("Insert", "insert", FISpanKind.VECTOR_DB,
+                request.getCollectionName(),
                 span -> count(span, SemanticConventions.DB_VECTOR_UPSERT_COUNT, request.getData()),
                 () -> client.insert(request), (span, response) -> {
                     if (response != null) span.setAttribute("milvus.inserted_count", response.getInsertCnt());
-                });
+                }));
     }
 
     public UpsertResp upsert(UpsertReq request) {
-        return trace("Upsert", "upsert", FISpanKind.VECTOR_DB, request.getCollectionName(),
+        return orFail("Milvus upsert failed", () -> trace("Upsert", "upsert", FISpanKind.VECTOR_DB,
+                request.getCollectionName(),
                 span -> count(span, SemanticConventions.DB_VECTOR_UPSERT_COUNT, request.getData()),
                 () -> client.upsert(request), (span, response) -> {
                     if (response != null) span.setAttribute("milvus.upserted_count", response.getUpsertCnt());
-                });
+                }));
     }
 
     public DeleteResp delete(DeleteReq request) {
-        return trace("Delete", "delete", FISpanKind.VECTOR_DB, request.getCollectionName(), span -> {
+        return orFail("Milvus delete failed", () -> trace("Delete", "delete", FISpanKind.VECTOR_DB,
+                request.getCollectionName(), span -> {
                     filter(span, request.getFilter());
                     count(span, SemanticConventions.DB_VECTOR_DELETE_COUNT, request.getIds());
                 }, () -> client.delete(request), (span, response) -> {
                     if (response != null) span.setAttribute("milvus.deleted_count", response.getDeleteCnt());
-                });
+                }));
     }
 
     public GetResp get(GetReq request) {
-        return trace("Get", "get", FISpanKind.VECTOR_DB, request.getCollectionName(),
+        return orFail("Milvus get failed", () -> trace("Get", "get", FISpanKind.VECTOR_DB,
+                request.getCollectionName(),
                 span -> count(span, "milvus.requested_ids_count", request.getIds()),
-                () -> client.get(request), this::getOutput);
+                () -> client.get(request), this::getOutput));
     }
 
     public QueryResp query(QueryReq request) {
-        return trace("Query", "query", FISpanKind.RETRIEVER, request.getCollectionName(),
-                span -> queryInput(span, request), () -> client.query(request), this::queryOutput);
+        return orFail("Milvus query failed", () -> trace("Query", "query", FISpanKind.RETRIEVER,
+                request.getCollectionName(), span -> queryInput(span, request), () -> client.query(request),
+                this::queryOutput));
     }
 
     /** Returns the SDK's original future; its completion, failure or cancellation ends the span. */
@@ -156,6 +164,15 @@ public class TracedMilvusClient {
     /** @return the original SDK client; calls on it bypass this wrapper */
     public MilvusClientV2 unwrap() {
         return client;
+    }
+
+    /** The error these methods have always thrown. The span keeps the SDK's exception. */
+    private static <T> T orFail(String message, Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (Exception e) {
+            throw new RuntimeException(message, e);
+        }
     }
 
     private <T> T trace(String name, String operation, FISpanKind kind, String collection,

@@ -61,6 +61,46 @@ for (const shape of ['json', 'encoded', 'prose', 'short']) {
   });
 }
 
+test('40 open tool calls of 300,000 characters keep their start, without a credential registered later', async t => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'fi-content-open-'));
+  const inputs = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      for (const r of JSON.parse(Buffer.concat(chunks).toString('utf8')).resourceSpans)
+        for (const s of r.scopeSpans) for (const span of s.spans)
+          if (span.parentSpanId) inputs.push(span.attributes.find(a => a.key === 'input.value')?.value.stringValue);
+      res.setHeader('content-type', 'application/json'); res.end('{}');
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const config = await core.resolveConfig({ agent: 'pi', home, env: {
+    FI_AGENT_ENABLED: 'true', FI_API_KEY: 'synthetic-open-api', FI_SECRET_KEY: 'synthetic-open-secret',
+    FI_OTLP_ENDPOINT: `http://127.0.0.1:${server.address().port}/v1/traces`,
+  } });
+  const tracer = core.createTurnTracer({ config });
+  t.after(async () => {
+    await tracer.shutdown(); server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  const prefix = 'LATE_OPEN_PRIVATE_', secret = prefix + 'q'.repeat(140);
+  const turn = tracer.startTurn({ sessionId: 'open', turnId: 'open', input: 'PUBLIC' });
+  const tools = Array.from({ length: 40 }, (_, i) => turn.child({ id: `tool-${i}`, kind: 'tool', name: 'write',
+    input: `PUBLIC_START ${i} ` + 'p '.repeat(9940) + secret + ' tail'.repeat(56000) }));
+  registerSecret(secret);
+  for (const tool of tools) tool.end({ output: 'done' });
+  turn.end({ output: 'done' });
+  await tracer.flush();
+  assert.equal(inputs.length, 40);
+  for (const input of inputs) {
+    assert.match(input, /^PUBLIC_START \d+ p p /);
+    assert.equal(input.length, 20000);
+    assert.ok(!input.includes(prefix.slice(0, 9)), 'registered credential prefix escaped');
+  }
+});
+
 test('deferred model output is re-scrubbed before turn-owned span finalization', async t => {
   const { tracer, read } = await collector(t);
   const prefix = 'LATE_DEFERRED_PRIVATE_';

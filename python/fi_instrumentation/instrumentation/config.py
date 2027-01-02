@@ -1,8 +1,10 @@
 import os
+import weakref
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, field, fields
 from types import TracebackType
-from typing import Any, Callable, Optional, Type, Union, get_args
+from typing import Any, Callable, ClassVar, Dict, Mapping, Optional, Tuple, Type, Union, get_args
 
 from fi_instrumentation.fi_types import (
     EmbeddingAttributes,
@@ -21,13 +23,17 @@ from opentelemetry.util.types import AttributeValue
 
 from ._chat_input import ChatInput, mask_chat_input
 from ._errors import is_error_detail_key
+from ._id_marker import redact_secrets_in_identifier
 from ._image_cap import _normalize_image_cap, cap_base64_images
+from ._message_images import without_images
 from .logging import logger
+from ._request_credentials import without_request_credentials
 from .pii_redaction import (
     key_carries_free_text,
     redact_pii_in_value,
     redact_secrets_in_value,
 )
+from ._request_parameters import without_prompts
 
 
 _SUPPRESSION_TOKENS: ContextVar[tuple] = ContextVar("fi_suppression_tokens", default=())
@@ -139,6 +145,19 @@ _INPUT_CONTENT_PREFIXES = (
     SpanAttributes.GEN_AI_RERANKER_INPUT_DOCUMENTS,
     "reranker.query",
     "reranker.input_documents",
+)
+# The user's text in calls that have no chat messages: hidden with every input setting that
+# hides text, as input.value is. TypeScript: INPUT_TEXT_PREFIXES in maskingRules.ts.
+_INPUT_TEXT_PREFIXES = (
+    SpanAttributes.GEN_AI_PROMPTS,
+    SpanAttributes.GEN_AI_SYSTEM_INSTRUCTIONS,
+    SpanAttributes.GEN_AI_RETRIEVAL_QUERY,
+    SpanAttributes.GEN_AI_RERANKER_QUERY,
+    SpanAttributes.GEN_AI_RERANKER_INPUT_DOCUMENTS,
+    "reranker.query",
+    "reranker.input_documents",
+    SpanAttributes.GEN_AI_IMAGE_PROMPT,
+    SpanAttributes.GEN_AI_IMAGE_NEGATIVE_PROMPT,
 )
 _OUTPUT_CONTENT_PREFIXES = (
     SpanAttributes.GEN_AI_TOOL_CALL_RESULT,
@@ -400,6 +419,7 @@ class TraceConfig:
             values["_hide_error_details"] = hide_error_details
         for f in fields(self):
             object.__setattr__(self, f.name, values[f.name])
+        _note_given(self, frozenset(f.name.lstrip("_") for f in fields(self) if values[f.name] is not None))
         self.__post_init__()
 
     @property
@@ -463,6 +483,8 @@ class TraceConfig:
         elif (private_input or self.hide_input_images) and _has_content_prefix(
             key, (SpanAttributes.INPUT_VALUE, *tuple(_HIDDEN_WITH_INPUTS))
         ):
+            value = REDACTED_VALUE
+        elif private_input and _has_content_prefix(key, _INPUT_TEXT_PREFIXES):
             value = REDACTED_VALUE
         elif self.hide_inputs and key == SpanAttributes.INPUT_MIME_TYPE:
             return None
@@ -538,9 +560,16 @@ class TraceConfig:
             )
         ):
             return None
+        if key == SpanAttributes.GEN_AI_REQUEST_PARAMETERS and (self.hide_input_text or self.hide_input_messages):
+            # Some packages record the system prompt or the prompt among the parameters.
+            value = without_prompts(value() if callable(value) else value, REDACTED_VALUE)
         resolved = value() if callable(value) else value
         if resolved is None:
             return None
+        if self.hide_input_images and _is_input_message_content(key):
+            # Some packages record a list of content parts as one value. Embedded images of any size go
+            # first and by the rule of the image cap, then the parts that name an image by its address.
+            resolved = without_images(cap_base64_images(resolved, 0, REDACTED_VALUE), REDACTED_VALUE)
         # Image policy still applies to every retained value. Only the PII pass
         # exempts correlation identifier fields (#195); metadata stays redacted.
         return self.redact_value(
@@ -563,12 +592,15 @@ class TraceConfig:
         message, stack trace, generated type and ERROR status description.
         Unknown/custom attribute keys remain scanned for compatibility.
         """
+        value = without_request_credentials(attribute_key, value)
         capped = cap_base64_images(
             value, self.base64_image_max_length, REDACTED_VALUE, image_key=image_key
         )
         if self.pii_redaction and (attribute_key is None or key_carries_free_text(attribute_key)):
             return redact_pii_in_value(capped)
         if self.secret_redaction:
+            if attribute_key is not None and not key_carries_free_text(attribute_key):
+                return redact_secrets_in_identifier(capped)
             return redact_secrets_in_value(capped)
         return capped
 
@@ -624,6 +656,47 @@ class TraceConfig:
             return cast_to(value)
 
 
+def _is_input_message_content(key: str) -> bool:
+    messages = SpanAttributes.GEN_AI_INPUT_MESSAGES
+    return key == messages or (key.startswith(messages) and key.endswith(f".{MessageAttributes.MESSAGE_CONTENT}"))
+
+
+# Settings of an application's own class can lack a name that a TraceConfig has. A span asks for them here.
+def keys_are_replaced(config: Any) -> bool:
+    """Whether the settings ask for the replacement of keys; the environment decides (FI_SECRET_REDACTION, on by
+    default) where they do not say."""
+    replaced = getattr(config, "secret_redaction", None)
+    return bool(TraceConfig().secret_redaction if replaced is None else replaced)
+
+
+def error_details_are_hidden(config: Any) -> bool:
+    """Whether the details of errors stay out of a span; with settings that do not say so they do."""
+    return bool(getattr(config, "hide_error_details", True))
+
+
+def error_texts_are_hidden(config: Any) -> bool:
+    """The same for the texts that only ``redact_value`` reads: settings without it cannot let them through."""
+    return error_details_are_hidden(config) or getattr(config, "redact_value", None) is None
+
+
+def redacted_value(config: Any, value: Any) -> Any:
+    """``value`` as the settings redact it, or as those of the environment do where they cannot."""
+    redact = getattr(config, "redact_value", None)
+    return (TraceConfig().redact_value if redact is None else redact)(value)
+
+
+def without_key_step(config: TraceConfig) -> TraceConfig:
+    """The settings without the replacement of keys: on a span that the zero-code agent sends on, the
+    agent replaces them itself, as its last step (``fi_instrumentation.auto._manager``). Settings of
+    any other class (a subclass, a wrapper) are returned as they are: they can have a ``mask`` of
+    their own, and a copy of the settings inside a wrapper would not."""
+    if type(config) is not TraceConfig or not config.secret_redaction:
+        return config
+    settings = copy(config)
+    object.__setattr__(settings, "secret_redaction", False)
+    return settings
+
+
 def _is_image_key(key: str) -> bool:
     # A flattened payload, not every schema/identifier descendant of an image.
     image = MessageContentAttributes.MESSAGE_CONTENT_IMAGE
@@ -643,3 +716,149 @@ def is_base64_url(url: str) -> bool:
     # Data URL schemes, media types and the base64 marker are case-insensitive.
     lowered = url.lower()
     return lowered.startswith("data:image/") and "base64" in lowered
+
+
+def as_trace_config(value: Any, argument: str = "config") -> TraceConfig:
+    """``value`` as a ``TraceConfig``: one is returned as it is, a mapping of its settings makes one.
+
+    ``{"hide_inputs": True}`` is read as ``TraceConfig(hide_inputs=True)``. Settings of another class
+    that have a ``mask`` method are returned as they are. A setting that does not exist, a value of
+    the wrong type and any other object raise ``ValueError``; the message names the argument and the
+    setting, and does not repeat the value.
+    """
+    if isinstance(value, TraceConfig):
+        return value
+    if not isinstance(value, Mapping):
+        if not isinstance(value, type) and callable(getattr(value, "mask", None)):
+            return value
+        raise ValueError(f"{argument} must be a TraceConfig or a dict of its settings, not {type(value).__name__}")
+    settings = [f.name.lstrip("_") for f in fields(TraceConfig)]
+    unknown = sorted(str(key) for key in value if key not in settings)
+    if unknown:
+        raise ValueError(f"{argument} has no setting {', '.join(unknown)}; the settings are {', '.join(settings)}")
+    try:
+        return TraceConfig(**value)
+    except TypeError as error:
+        raise ValueError(f"{argument}: {error}") from None
+
+
+# Which settings the code named when it made a TraceConfig; the others come from the environment or are defaults.
+# Kept next to the object and not on it: ``vars(config)`` is the settings and nothing else. By id, because two
+# equal objects can have been made in different ways.
+_given: Dict[int, Tuple[Any, frozenset]] = {}
+
+
+def _note_given(config: Any, names: frozenset) -> None:
+    if names:
+        number = id(config)
+        _given[number] = (weakref.ref(config, lambda _: _given.pop(number, None)), names)
+
+
+def given_settings(config: Any) -> frozenset:
+    """The names of the settings that the code named when it made ``config``."""
+    made, names = _given.get(id(config), (None, frozenset()))
+    return names if made is not None and made() is config else frozenset()
+
+
+# More settings of an application's own classes than these do not hold together: each of them reads every value.
+_MOST_PARTS = 8
+
+
+class _Both(TraceConfig):
+    """Settings that hold together, at least one of a class of the application: each of them reads every value.
+
+    ``_both()`` makes a class for each set of parts. ``dataclasses.replace()`` knows only the class and the switches,
+    so the copy it makes has the parts too, and what it changes comes on top of them.
+    """
+
+    _parts: ClassVar[tuple] = ()
+
+    def __init__(self, **changed: Any) -> None:
+        parts = self._parts + ((TraceConfig(**changed),) if changed else ())
+        environment = TraceConfig()
+        values = {f.name.lstrip("_"): any(getattr(part, f.name.lstrip("_"), False) for part in parts) for f in fields(TraceConfig)}
+        values["hide_error_details"] = any(error_details_are_hidden(part) for part in parts)
+        values["secret_redaction"] = any(keys_are_replaced(part) for part in parts)
+        values["base64_image_max_length"] = min(
+            getattr(part, "base64_image_max_length", environment.base64_image_max_length) for part in parts
+        )
+        super().__init__(**values)
+        object.__setattr__(self, "_parts", parts)
+
+    # Two of them with the same switches can have different parts.
+    __eq__ = object.__eq__
+    __hash__ = object.__hash__
+
+    def mask(self, key: str, value: Any) -> Optional[AttributeValue]:
+        for part in self._parts:
+            value = part.mask(key, value)
+            if value is None:
+                return None
+        return value
+
+    def redact_value(self, value: Any, image_key: bool = False, *, attribute_key: Optional[str] = None) -> Any:
+        for part in self._parts:
+            if isinstance(part, TraceConfig):
+                value = part.redact_value(value, image_key, attribute_key=attribute_key)
+            else:
+                value = redacted_value(part, value)
+        return value
+
+
+def _both(parts: tuple) -> _Both:
+    return type("_Both", (_Both,), {"_parts": parts})()
+
+
+def _parts_of(config: Any) -> tuple:
+    # The class decides: a wrapper of an application passes on every name of the settings in it.
+    return config._parts if issubclass(type(config), _Both) else (config,)
+
+
+def _stricter_switches(first: TraceConfig, second: TraceConfig) -> TraceConfig:
+    names = [f.name.lstrip("_") for f in fields(TraceConfig)]
+    values = {name: getattr(first, name) for name in names}
+    for name in names:
+        # These two hide by default, so only a value that somebody chose takes back what ``first`` allows.
+        if name == "base64_image_max_length":
+            if name in given_settings(second):
+                values[name] = min(values[name], getattr(second, name))
+        elif name != "secret_redaction" or name in given_settings(second):
+            values[name] = values[name] or getattr(second, name)
+    if all(values[name] == getattr(first, name) for name in names):
+        return first
+    return TraceConfig(**values)
+
+
+def _same_settings(first: Any, second: Any) -> bool:
+    if first is second:
+        return True
+    if type(first) is not type(second) or any("__slots__" in vars(cls) for cls in type(first).__mro__[:-1]):
+        return False
+    try:
+        return bool(vars(first) == vars(second))
+    except Exception:
+        return False
+
+
+def stricter(first: Any, second: Any) -> Any:
+    """Settings that hide what ``first`` hides and what ``second`` hides.
+
+    They are ``first`` itself where ``second`` adds nothing, so a program that gives the same settings again
+    and again keeps the same object.
+    """
+    before = _parts_of(first)
+    parts = list(before)
+    for added in _parts_of(second):
+        if type(added) is TraceConfig:
+            at = next((i for i, part in enumerate(parts) if type(part) is TraceConfig), None)
+            if at is not None:
+                parts[at] = _stricter_switches(parts[at], added)
+                continue
+        elif any(_same_settings(part, added) for part in parts):
+            continue
+        parts.append(added)
+    if len(parts) > _MOST_PARTS:
+        raise ValueError(f"more than {_MOST_PARTS} settings objects of the application's own classes")
+    if [id(part) for part in parts] == [id(part) for part in before]:
+        return first
+    return parts[0] if len(parts) == 1 else _both(tuple(parts))

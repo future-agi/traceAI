@@ -7,6 +7,8 @@ Follows OpenTelemetry semantic conventions for databases with vector-specific ex
 import json
 from typing import Any, Dict, Optional
 
+from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
+
 
 class VectorDBAttributes:
     """
@@ -100,6 +102,7 @@ def get_common_attributes(
         Dictionary of span attributes
     """
     attributes = {
+        SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
         VectorDBAttributes.DB_SYSTEM: db_system,
         VectorDBAttributes.DB_OPERATION_NAME: operation,
     }

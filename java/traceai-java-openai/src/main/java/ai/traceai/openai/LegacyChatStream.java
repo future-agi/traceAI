@@ -26,6 +26,7 @@ final class LegacyChatStream implements StreamResponse<ChatCompletionChunk>, Ite
     private final AtomicBoolean acquired = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final StringBuilder content = new StringBuilder();
+    private final StreamedToolCalls toolCalls = new StreamedToolCalls();
     private boolean exhausted;
     private boolean observedFinishReason;
     private boolean failed;
@@ -96,6 +97,11 @@ final class LegacyChatStream implements StreamResponse<ChatCompletionChunk>, Ite
                         content.append(value, 0, Math.min(remaining, value.length()));
                         if (value.length() > remaining) span.setAttribute("traceai.capture.truncated", true);
                     });
+                    choice.delta().toolCalls().ifPresent(deltas -> {
+                        if (!toolCalls.add(LegacyOpenAITrace.wireJson(span, deltas))) {
+                            span.setAttribute("traceai.capture.truncated", true);
+                        }
+                    });
                 }
             }
             chunk.usage().ifPresent(usage -> LegacyOpenAITrace.usage(tracer, span, usage));
@@ -118,10 +124,7 @@ final class LegacyChatStream implements StreamResponse<ChatCompletionChunk>, Ite
         if (!closed.compareAndSet(false, true)) return;
         try (Scope scope = context.makeCurrent()) {
             delegate.close();
-            if (!tracer.getConfig().isHideOutputMessages()) {
-                tracer.setOutputValue(span, content.toString());
-                tracer.setOutputMessages(span, List.of(FITracer.message("assistant", content.toString())));
-            }
+            LegacyOpenAITrace.outputMessages(tracer, span, List.of(OpenAITrace.streamedMessage(content.toString(), toolCalls)));
             if (!failed && exhausted && observedFinishReason) span.setStatus(StatusCode.OK);
             if (!exhausted || !observedFinishReason) span.setAttribute("traceai.response.closed_early", true);
         } catch (Exception | Error error) {

@@ -102,6 +102,21 @@ test("input/output/error hide policies win over native content capture", () => {
   assert.equal(s.status.message, undefined);
   assert.deepEqual(s.events[0].attributes, {});
 });
+test("private keys are hidden in tool results and in the history of the model", () => {
+  const line = "Zq101MIIEvQIBADANBg";
+  const file = `$ cat server.key\n-----BEGIN PRIVATE KEY-----\n${line}\n-----END PRIVATE KEY-----\nport: 1`;
+  const r = raw();
+  r.attributes["gen_ai.input.messages"] = JSON.stringify([
+    { role: "tool", parts: [{ type: "tool_call_response", response: file }] },
+    { role: "user", parts: [{ type: "text", content: "next" }] },
+  ]);
+  r.attributes["gen_ai.output.messages"] = file;
+  const span = nativeSpan(r, config);
+  assert.ok(!JSON.stringify(span.attributes).includes(line));
+  assert.deepEqual(JSON.parse(span.attributes["gen_ai.input.messages"])[0].parts[0].response, "$ cat server.key\n<redacted>\nport: 1");
+  assert.equal(JSON.parse(span.attributes["gen_ai.input.messages"])[1].parts[0].content, "next");
+});
+
 test("known secret crossing the field cap is removed before truncation", () => {
   const prefix = "x".repeat(CONTENT_LIMIT - 4);
   const v = cleanText(prefix + "test-fi-secret", config);

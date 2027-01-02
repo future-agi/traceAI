@@ -287,7 +287,12 @@ class WrapperContractTest {
             """);
         traced().createMessage(params());
         assertEquals("first second", attr(SemanticConventions.OUTPUT_VALUE));
-        JsonNode raw = ObjectMappers.jsonMapper().readTree(attr(SemanticConventions.RAW_OUTPUT));
+        JsonNode call = ObjectMappers.jsonMapper().readTree(attr(SemanticConventions.LLM_OUTPUT_MESSAGES))
+            .get(0).get("tool_calls").get(0);
+        assertEquals("tool_1", call.get("id").asText());
+        assertEquals("lookup", call.get("function").get("name").asText());
+        assertEquals("{\"query\":\"synthetic-tool-input\"}", call.get("function").get("arguments").asText());
+        JsonNode raw =ObjectMappers.jsonMapper().readTree(attr(SemanticConventions.RAW_OUTPUT));
         assertEquals("tool_use", raw.get("content").get(1).get("type").asText());
         assertEquals("synthetic-tool-input", raw.get("content").get(1).get("input").get("query").asText());
     }

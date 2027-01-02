@@ -1,23 +1,35 @@
 """Trace extraction calls, not factories or SDK client objects."""
 
+import asyncio
+import atexit
 import inspect
 import json
 import logging
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Any, Callable, Optional
+from weakref import finalize
 
 from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import context as context_api
 from opentelemetry import trace
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from pydantic import BaseModel
-from wrapt import FunctionWrapper
+from wrapt import FunctionWrapper, ObjectProxy
 
 # Only suppress our nested entry points, never provider instrumentation.
 _ACTIVE = ContextVar("traceai_instructor_request", default=False)
 logger = logging.getLogger(__name__)
+# Requests whose stream is open. The program ends them at exit; _exit_tracer is the tracer it was set up for.
+_OPEN_STREAMS = set()
+_exit_tracer = None
+
+
+def _end_open_streams():
+    for request in list(_OPEN_STREAMS):
+        request.finish(closed=True)
 
 
 def _json_value(value: Any) -> Any:
@@ -47,6 +59,7 @@ def _content(span, key, mime_key, value):
 
 class _Request:
     def __init__(self, tracer, name, kwargs, hooks_class, config):
+        self.tracer = tracer
         self.span = tracer.start_span(name, attributes={
             SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.CHAIN.value,
             "fi.usage.contribution": "none",
@@ -88,6 +101,11 @@ class _Request:
             return args, kwargs
         hooks = self.hooks_class()
         existing = bound.arguments.get("hooks", kwargs.get("hooks")) if bound else kwargs.get("hooks")
+        if existing is not None and not any(
+            hasattr(type(existing), name) for name in ("__add__", "emit")
+        ):
+            # Instructor 1.6.0 to 1.7.2 cannot combine hooks: keep the application's.
+            return args, kwargs
         if existing is not None and not hasattr(type(existing), "__add__"):
             # Forward through the public emit API. Older Hooks has no __add__;
             # never mutate a shared handlers dictionary or close over a client.
@@ -142,17 +160,37 @@ class _Request:
                     self.span.set_attribute(key, self.usage[key])
                     break
 
-    def result(self, value):
-        if isinstance(value, AsyncIterator):
-            return _AsyncStream(value, self)
+    def result(self, value, awaited=False):
+        # An SDK generator stays a generator: applications test for the type.
+        # A stream object of the provider keeps its type, attributes and context manager.
+        if inspect.isasyncgen(value):
+            return _async_generator(_AsyncStream(value, self), self)
+        if inspect.isgenerator(value):
+            return _generator(_Stream(value, self))
+        # LiteLLM has one class for both kinds of stream; the call says which one it is.
+        if isinstance(value, AsyncIterator) and (awaited or not isinstance(value, Iterator)):
+            kind = _AsyncProviderStreamBlock if hasattr(type(value), "__aenter__") else _AsyncProviderStream
+            return kind(value, _AsyncStream(value, self), self)
         if isinstance(value, Iterator):
-            return _Stream(value, self)
+            kind = _ProviderStreamBlock if hasattr(type(value), "__enter__") else _ProviderStream
+            return kind(value, _Stream(value, self), self)
         # create_with_completion returns (parsed_model, raw_sdk_response).
         output = value[0] if self.with_completion and isinstance(value, tuple) and len(value) == 2 else value
         if self.capture_output:
             _content(self.span, SpanAttributes.OUTPUT_VALUE, SpanAttributes.OUTPUT_MIME_TYPE, output)
         self.finish()
         return value
+
+    def stream_opened(self):
+        global _exit_tracer
+        _OPEN_STREAMS.add(self)
+        # Exit functions run in reverse order. finalize() has one for the whole program, and other libraries may
+        # have used it before the tracer provider was made: then it runs after the provider has stopped.
+        # A span that records shows that the provider exists by now.
+        if self.tracer is not _exit_tracer and self.span.is_recording():
+            _exit_tracer = self.tracer
+            atexit.unregister(_end_open_streams)
+            atexit.register(_end_open_streams)
 
     def chunk(self, value):
         self.chunks += 1
@@ -164,6 +202,9 @@ class _Request:
         if self.finished:
             return
         self.finished = True
+        _OPEN_STREAMS.discard(self)
+        if not self.span.is_recording():
+            return  # Not sampled, or the provider ended it at the end of the program.
         if self.chunks:
             self.span.set_attribute("instructor.stream.chunks", self.chunks)
             if self.capture_output:
@@ -187,6 +228,7 @@ class _Request:
 class _Stream:
     def __init__(self, stream, request):
         self._stream, self._request = stream, request
+        request.stream_opened()
 
     def __iter__(self):
         return self
@@ -227,6 +269,7 @@ class _Stream:
 class _AsyncStream:
     def __init__(self, stream, request):
         self._stream, self._request = stream, request
+        request.stream_opened()
 
     def __aiter__(self):
         return self
@@ -254,14 +297,156 @@ class _AsyncStream:
     async def aclose(self):
         with self._request.activate():
             try:
+                # An event loop that ends closes all its generators at once, the one of the SDK too. Each second
+                # close is an error that asyncio prints. Other loops (uvloop) do not tell that they are ending.
+                ending = getattr(asyncio._get_running_loop(), "_asyncgens_shutdown_called", False)
                 close = getattr(self._stream, "aclose", None)
-                if close is not None:
+                if close is not None and not ending:
                     await close()
             except BaseException as error:
-                self._request.finish(error)
+                if not (isinstance(error, RuntimeError) and "generator is already running" in str(error)):
+                    self._request.finish(error)
                 raise
             finally:
                 self._request.finish(closed=True)
+
+
+# Python runs no code of a generator that is closed or dropped before it starts.
+
+
+def _generator(stream):
+    generator = _items(stream)
+    # Up to a first yield before the items, so that close() ends the span of an unread stream.
+    next(generator)
+    # At the end of the program, Python cleans up the generator too late to send the span.
+    finalize(generator, stream._request.finish, closed=True)
+    return generator
+
+
+def _items(stream):
+    """The items of a _Stream, with send(), throw() and close() passed on."""
+    item = None
+    try:
+        while True:
+            try:
+                sent = yield item
+            except GeneratorExit:
+                raise
+            except BaseException as error:
+                item = stream.throw(error)
+            else:
+                item = stream.send(sent)
+    except StopIteration as end:
+        return end.value
+    finally:
+        stream.close()
+
+
+def _async_generator(stream, request):
+    # Never started here: an event loop that ends closes every started generator, and the
+    # application can read this one in the next loop. aclose() before the first item drops
+    # the stream, which ends the span.
+    generator = _async_items(stream)
+    finalize(stream, request.finish, closed=True)
+    # A loop that ends cancels its clean-up of the generator, which is no error of the request.
+    finalize(generator, request.finish, closed=True)
+    return generator
+
+
+async def _async_items(stream):
+    """The items of an _AsyncStream, with asend(), athrow() and aclose() passed on."""
+    try:
+        item = await stream.__anext__()
+        while True:
+            try:
+                sent = yield item
+            except (GeneratorExit, asyncio.CancelledError):
+                raise  # Python 3.10 sends the second one when a loop that ends cancels the clean-up.
+            except BaseException as error:
+                item = await stream.athrow(error)
+            else:
+                item = await stream.asend(sent)
+    except StopAsyncIteration:
+        return
+    finally:
+        await stream.aclose()
+
+
+def _own(name):
+    return property(lambda stream: getattr(stream.__wrapped__, name))
+
+
+class _StreamProxy(ObjectProxy):
+    """A stream object of the provider SDK. Its span ends with the last item, an error,
+    close(), the end of a with block, or when Python cleans up a dropped stream."""
+
+    # ObjectProxy has a with block for every object. A stream without one, as in LiteLLM, has none here either.
+    __enter__, __exit__, __aenter__, __aexit__ = map(_own, ("__enter__", "__exit__", "__aenter__", "__aexit__"))
+
+    def __init__(self, stream, items, request):
+        super().__init__(stream)
+        self._self_items, self._self_request = items, request
+        finalize(self, request.finish, closed=True)
+
+    def __getattr__(self, name):
+        value = getattr(self.__wrapped__, name)
+        return partial(self._self_leave, value) if name in ("close", "aclose") else value
+
+    def _self_leave(self, method, *args):
+        with self._self_request.activate():
+            try:
+                result = method(*args)
+            except BaseException as error:
+                self._self_request.finish(error)
+                raise
+        if inspect.isawaitable(result):
+            return self._self_leave_async(result)
+        self._self_request.finish(closed=True)
+        return result
+
+    async def _self_leave_async(self, leaving):
+        with self._self_request.activate():
+            try:
+                return await leaving
+            except BaseException as error:
+                self._self_request.finish(error)
+                raise
+            finally:
+                self._self_request.finish(closed=True)
+
+
+class _ProviderStream(_StreamProxy):
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._self_items)
+
+
+class _ProviderStreamBlock(_ProviderStream):
+    def __enter__(self):
+        entered = self.__wrapped__.__enter__()
+        return self if entered is self.__wrapped__ else entered
+
+    def __exit__(self, *error):
+        return self._self_leave(self.__wrapped__.__exit__, *error)
+
+
+class _AsyncProviderStream(_StreamProxy):
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self._self_items.__anext__()
+
+
+class _AsyncProviderStreamBlock(_AsyncProviderStream):
+    async def __aenter__(self):
+        entered = await self.__wrapped__.__aenter__()
+        return self if entered is self.__wrapped__ else entered
+
+    async def __aexit__(self, *error):
+        return await self._self_leave(self.__wrapped__.__aexit__, *error)
 
 
 class _RequestWrapper:
@@ -293,7 +478,7 @@ class _RequestWrapper:
                 with request.activate():
                     try:
                         call_args, call_kwargs = request.arguments(args, kwargs, bound)
-                        return request.result(await wrapped(*call_args, **call_kwargs))
+                        return request.result(await wrapped(*call_args, **call_kwargs), awaited=True)
                     except BaseException as error:
                         request.finish(error)
                         raise
@@ -302,7 +487,20 @@ class _RequestWrapper:
         with request.activate():
             try:
                 call_args, call_kwargs = request.arguments(args, kwargs, bound)
-                return request.result(wrapped(*call_args, **call_kwargs))
+                result = wrapped(*call_args, **call_kwargs)
+                if inspect.iscoroutine(result):
+                    # from_litellm(acompletion) of Instructor 1.0 returns the client for sync calls.
+                    return self._awaited(result, request)
+                return request.result(result)
+            except BaseException as error:
+                request.finish(error)
+                raise
+
+    @staticmethod
+    async def _awaited(coroutine, request):
+        with request.activate():
+            try:
+                return request.result(await coroutine, awaited=True)
             except BaseException as error:
                 request.finish(error)
                 raise

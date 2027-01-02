@@ -274,7 +274,7 @@ def tool_run(built_package: Path) -> Dict[str, Any]:
     try:
         with Receiver() as receiver:
             env = _fixture_env(
-                receiver.origin, "tool", {"SESSION_ID": "sess-contract-1", "GENKIT_TELEMETRY_SERVER": stand_in.origin}
+                receiver.origin, "tool", {"CHAT": "sess-contract-1","GENKIT_TELEMETRY_SERVER": stand_in.origin}
             )
             result = run([NODE, str(FIXTURE)], env=env, stdin=None, timeout=90)
             _check(result, "node run_fixture.mjs (tool)")

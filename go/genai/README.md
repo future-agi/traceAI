@@ -27,11 +27,8 @@ supported and not wrapped.
 
 ## Install
 
-Install both traceAI and the Google Gen AI SDK in your Go module:
-
-**Release availability:** the traceAI command below is for tagged releases. Until the first
-`go/genai/v0.1.0` tag exists, use `@dev` instead of `@latest` for the traceAI module. See the
-[Go SDK index](../README.md) for all modules and the release scheme.
+Install both traceAI and the Google Gen AI SDK in your Go module. See the
+[Go SDK index](../README.md) for all modules.
 
 ```sh
 go get github.com/future-agi/traceAI/go/genai@latest

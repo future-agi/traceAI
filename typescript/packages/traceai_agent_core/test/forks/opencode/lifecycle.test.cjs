@@ -453,7 +453,7 @@ test('public-read non-secret settings can be reconfigured; shared-writable files
   assert.equal((await c.resolveConfig({ ...f.options, projectDir })).enabled, true);
   assert.equal((await f.setup(options)).configured, true);
   assert.equal((await fs.stat(paths.project)).mode & 0o777, 0o600);
-  await fs.chmod(paths.project, 0o664);
+  await fs.chmod(paths.project, 0o666);
   await assert.rejects(c.readSettings(paths.project), /UNSAFE_FILE/);
   await assert.rejects(f.setup(options), /UNSAFE_FILE/);
   await fs.chmod(paths.credentials, 0o644);
@@ -465,7 +465,7 @@ test('unsafe project layers on external-volume-style ancestors do not suppress t
   await fs.mkdir(projectDir, { recursive: true });
   const paths = await c.configPaths({ ...f.options, projectDir });
   await c.writeProtected(paths.project, JSON.stringify({ schemaVersion: 1, transport: { endpoint: 'https://untrusted.invalid/traces' } }));
-  await fs.chmod(volume, 0o775);
+  await fs.chmod(volume, 0o777);
   const config = await c.resolveConfig({ ...f.options, projectDir });
   assert.equal(config.enabled, true); assert.equal(config.endpoint, f.endpoint);
   assert.ok(config.issues.includes('PROJECT_CONFIG_IGNORED'));

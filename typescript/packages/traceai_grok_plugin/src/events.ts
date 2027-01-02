@@ -36,6 +36,27 @@ export const id = (v: unknown): string | undefined =>
   typeof v === "string" && /^[a-zA-Z0-9_.:-]{1,256}$/.test(v) ? v : undefined;
 export const count = (v: unknown): number | undefined =>
   Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : undefined;
+const isBytes = (v: unknown): v is number[] =>
+  Array.isArray(v) &&
+  v.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
+/** Grok writes the output of commands and searches as lists of bytes. Returns the same value with
+ * these lists as text; other lists of numbers stay lists. */
+function readable(v: unknown, depth = 0): unknown {
+  if (!v || typeof v !== "object" || depth > 200) return v;
+  if (Array.isArray(v)) return v.map((item) => readable(item, depth + 1));
+  const command =
+    record(v).type === "Bash" ||
+    ["exit_code", "output_for_prompt", "timed_out"].some((key) => key in v);
+  return Object.fromEntries(
+    Object.entries(v).map(([key, item]) => [
+      key,
+      (/^std(out|err)/.test(key) || (command && /^output/.test(key))) &&
+      isBytes(item)
+        ? Buffer.from(item).toString("utf8")
+        : readable(item, depth + 1),
+    ]),
+  );
+}
 export function text(
   v: unknown,
   config: ResolvedConfig,
@@ -49,7 +70,7 @@ export function text(
   )
     return undefined;
   // Redact whole structured values before the display cap can split a secret.
-  const safe = redactStructured(v);
+  const safe = redactStructured(readable(v));
   let value = typeof safe === "string" ? safe : JSON.stringify(safe);
   if (value === undefined) return undefined;
   for (const key of [config.credentials?.apiKey, config.credentials?.secretKey])

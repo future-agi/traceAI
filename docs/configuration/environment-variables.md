@@ -19,16 +19,17 @@ export FI_SECRET_KEY="your-secret-key"
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FI_BASE_URL` | `https://api.futureagi.com` | HTTP collector endpoint |
-| `FI_GRPC_URL` | `https://grpc.futureagi.com` | gRPC collector endpoint |
-| `FI_COLLECTOR_ENDPOINT` | - | Full collector URL (overrides FI_BASE_URL) |
-| `FI_GRPC_COLLECTOR_ENDPOINT` | - | Full gRPC collector URL |
+| `FI_GRPC_URL` | `https://grpc.futureagi.com` | gRPC collector endpoint. The default applies only while `FI_BASE_URL` and `FI_TRACES_URL` are unset or name `api.futureagi.com`. With another host, set `FI_GRPC_URL` to use gRPC; without it the Python SDK logs a warning and sends nothing over gRPC, and the TypeScript packages send nothing over gRPC either. HTTP export works without it |
+| `FI_TRACES_URL` | - | Trace collector address when it differs from `FI_BASE_URL`, as on self-hosted Docker installs. Wins over `FI_BASE_URL` for traces |
+| `FI_COLLECTOR_ENDPOINT` | - | TypeScript only (`@traceai/fi-core` and the Google ADK package): full address of the trace collector, used when neither `FI_TRACES_URL` nor `FI_BASE_URL` is set |
+| `FI_GRPC_COLLECTOR_ENDPOINT` | - | TypeScript only (`@traceai/fi-core`): gRPC collector address, wins over `FI_GRPC_URL` |
 
 ```bash
 # Use custom endpoint
 export FI_BASE_URL="https://your-collector.com"
 
-# Or specify full endpoint
-export FI_COLLECTOR_ENDPOINT="https://your-collector.com/v1/traces"
+# Or send only the traces to another address
+export FI_TRACES_URL="https://your-collector.com"
 ```
 
 ## Project Configuration
@@ -49,10 +50,10 @@ export FI_PROJECT_VERSION_NAME="v1.2.0"
 |----------|---------|-------------|
 | `FI_HIDE_INPUTS` | `false` | Hide all input values |
 | `FI_HIDE_OUTPUTS` | `false` | Hide all output values |
-| `FI_HIDE_INPUT_MESSAGES` | `false` | Hide input message content |
+| `FI_HIDE_INPUT_MESSAGES` | `false` | Hide input message content. In Python and TypeScript also completion prompts, system instructions, retrieval and reranker queries, reranker input documents and image prompts |
 | `FI_HIDE_OUTPUT_MESSAGES` | `false` | Hide output message content |
 | `FI_HIDE_INPUT_IMAGES` | `false` | Hide base64 images in inputs |
-| `FI_HIDE_INPUT_TEXT` | `false` | Hide text in input messages |
+| `FI_HIDE_INPUT_TEXT` | `false` | Hide text in input messages. In Python and TypeScript also the text listed for `FI_HIDE_INPUT_MESSAGES` |
 | `FI_HIDE_OUTPUT_TEXT` | `false` | Hide text in output messages |
 | `FI_HIDE_EMBEDDING_VECTORS` | `false` | Hide embedding vectors |
 | `FI_HIDE_LLM_INVOCATION_PARAMETERS` | `false` | Hide model parameters |

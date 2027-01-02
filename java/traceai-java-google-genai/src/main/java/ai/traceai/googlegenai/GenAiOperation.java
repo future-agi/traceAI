@@ -13,7 +13,6 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.context.Context;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -29,6 +28,8 @@ final class GenAiOperation {
     private final StringBuilder text = new StringBuilder();
     private final JsonArray chunks = new JsonArray();
     private int chunkCharacters;
+    private final List<Map<String, Object>> streamedToolCalls = new ArrayList<>();
+    private int toolCallCharacters;
 
     GenAiOperation(FITracer tracer, String name, String model, FISpanKind kind,
                    Object input, GenerateContentConfig config) {
@@ -94,9 +95,9 @@ final class GenAiOperation {
                 if (value != null && text.length() < STREAM_CAPTURE_LIMIT) {
                     text.append(value, 0, Math.min(value.length(), STREAM_CAPTURE_LIMIT - text.length()));
                 }
+                toolCalls(response).forEach(this::addStreamedToolCall);
             } else {
-                tracer.setOutputValue(span, value);
-                tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("model", value)));
+                tracer.setOutputMessage(span, FITracer.toolCallMessage("model", value, toolCalls(response)));
             }
         });
         safely(() -> {
@@ -117,6 +118,28 @@ final class GenAiOperation {
         });
     }
 
+    private List<Map<String, Object>> toolCalls(GenerateContentResponse response) {
+        List<Map<String, Object>> calls = new ArrayList<>();
+        var functionCalls = response.functionCalls();
+        if (functionCalls != null) {
+            for (var call : functionCalls) {
+                calls.add(FITracer.toolCall(call.id().orElse(null), call.name().orElse(null),
+                    tracer.toJson(call.args().orElse(Map.of()))));
+            }
+        }
+        return calls;
+    }
+
+    private void addStreamedToolCall(Map<String, Object> call) {
+        int length = tracer.toJson(call).length();
+        if (length <= STREAM_CAPTURE_LIMIT - toolCallCharacters) {
+            streamedToolCalls.add(call);
+            toolCallCharacters += length;
+        } else {
+            span.setAttribute("google.genai.stream.capture_truncated", true);
+        }
+    }
+
     void embeddings(EmbedContentResponse response) {
         safely(() -> response.embeddings().ifPresent(values -> {
             span.setAttribute(SemanticConventions.EMBEDDING_VECTOR_COUNT, values.size());
@@ -131,8 +154,7 @@ final class GenAiOperation {
         try {
             if (streaming && !tracer.getConfig().isHideOutputs()) {
                 safely(() -> {
-                    tracer.setOutputValue(span, text.toString());
-                    tracer.setOutputMessages(span, Collections.singletonList(FITracer.message("model", text.toString())));
+                    tracer.setOutputMessage(span, FITracer.toolCallMessage("model", text.toString(), streamedToolCalls));
                     tracer.setRawOutput(span, chunks);
                 });
             }

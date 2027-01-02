@@ -5,7 +5,7 @@ Send Strands' native agent, model, event-loop and tool spans to Future AGI with 
 ## Install
 
 ```bash
-pip install -U traceai-strands 'strands-agents[otel,openai]>=1.24.0' 'fi-instrumentation-otel>=1.2.2'
+pip install -U traceai-strands 'strands-agents[otel,openai]>=1.24.0' 'fi-instrumentation-otel>=1.5.3'
 ```
 
 | Dependency | Minimum supported version |

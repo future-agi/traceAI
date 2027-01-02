@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 ### Fixed
+- Context decorators such as `@using_session` no longer race the event loop to close an async generator at shutdown.
 - Context decorators such as `@using_session` now apply to synchronous generator bodies and restore the caller's context at each yield.
 - `get_custom_eval_template` and `check_custom_eval_config_exists` remove trailing slashes from the base URL (`FI_BASE_URL` or `base_url`) before adding the `/tracer/...` path, as the TypeScript SDK does, so `https://api.futureagi.com/` no longer sends the request to `//tracer/...`.
 - `register()` and `TracerProvider()` print the "OpenTelemetry Tracing Details" banner to stderr instead of stdout, and so do the force-flush and eval-config-check error lines and the library messages from `traceai.init(auto_instrument=[...])` and `traceai.instrument()`, so a program whose stdout is its answer (a command-line agent, a pipe) returns only its own output. `verbose=False` still turns the banner and those messages off.

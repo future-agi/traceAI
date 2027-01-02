@@ -13,6 +13,7 @@ catalogs and golden fixtures, so a call traced in one SDK looks the same in ever
 - `generate_privacy_fixtures.py`: canonical privacy catalog, deterministic generator and executable
   reference predicates. Edit `privacy_catalog()` and the cases here, never either generated JSON
   file; run without `--check` to regenerate both, or with `--check` to verify both read-only.
+- `id-marker.json`: examples for [ids that hold a credential](#ids-that-hold-a-credential).
 - `sync.py`: checks byte identity of all shipping catalog/privacy-bundle copies; `--write`
   refreshes existing copies, never adopts an SDK on its owner's behalf.
 
@@ -355,6 +356,10 @@ S5 harvesting, response/body JSON walking, export-time attribute keys, and URLs 
 Every SDK runs every case in `privacy-fixtures.json`. Recognition gaps are fixed once here;
 a catalog rule applied inconsistently at different sites is an SDK bug.
 
+The credential pair rule for text and the words in `credentials.vocabulary` form one **text rule**,
+which an agent turns on and off internally. The fixtures describe the catalog with the text rule on,
+and the SDK tests run them that way.
+
 The initial vocabulary is the union of the six SDKs' privacy implementations and missed names
 reported in the round-4/5 verdicts. `credentials.sources` and `seed_names` retain the provenance;
 `missed_name_sources` groups the missed names by review. All seed and missed names have generated cases.
@@ -469,6 +474,10 @@ reported in the round-4/5 verdicts. `credentials.sources` and `seed_names` retai
    all tests within a rule must match. URL-safe, unpadded, and CR/LF-wrapped base64 are
    supported. Recognized media under **any key** is omitted, even below 256 characters.
    A RIFF header alone, or `ftyp` at the wrong offset, does not match.
+   A rule with `min_chars` needs a value of at least that many characters, CR/LF included.
+   MP3 frame sync has only eleven bits, which names such as `__end__` and paths such as
+   `//api` also begin with, so it needs 64. A shorter MP3 piece is omitted only where its
+   field, MIME sibling or data URI says that it is audio.
 
    A `data:` URI is omitted in any captured text, whether base64, percent-encoded, or literal;
    count percent-decoded base64 payload characters without translating `+` to space.
@@ -541,6 +550,18 @@ least eight characters (LRU), seeded with FI keys and credential-like environmen
 initialization. Every exported string replaces registered values longest first. Integrations
 register extra credentials through the core API, never per-trace credential inheritance.
 Name-based redaction itself has no eight-character minimum.
+
+### Ids that hold a credential
+
+A session, user or conversation id (`session.id`, `user.id`, `gen_ai.conversation.id`, `conversation.id`) in
+which the text rules hide something becomes `<redacted:` + 12 hexadecimal digits + `>`, so that two sessions stay
+two sessions. A hand-written setup writes `<API_KEY:` + the same digits + `>`, and an agent keeps such a marker. The
+digits are the first ones, in lower case, of HMAC-SHA256 over the UTF-8 text `traceai-id-marker-v1:` + the whole
+id. The HMAC key is the Future AGI secret key that the process sends with, else its API key, both without blanks,
+tabs and line breaks around them; without one it is a random value, made once for each process, so the markers of
+two processes, or of one before and after a restart, differ. An id that is no valid Unicode is outside the recipe.
+`id-marker.json` has examples: join `id_parts`, and add `times` copies of `repeat` when the example has them.
+The Python SDK follows this section.
 
 ### Escaped spellings (`credentials.source_ownership.escaped_spellings`)
 

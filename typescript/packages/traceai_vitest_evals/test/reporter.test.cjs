@@ -167,17 +167,62 @@ test('without an endpoint option, FI_BASE_URL sends traces to its collector path
   }
 });
 
+test('FI_TRACES_URL names the collector before FI_BASE_URL', async () => {
+  const saved = process.env.FI_TRACES_URL;
+  try {
+    for (const [suffix, expected] of [['/traces-host/', '/traces-host/tracer/v1/traces'],
+      ['/tracer/v1/traces', '/tracer/v1/traces'], ['/traces-host/tracer/v1/traces/', '/traces-host/tracer/v1/traces'],
+      ['/v1/traces', '/tracer/v1/traces'], ['/otel/v1/traces/?tenant=a', '/otel/tracer/v1/traces?tenant=a']]) {
+      const requests = await withCollector(origin => {
+        process.env.FI_TRACES_URL = `${origin}${suffix}`;
+        return exportWithBaseUrl({}, `${origin}/api-host`);
+      });
+      assert.deepEqual(requests.map(request => request.path), [expected]);
+    }
+    // null and a blank endpoint count as not given.
+    for (const endpoint of [null, '', ' ']) {
+      const requests = await withCollector(origin => {
+        process.env.FI_TRACES_URL = origin;
+        return exportWithBaseUrl({ endpoint });
+      });
+      assert.deepEqual(requests.map(request => request.path), ['/tracer/v1/traces']);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.FI_TRACES_URL; else process.env.FI_TRACES_URL = saved;
+  }
+});
+
+test('an unusable address in the environment gives one warning and does not end the test run', async t => {
+  const saved = process.env.FI_TRACES_URL;
+  try {
+    for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
+      ['FI_TRACES_URL', 'https://'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', 'collector'], ['FI_BASE_URL', 'https://']]) {
+      if (name === 'FI_TRACES_URL') process.env.FI_TRACES_URL = address; else delete process.env.FI_TRACES_URL;
+      const warnings = t.mock.method(console, 'warn', () => {});
+      const requests = await withCollector(origin => exportWithBaseUrl({}, name === 'FI_BASE_URL' ? address : origin));
+      assert.deepEqual(requests, []);
+      assert.equal(warnings.mock.callCount(), 1);
+      assert.match(warnings.mock.calls[0].arguments[0], new RegExp(`no traces are exported, the address in ${name} cannot be used`));
+      warnings.mock.restore();
+      await assert.rejects(exportWithBaseUrl({ failOnExportError: true }, address), new RegExp(name));
+    }
+  } finally {
+    if (saved === undefined) delete process.env.FI_TRACES_URL; else process.env.FI_TRACES_URL = saved;
+  }
+});
+
 test('an endpoint option takes precedence over FI_BASE_URL', async () => {
   const requests = await withCollector(origin => exportWithBaseUrl({ endpoint: `${origin}/custom/v1/traces` }, `${origin}/from-env`));
   assert.deepEqual(requests.map(request => request.path), ['/custom/v1/traces']);
 });
 
-test('failed trace export logs a single warning instead of failing the test run by default', async () => {
+test('with failOnExportError: false a failed trace export logs a single warning only', async () => {
   const warnings = [];
   const origWarn = console.warn;
   console.warn = (...args) => warnings.push(args.join(' '));
   try {
     const reporter = new VitestEvalsReporter({
+      failOnExportError: false,
       exporter: {
         export(_spans, cb) { cb({ code: 1, error: new Error('collector unreachable') }); },
         shutdown: async () => { throw new Error('shutdown refused'); },
@@ -193,7 +238,7 @@ test('failed trace export logs a single warning instead of failing the test run 
   }
 });
 
-test('unreachable loopback collector warns once and does not reject onTestRunEnd or onClose', async () => {
+test('an unreachable collector fails the test run and one warning says why', async () => {
   const probe = http.createServer();
   await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
   const deadPort = probe.address().port;
@@ -209,23 +254,29 @@ test('unreachable loopback collector warns once and does not reject onTestRunEnd
       secretKey: 'synthetic-secret',
     });
     const module = { children: { *allTests() { yield { name: 'unreachable-case', meta: () => ({ eval: { scores: [{ name: 'accuracy', score: 1 }] } }), result: () => ({ state: 'passed' }) }; } } };
-    await reporter.onTestRunEnd([module]);
+    await assert.rejects(reporter.onTestRunEnd([module]), /ECONNREFUSED/);
     await reporter.onClose();
     assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /Trace export/);
+    assert.match(warnings[0], /Trace export failed: .*ECONNREFUSED.*The test run fails for this; failOnExportError: false turns that off\.$/);
   } finally {
     console.warn = origWarn;
   }
 });
 
-test('failOnExportError: true still rejects when explicitly requested', async () => {
-  const reporter = new VitestEvalsReporter({
-    failOnExportError: true,
-    exporter: {
-      export(_spans, cb) { cb({ code: 1, error: new Error('strict failure') }); },
-      shutdown: async () => {},
-    },
+for (const failOnExportError of [undefined, true]) {
+  test(`a refused, throwing or closing exporter fails the test run with failOnExportError: ${failOnExportError}`, async t => {
+    const module = { children: { *allTests() { yield { name: 'case', meta: () => ({ eval: { scores: [{ name: 'accuracy', score: 1 }] } }), result: () => ({ state: 'passed' }) }; } } };
+    for (const fail of [cb => cb({ code: 1, error: new Error('strict failure') }), () => { throw new Error('strict failure'); }]) {
+      const warnings = t.mock.method(console, 'warn', () => {});
+      const reporter = new VitestEvalsReporter({
+        failOnExportError,
+        exporter: { export(_spans, cb) { fail(cb); }, shutdown: async () => { throw new Error('shutdown refused'); } },
+      });
+      await assert.rejects(reporter.onTestRunEnd([module]), /strict failure/);
+      await assert.rejects(reporter.onClose(), /shutdown refused/);
+      assert.equal(warnings.mock.callCount(), 1);
+      assert.match(warnings.mock.calls[0].arguments[0], /strict failure/);
+      warnings.mock.restore();
+    }
   });
-  const module = { children: { *allTests() { yield { name: 'case', meta: () => ({ eval: { scores: [{ name: 'accuracy', score: 1 }] } }), result: () => ({ state: 'passed' }) }; } } };
-  await assert.rejects(() => reporter.onTestRunEnd([module]), /strict failure/);
-});
+}

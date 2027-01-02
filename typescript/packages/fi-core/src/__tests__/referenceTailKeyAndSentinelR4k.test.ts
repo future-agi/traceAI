@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Free text that starts as a JSON object or array and ends after a credential member name is redacted as a whole. A cut-off
 // member name after prose is still read as text. A quoted literal whose raw-bytes read exceeds its own node allowance is not

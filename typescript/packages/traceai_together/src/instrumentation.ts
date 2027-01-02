@@ -36,6 +36,7 @@ const patchedResources = new Set<object>();
 export function isPatched() {
   return patchedResources.size > 0;
 }
+let warnedUntraced = false;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Resource = { create: (...args: any[]) => any };
@@ -227,7 +228,8 @@ export class TogetherInstrumentation extends InstrumentationBase {
   protected init() {
     const module = new InstrumentationNodeModuleDefinition(
       "together-ai",
-      [">=0.6.0 <2"],
+      // 0.5 is another SDK without the traced resources; patch() says so once.
+      [">=0.5.0 <2"],
       this.patch.bind(this),
       this.unpatch.bind(this),
     );
@@ -272,6 +274,12 @@ export class TogetherInstrumentation extends InstrumentationBase {
         "expected together-ai >=0.6.0 <2 (Chat.Completions, Completions, Embeddings).",
       );
     }
+    if (available === 0 && !warnedUntraced) {
+      warnedUntraced = true;
+      try {
+        console.warn("[@traceai/together] No traces: this version of together-ai is not supported. Update together-ai to 0.6 or later.");
+      } catch { /* The host may replace console. */ }
+    }
 
     return module;
   }
@@ -287,7 +295,7 @@ export class TogetherInstrumentation extends InstrumentationBase {
         body: TogetherChatCompletionRequest,
         options?: Record<string, unknown>,
       ) {
-        if (isTracingSuppressed(context.active())) return original.apply(this, [body, options]);
+        if (!body || isTracingSuppressed(context.active())) return original.apply(this, [body, options]);
         const { messages: _messages, ...invocationParameters } = body;
 
         const span = instrumentation.fiTracer.startSpan(
@@ -303,7 +311,7 @@ export class TogetherInstrumentation extends InstrumentationBase {
                 getInvocationParameters(invocationParameters, instrumentation._traceConfig?.hideInputs),
               [SemanticConventions.LLM_PROVIDER]: LLMProvider.TOGETHER,
               [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-              ...getChatInputMessagesAttributes(body),
+              ...readAttributes(() => getChatInputMessagesAttributes(body)),
               ...(instrumentation._traceConfig?.hideInputs ? {} : getToolsJSONSchema(body)),
               [SemanticConventions.RAW_INPUT]: safelyJSONStringify(body) ?? "",
             },
@@ -334,8 +342,8 @@ export class TogetherInstrumentation extends InstrumentationBase {
               [SemanticConventions.LLM_MODEL_NAME]: result.model,
               [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
               [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
-              [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c.finish_reason)) ?? "[]",
-              ...getChatOutputMessagesAttributes(result),
+              [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c?.finish_reason)) ?? "[]",
+              ...readAttributes(() => getChatOutputMessagesAttributes(result)),
               ...getUsageAttributes(result),
               [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
             });
@@ -343,6 +351,8 @@ export class TogetherInstrumentation extends InstrumentationBase {
             span.end();
           } else if (isStreamResponse(result)) {
             return wrapChatStream(result, span);
+          } else {
+            endWithUnknownAnswer(span, result);
           }
           return result;
         });
@@ -361,7 +371,7 @@ export class TogetherInstrumentation extends InstrumentationBase {
         body: TogetherCompletionRequest,
         options?: Record<string, unknown>,
       ) {
-        if (isTracingSuppressed(context.active())) return original.apply(this, [body, options]);
+        if (!body || isTracingSuppressed(context.active())) return original.apply(this, [body, options]);
         const { prompt: _prompt, ...invocationParameters } = body;
 
         const span = instrumentation.fiTracer.startSpan(
@@ -404,10 +414,10 @@ export class TogetherInstrumentation extends InstrumentationBase {
         return observeResponse(execPromise as Promise<TogetherCompletion | TogetherStream<TogetherCompletion>>, span, (result) => {
           if (isStreamResponse(result)) return wrapCompletionStream(result, span);
           span.setAttributes({
-            [SemanticConventions.OUTPUT_VALUE]: result.choices[0]?.text ?? "",
+            [SemanticConventions.OUTPUT_VALUE]: result?.choices?.[0]?.text ?? "",
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
-            [SemanticConventions.LLM_MODEL_NAME]: result.model,
-            ...getCompletionUsageAttributes(result),
+            [SemanticConventions.LLM_MODEL_NAME]: result?.model,
+            ...readAttributes(() => getCompletionUsageAttributes(result)),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -429,7 +439,7 @@ export class TogetherInstrumentation extends InstrumentationBase {
         body: TogetherEmbeddingRequest,
         options?: Record<string, unknown>,
       ) {
-        if (isTracingSuppressed(context.active())) return original.apply(this, [body, options]);
+        if (!body || isTracingSuppressed(context.active())) return original.apply(this, [body, options]);
         const inputTexts = Array.isArray(body.input) ? body.input : [body.input];
 
         const span = instrumentation.fiTracer.startSpan(
@@ -469,8 +479,8 @@ export class TogetherInstrumentation extends InstrumentationBase {
           span.setAttributes({
             [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-            [SemanticConventions.EMBEDDING_MODEL_NAME]: result.model,
-            ...getEmbeddingOutputAttributes(result),
+            [SemanticConventions.EMBEDDING_MODEL_NAME]: result?.model,
+            ...readAttributes(() => getEmbeddingOutputAttributes(result)),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -504,7 +514,7 @@ export class TogetherInstrumentation extends InstrumentationBase {
 function isChatCompletionResponse(
   response: TogetherChatCompletion | TogetherStream<TogetherChatCompletion>,
 ): response is TogetherChatCompletion {
-  return "choices" in response && Array.isArray((response as TogetherChatCompletion).choices);
+  return Array.isArray((response as TogetherChatCompletion | null)?.choices);
 }
 
 /**
@@ -513,7 +523,7 @@ function isChatCompletionResponse(
 function isStreamResponse<T>(
   response: T | TogetherStream<T>,
 ): response is TogetherStream<T> {
-  return typeof (response as TogetherStream<T>)[Symbol.asyncIterator] === "function";
+  return typeof (response as TogetherStream<T> | null)?.[Symbol.asyncIterator] === "function";
 }
 
 /**
@@ -563,8 +573,21 @@ function observeResponse<T>(promise: Promise<T>, span: Span, onResult: (result: 
   });
 }
 
+/** `add` keeps the text of a chunk and returns its other attributes; `output` returns the text attributes so far. */
+interface StreamReader<T> { add(chunk: T): Attributes; output(): Attributes }
+
 /** Decorate iteration in place so controller, tee() and toReadableStream() survive. */
-function observeStream<T>(stream: TogetherStream<T>, span: Span, attributes: (chunk: T) => Attributes): TogetherStream<T> {
+function observeStream<T>(stream: TogetherStream<T>, span: Span, { add, output }: StreamReader<T>): TogetherStream<T> {
+  // The span is written once, at the end: each write is checked for credentials.
+  let collected: Attributes | undefined;
+  const collect = (attributes: Attributes) => {
+    collected ??= {};
+    for (const [key, value] of Object.entries(attributes)) if (value != null) collected[key] = value;
+  };
+  const write = () => {
+    if (collected) span.setAttributes({ ...collected, ...readAttributes(output) });
+    collected = undefined;
+  };
   const iterate = typeof stream.iterator === "function"
     ? stream.iterator.bind(stream)
     : stream[Symbol.asyncIterator].bind(stream);
@@ -572,15 +595,17 @@ function observeStream<T>(stream: TogetherStream<T>, span: Span, attributes: (ch
     let failed = false;
     try {
       for await (const chunk of { [Symbol.asyncIterator]: iterate }) {
-        span.setAttributes(attributes(chunk));
+        readAttributes(() => { collect(add(chunk)); return {}; });
         yield chunk;
       }
     } catch (error) {
       failed = true;
+      write();
       span.recordException(error as Error);
       span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
       throw error;
     } finally {
+      write();
       if (!failed) span.setStatus({ code: SpanStatusCode.OK });
       span.end();
     }
@@ -593,47 +618,75 @@ function observeStream<T>(stream: TogetherStream<T>, span: Span, attributes: (ch
 function wrapChatStream(stream: TogetherStream<TogetherChatCompletion>, span: Span): TogetherStream<TogetherChatCompletion> {
   let content = "";
   const tools = new Map<number, TogetherToolCall>();
-  return observeStream(stream, span, (chunk) => {
-    const choice = chunk.choices?.[0];
-    content += choice?.delta?.content ?? "";
-    for (const delta of choice?.delta?.tool_calls ?? []) {
-      const index = (delta as TogetherToolCall & { index?: number }).index ?? 0;
-      const tool = tools.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
-      if (delta.id) tool.id = delta.id;
-      tool.function.name += delta.function?.name ?? "";
-      tool.function.arguments += delta.function?.arguments ?? "";
-      tools.set(index, tool);
-    }
-    const message = { role: "assistant", content, ...(tools.size ? { tool_calls: [...tools.values()] } : {}) };
-    return {
-      [SemanticConventions.OUTPUT_VALUE]: content,
-      [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
-      [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify([message]) ?? "[]",
-      // Aggregate the result, rather than retaining every chunk in memory.
-      [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(message) ?? "",
-      [SemanticConventions.LLM_MODEL_NAME]: chunk.model,
-      [SemanticConventions.GEN_AI_RESPONSE_MODEL]: chunk.model,
-      [SemanticConventions.GEN_AI_RESPONSE_ID]: chunk.id,
-      ...(choice?.finish_reason ? {
-        [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify([choice.finish_reason]),
-      } : {}),
-      ...getUsageAttributes(chunk),
-    };
+  return observeStream(stream, span, {
+    add(chunk) {
+      const choice = chunk.choices?.[0];
+      content += choice?.delta?.content ?? "";
+      const toolCalls = choice?.delta?.tool_calls;
+      for (const delta of Array.isArray(toolCalls) ? toolCalls : []) {
+        if (!delta) continue;
+        const index = (delta as TogetherToolCall & { index?: number }).index ?? 0;
+        const tool = tools.get(index) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
+        if (delta.id) tool.id = delta.id;
+        tool.function.name += delta.function?.name ?? "";
+        tool.function.arguments += delta.function?.arguments ?? "";
+        tools.set(index, tool);
+      }
+      return {
+        [SemanticConventions.LLM_MODEL_NAME]: chunk.model,
+        [SemanticConventions.GEN_AI_RESPONSE_MODEL]: chunk.model,
+        [SemanticConventions.GEN_AI_RESPONSE_ID]: chunk.id,
+        ...(choice?.finish_reason ? {
+          [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: JSON.stringify([choice.finish_reason]),
+        } : {}),
+        ...getUsageAttributes(chunk),
+      };
+    },
+    output() {
+      const message = { role: "assistant", content, ...(tools.size ? { tool_calls: [...tools.values()] } : {}) };
+      return {
+        [SemanticConventions.OUTPUT_VALUE]: content,
+        [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
+        [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify([message]) ?? "[]",
+        // Aggregate the result, rather than retaining every chunk in memory.
+        [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(message) ?? "",
+      };
+    },
   });
 }
 
 function wrapCompletionStream(stream: TogetherStream<TogetherCompletion>, span: Span): TogetherStream<TogetherCompletion> {
   let content = "";
-  return observeStream(stream, span, (chunk) => {
-    content += chunk.choices?.[0]?.text ?? "";
-    return {
+  return observeStream(stream, span, {
+    add(chunk) {
+      content += chunk.choices?.[0]?.text ?? "";
+      return { [SemanticConventions.LLM_MODEL_NAME]: chunk.model, ...getCompletionUsageAttributes(chunk) };
+    },
+    output: () => ({
       [SemanticConventions.OUTPUT_VALUE]: content,
       [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
       [SemanticConventions.RAW_OUTPUT]: content,
-      [SemanticConventions.LLM_MODEL_NAME]: chunk.model,
-      ...getCompletionUsageAttributes(chunk),
-    };
+    }),
   });
+}
+
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/together: could not record part of a call", error);
+    return {};
+  }
+}
+
+/** Ends the span with the answer as it came. Without a known shape it is neither OK nor an error. */
+function endWithUnknownAnswer(span: Span, answer: unknown): void {
+  span.setAttributes({
+    [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(answer) ?? "",
+    [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+  });
+  span.end();
 }
 
 /**

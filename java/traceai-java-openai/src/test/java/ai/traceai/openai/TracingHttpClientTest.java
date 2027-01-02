@@ -51,6 +51,20 @@ class TracingHttpClientTest {
         }
     }
 
+    @Test void rawInputAndOutputHoldNoFieldsThatCanHoldCredentials() throws Exception {
+        String tools = "\"tools\":[{\"type\":\"mcp\",\"server_label\":\"docs\",\"server_url\":\"https://mcp.example/sse?key=tok-1\",\"authorization\":\"tok-4\",\"headers\":{\"X-Any\":\"tok-5\"}}]";
+        String extra = ",\"seed\":3,\"api_key\":\"tok-2\",\"extra_headers\":{\"X-Team\":\"tok-3\"}}";
+        for (var call : List.of(List.of("chat/completions", "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]" + extra),
+                List.of("responses", "{\"input\":\"hi\"," + tools + extra), List.of("embeddings", "{\"input\":\"hi\"" + extra))) {
+            try (var response = TracingHttpClient.wrap(new FakeTransport(new FakeResponse("application/json", "{\"id\":\"r1\"," + tools + "}")), tracer)
+                    .execute(request(call.get(0), call.get(1)))) { response.body().readAllBytes(); }
+            var span = spans().get(spans().size() - 1);
+            assertThat(attr(span, "fi.raw_input")).as(call.get(0)).contains("hi", "\"seed\":3", "\"extra_headers\":{\"X-Team\":\"<redacted>\"}");
+            assertThat(attr(span, "fi.raw_output")).as(call.get(0)).contains("https://mcp.example/sse?key=<redacted>", "\"headers\":{\"X-Any\":\"<redacted>\"}");
+            assertThat(span.getAttributes().toString()).as(call.get(0)).doesNotContain("tok-");
+        }
+    }
+
     @Test void wrappingDoesNotReadAndCloseIsOwnedByCaller() throws Exception {
         var raw = new FakeResponse("application/json", "{\"id\":\"r1\",\"model\":\"m1\"}");
         var transport = new FakeTransport(raw);

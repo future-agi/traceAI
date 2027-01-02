@@ -103,6 +103,30 @@ class AutoConfig:
         """Omega destination is selected with both endpoint and token, and export is not turned off."""
         return self.destination == "omega" and bool(self.omega_endpoint and self.omega_token) and not self.export_off
 
+    @property
+    def has_export_route(self) -> bool:
+        """The selected destination has what it needs to receive traces."""
+        return self.has_omega_destination if self.destination == "omega" else self.has_credentials
+
+    def export_endpoint(self) -> str:
+        """The URL the selected destination's exporter sends to.
+
+        Raises:
+            ConfigError: the address cannot be read, or the Omega endpoint is missing or not allowed.
+        """
+        from fi_instrumentation.auto._omega import validate_omega_endpoint
+        from fi_instrumentation.otel import _normalized_endpoint
+
+        try:
+            if self.destination == "omega":
+                return validate_omega_endpoint(self.omega_endpoint or "")
+            return _normalized_endpoint(self.collector_base_url)[1]
+        except ConfigError:
+            raise
+        except ValueError as error:
+            names = "omega_endpoint / OMEGA_OTLP_ENDPOINT" if self.destination == "omega" else "FI_BASE_URL/FI_TRACES_URL"
+            raise ConfigError(f"the address in {names} cannot be read: {error}") from None
+
     def is_selected(self, name: str, default: bool = True) -> bool:
         name = name.lower()
         if self.sdk_disabled or name in self.disabled_instrumentations:
@@ -125,12 +149,14 @@ class AutoConfig:
                 value = value[:4] + "…" if len(value) > 8 else "…"
             elif key == "omega_endpoint" and value:
                 from urllib.parse import urlsplit, urlunsplit
-                parsed = urlsplit(str(value))
-                if parsed.scheme and parsed.hostname:
+                try:
+                    parsed = urlsplit(str(value))
+                    if not (parsed.scheme and parsed.hostname):
+                        raise ValueError("no scheme or host")
                     host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
                     netloc = f"{host}:{parsed.port}" if parsed.port else host
                     value = urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
-                else:
+                except ValueError:
                     value = "<invalid URL>"
             out[key] = {"value": value, "source": self.sources.get(key, "default")}
         for key in _privacy_keys(self.trace_config):
@@ -182,6 +208,34 @@ def _trace_config(file_values: Mapping[str, Any], path: Optional[Path], environ:
         raise ConfigError(f"{path}: {error}") from None
 
 
+def file_trace_config(config_file: str) -> Any:
+    """The privacy settings alone of a named config file, below those of the environment."""
+    path, values = load_config_file(config_file, os.environ, _SETTINGS)
+    return _trace_config(values, path, os.environ, {})
+
+
+def settings_left_out(config: Any, used: Any, config_file: Optional[str]) -> Tuple[str, List[str]]:
+    """The config file, and the settings that are on in it, not named in ``config`` and not on in ``used``.
+
+    ``config``, given in code, replaces the privacy settings of the file; ``used`` are the settings in force.
+    """
+    from fi_instrumentation.instrumentation.config import _SWITCH_OFF, TraceConfig, as_trace_config, given_settings
+    from fi_instrumentation.instrumentation._export_settings import is_covered
+
+    try:
+        path, values = load_config_file(config_file, os.environ, _SETTINGS)
+        named = given_settings(as_trace_config(config))
+    except ValueError:  # a ConfigError too: a file that cannot be read was reported by resolve() if it matters
+        return "", []
+    switches = {f.name.lstrip("_"): f.metadata["env_var"] for f in fields(TraceConfig) if get_args(f.type)[:1] == (bool,)}
+    return str(path or ""), [
+        name for name, variable in switches.items()
+        if str(values.get(name, "")).strip().lower() not in ("", *_SWITCH_OFF)
+        and not os.environ.get(variable, "").strip()
+        and name not in named and not is_covered(name, used)
+    ]
+
+
 def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Mapping[str, str]] = None,
             config_file: Optional[str] = None, *, trace_config: Any = None) -> AutoConfig:
     """Resolve settings with precedence: overrides, environment, config file, defaults.
@@ -200,6 +254,12 @@ def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Map
     shadowed = set(overrides) | {key.lower()[3:] for key, value in environ.items()
                                  if key.startswith("FI_") and value and (key not in switches or value.strip())}
     if trace_config is not None:
+        from fi_instrumentation.instrumentation.config import as_trace_config
+
+        try:
+            trace_config = as_trace_config(trace_config)
+        except ValueError as error:
+            raise ConfigError(str(error)) from None
         shadowed.update(_privacy_keys(trace_config))
     # A partial higher-precedence pair shadows neither file key; a complete one shadows both.
     shadowed.difference_update(_SECRET_KEYS)
@@ -261,9 +321,20 @@ def resolve(overrides: Optional[Mapping[str, Any]] = None, environ: Optional[Map
     dest_val, dest_src = pick_env("destination", "TRACEAI_DESTINATION", "FI_DESTINATION")
     if dest_val is not None:
         dest_text = str(dest_val).strip().lower()
-        if dest_text not in ("futureagi", "omega"):
-            raise ConfigError(f"destination must be futureagi or omega ({dest_src})")
-        config.destination, config.sources["destination"] = dest_text, dest_src
+        if dest_text in ("futureagi", "omega"):
+            config.destination, config.sources["destination"] = dest_text, dest_src
+        elif dest_text:
+            # Other tools use these names too. Only an argument or an Omega address shows that the
+            # traces were meant to go elsewhere; then they are not sent to Future AGI.
+            address, _ = pick_env("omega_endpoint", "OMEGA_OTLP_ENDPOINT", "OMEGA_OTLP_TRACES_ENDPOINT")
+            if dest_src == "argument" or (address is not None and str(address).strip()):
+                raise ConfigError(f"destination must be futureagi or omega ({dest_src})")
+            # A variable alone may be another tool's: a program that runs as before writes nothing new.
+            token, _ = pick_env("omega_token", "OMEGA_OTLP_TOKEN", "OMEGA_TRACE_TOKEN")
+            meant_for_us = dest_src == f"file {path}" or bool(str(token or "").strip())
+            logger.log(logging.WARNING if meant_for_us else logging.DEBUG,
+                       "traceAI: ignoring an unknown destination (%s); expected futureagi or omega. "
+                       "Traces go to Future AGI.", dest_src)
     omega_token_val, omega_token_src = pick_env("omega_token", "OMEGA_OTLP_TOKEN", "OMEGA_TRACE_TOKEN")
     if omega_token_val is not None and str(omega_token_val).strip():
         config.omega_token = str(omega_token_val).strip()

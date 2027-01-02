@@ -385,7 +385,9 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
                     endpoint = getattr(exporter, "_endpoint", None)
                     headers = _extract_exporter_headers(exporter, is_grpc=False)
                     new_exporter = MappedHTTPSpanExporter(
-                        endpoint=endpoint, headers=headers
+                        endpoint=endpoint,
+                        headers=headers,
+                        config=getattr(provider, "trace_config", None),
                     )
 
                     # Replace exporter in the processor
@@ -414,7 +416,9 @@ def enable_fi_attribute_mapping(transport: Transport = Transport.HTTP) -> bool:
                     endpoint = getattr(exporter, "_endpoint", None)
                     headers = _extract_exporter_headers(exporter, is_grpc=True)
                     new_exporter = MappedGRPCSpanExporter(
-                        endpoint=endpoint, headers=headers
+                        endpoint=endpoint,
+                        headers=headers,
+                        config=getattr(provider, "trace_config", None),
                     )
 
                     if hasattr(proc, "_batch_processor"):

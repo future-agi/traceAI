@@ -1,5 +1,6 @@
-import { Attributes, diag } from '@opentelemetry/api';
+import { Attributes, AttributeValue, diag } from '@opentelemetry/api';
 import { ReadableSpan } from '@opentelemetry/sdk-trace-base';
+import { toolDefinitions } from './tools';
 import { addFIAttributesToSpan } from './utils';
 
 const SWITCH_ON = ['true', '1', 'yes', 'on'];
@@ -87,7 +88,11 @@ function maskAttributes(attributes: Attributes, config: PrivacyConfig): Attribut
     if ((config.hideOutputs || config.hideEmbeddingVectors) &&
       (inFamily(embeddingVectorKeys, key) ||
         /^embedding\.embeddings\.\d+\.embedding\.vector$/.test(key))) continue;
-    if (value !== undefined) masked[key] = value;
+    // AI SDK 5 and 6 write a list of definitions, the OpenTelemetry integration of AI SDK 7 one text with the list.
+    const isTools = key === 'ai.prompt.tools' || key === 'gen_ai.tool.definitions';
+    if (isTools && typeof value === 'string') masked[key] = toolDefinitions(value);
+    else if (isTools && Array.isArray(value)) masked[key] = value.map(tool => (typeof tool === 'string' ? toolDefinitions(tool) : tool)) as AttributeValue;
+    else if (value !== undefined) masked[key] = value;
   }
   return masked;
 }

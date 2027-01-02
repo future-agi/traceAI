@@ -55,7 +55,7 @@ async function startCollector(): Promise<CollectorHandle> {
   };
 }
 
-describe("register() keeps the Future AGI exporter when addSpanProcessor() is called", () => {
+describe("the Future AGI exporter of register() when addSpanProcessor() is called", () => {
   const providers: FITracerProvider[] = [];
   const collectors: CollectorHandle[] = [];
 
@@ -75,7 +75,42 @@ describe("register() keeps the Future AGI exporter when addSpanProcessor() is ca
     await Promise.all(collectors.splice(0).map((c) => c.close()));
   });
 
-  test("register({ batch: false }) keeps Future AGI exporter alongside addSpanProcessor", async () => {
+  test.each([undefined, false])("keepDefaultProcessor: %s sends new spans only to the added processors", async (keepDefaultProcessor) => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const collector = await makeCollector();
+      const provider = track(
+        register({
+          projectName: "register-replaces",
+          projectType: ProjectType.OBSERVE,
+          endpoint: collector.endpoint,
+          headers: {},
+          batch: true,
+          keepDefaultProcessor,
+          setGlobalTracerProvider: false,
+        }),
+      );
+      const tracer = provider.getTracer("acquired-before-add");
+      tracer.startSpan("before-add").end();
+      const first = new InMemorySpanExporter();
+      const second = new InMemorySpanExporter();
+      provider.addSpanProcessor(new SimpleSpanProcessor(first));
+      provider.addSpanProcessor(new SimpleSpanProcessor(second));
+
+      tracer.startSpan("after-add").end();
+      await provider.forceFlush();
+
+      expect(collector.spanNames()).toEqual(["before-add"]);
+      expect(first.getFinishedSpans().map((s) => s.name)).toEqual(["after-add"]);
+      expect(second.getFinishedSpans().map((s) => s.name)).toEqual(["after-add"]);
+      expect(warn).toHaveBeenCalledTimes(keepDefaultProcessor === undefined ? 1 : 0);
+      if (keepDefaultProcessor === undefined) expect(warn).toHaveBeenCalledWith(expect.stringContaining("keepDefaultProcessor: true"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("keepDefaultProcessor: true with batch: false keeps Future AGI exporter alongside addSpanProcessor", async () => {
     const collector = await makeCollector();
     const provider = track(
       register({
@@ -84,6 +119,7 @@ describe("register() keeps the Future AGI exporter when addSpanProcessor() is ca
         endpoint: collector.endpoint,
         headers: {},
         batch: false,
+        keepDefaultProcessor: true,
         setGlobalTracerProvider: false,
       }),
     );
@@ -97,7 +133,7 @@ describe("register() keeps the Future AGI exporter when addSpanProcessor() is ca
     expect(other.getFinishedSpans().map((s) => s.name)).toEqual(["after-add-simple"]);
   });
 
-  test("register({ batch: true }) queues until flush and keeps Future AGI exporter alongside addSpanProcessor", async () => {
+  test("keepDefaultProcessor: true with batch: true queues until flush and keeps Future AGI exporter alongside addSpanProcessor", async () => {
     const collector = await makeCollector();
     const provider = track(
       register({
@@ -106,6 +142,7 @@ describe("register() keeps the Future AGI exporter when addSpanProcessor() is ca
         endpoint: collector.endpoint,
         headers: {},
         batch: true,
+        keepDefaultProcessor: true,
         setGlobalTracerProvider: false,
       }),
     );
@@ -121,7 +158,7 @@ describe("register() keeps the Future AGI exporter when addSpanProcessor() is ca
     expect(other.getFinishedSpans().map((s) => s.name)).toEqual(["after-add-batch"]);
   });
 
-  test("every later addSpanProcessor runs next to the Future AGI exporter including for earlier tracers", async () => {
+  test("with keepDefaultProcessor: true every later addSpanProcessor runs next to the Future AGI exporter including for earlier tracers", async () => {
     const collector = await makeCollector();
     const provider = track(
       register({
@@ -129,6 +166,7 @@ describe("register() keeps the Future AGI exporter when addSpanProcessor() is ca
         projectType: ProjectType.OBSERVE,
         endpoint: collector.endpoint,
         headers: {},
+        keepDefaultProcessor: true,
         setGlobalTracerProvider: false,
       }),
     );
@@ -195,6 +233,7 @@ describe("register() keeps the Future AGI exporter when addSpanProcessor() is ca
         endpoint: collector.endpoint,
         headers: {},
         batch: true,
+        keepDefaultProcessor: true,
         setGlobalTracerProvider: false,
       }),
     );

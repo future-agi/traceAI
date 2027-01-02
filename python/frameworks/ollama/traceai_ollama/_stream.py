@@ -1,7 +1,7 @@
 """Bounded telemetry and explicit lifecycle for Ollama's lazy iterators."""
 import json
 import logging
-from typing import Any, AsyncIterator, ContextManager, Dict, Iterator, Mapping, Optional
+from typing import Any, AsyncIterator, ContextManager, Dict, Generator, Iterator, Mapping, Optional
 
 from fi_instrumentation import TraceConfig, safe_json_dumps
 from opentelemetry import trace
@@ -180,6 +180,11 @@ class _AsyncStream(AsyncIterator[Any]):
         self._state = state
 
     def __aiter__(self) -> "_AsyncStream":
+        return self
+
+    def __await__(self) -> Generator[None, None, "_AsyncStream"]:
+        # Up to 0.1.2 a traced stream had to be awaited once more. Such programs keep working.
+        yield from ()
         return self
 
     async def __anext__(self) -> Any:

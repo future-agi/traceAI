@@ -9,6 +9,7 @@ from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 
 from traceai_openrouter import OpenRouterInstrumentor
 
@@ -188,6 +189,118 @@ def test_chat_async_close_ends_incomplete_span(spans):
         await stream.close()
     asyncio.run(run())
     assert attributes(spans)["openrouter.stream.incomplete"] is True
+
+
+CALL = "gen_ai.output.messages.0.message.tool_calls.0.tool_call"
+ARGUMENTS = '{"city": "Oslo"}'
+WEATHER = {"id": "call-1", "type": "function", "function": {"name": "get_weather", "arguments": ARGUMENTS}}
+
+
+def tool_chat(content=None):
+    body = chat_body()
+    body["choices"][0].update(finish_reason="tool_calls",
+                              message={"role": "assistant", "content": content, "tool_calls": [WEATHER]})
+    return httpx.Response(200, json=body)
+
+
+def tool_chat_stream(content=None):
+    first = {**WEATHER, "index": 0, "function": {"name": "get_weather", "arguments": '{"city"'}}
+    return delta_stream([{"role": "assistant", "content": content, "tool_calls": [first]},
+                         {"tool_calls": [{"index": 0, "function": {"arguments": ': "Oslo"}'}}]}])
+
+
+def delta_stream(deltas):
+    chunks = [{"id": "chat-1", "object": "chat.completion.chunk", "created": 1, "model": "vendor/served",
+               "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas]
+    return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                          content=("".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n").encode())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_chat_tool_calls_are_recorded(spans, stream):
+    client = sdk(lambda req: tool_chat_stream() if stream else tool_chat())
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+    if stream:
+        assert len(list(result)) == 2
+    a = attributes(spans)
+    assert (a[f"{CALL}.id"], a[f"{CALL}.function.name"]) == ("call-1", "get_weather")
+    assert a[f"{CALL}.function.arguments"] == ARGUMENTS
+    # A message without a role does not appear in the chat view of a trace.
+    assert a["gen_ai.output.messages.0.message.role"] == "assistant"
+    assert "gen_ai.output.messages.0.message.content" not in a
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_text_next_to_a_tool_call_is_part_of_the_message(spans, stream):
+    client = sdk(lambda req: tool_chat_stream("Let me look.") if stream else tool_chat("Let me look."))
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+    if stream:
+        assert len(list(result)) == 2
+    a = attributes(spans)
+    assert a["gen_ai.output.messages.0.message.content"] == a["output.value"] == "Let me look."
+
+
+def test_streamed_calls_that_share_an_index_stay_apart(spans):
+    def call(call_id, name, arguments):
+        return {"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                                "function": {"name": name, "arguments": arguments}}]}
+
+    deltas = [call("call-1", "get_weather", '{"city":'), call("other-id", None, ' "Oslo"}'),
+              call("call-2", "get_weather", '{"city": "Paris"}')]
+    client = sdk(lambda req: delta_stream(deltas))
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=True)
+    assert len(list(result)) == 3
+    a = attributes(spans)
+    calls = "gen_ai.output.messages.0.message.tool_calls.{}.tool_call.function.arguments"
+    assert [a[calls.format(n)] for n in (0, 1)] == ['{"city": "Oslo"}', '{"city": "Paris"}']
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_answer_that_tracing_cannot_read_reaches_the_application(spans, monkeypatch, stream):
+    def unreadable(self, value):
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr("traceai_openrouter._ToolCalls.observe", unreadable)
+    client = sdk(lambda req: tool_chat_stream() if stream else tool_chat())
+    result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+    if stream:
+        assert len(list(result)) == 2
+    else:
+        assert result.choices[0].message.tool_calls[0].id == "call-1"
+    assert attributes(spans)["gen_ai.response.model"] == "vendor/served"
+    assert spans.get_finished_spans()[0].status.status_code is not StatusCode.ERROR
+
+
+def test_responses_function_call_is_recorded(spans):
+    item = {"type": "function_call", "id": "fc-1", "call_id": "call-1", "name": "get_weather",
+            "arguments": ARGUMENTS, "status": "completed"}
+    body = {"completed_at": None, "created_at": 1, "error": None, "frequency_penalty": None, "id": "r-1",
+            "incomplete_details": None, "instructions": None, "metadata": None, "model": "vendor/served",
+            "object": "response", "output": [item], "parallel_tool_calls": False, "presence_penalty": None,
+            "status": "completed", "temperature": None, "tool_choice": "auto", "tools": [], "top_p": None}
+    sdk(lambda req: httpx.Response(200, json=body)).responses.send(model="vendor/request", input="Weather?")
+    a = attributes(spans)
+    assert (a[f"{CALL}.id"], a[f"{CALL}.function.name"]) == ("call-1", "get_weather")
+    assert a[f"{CALL}.function.arguments"] == ARGUMENTS
+
+
+@pytest.mark.parametrize("flag", ["hide_outputs", "hide_output_messages", "hide_output_text"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_tool_arguments_follow_the_output_settings(flag, stream):
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    instrumentor = OpenRouterInstrumentor()
+    instrumentor.instrument(tracer_provider=provider, config=TraceConfig(**{flag: True}))
+    try:
+        client = sdk(lambda req: tool_chat_stream() if stream else tool_chat())
+        result = client.chat.send(model="vendor/request", messages=[{"role": "user", "content": "Weather?"}], stream=stream)
+        if stream:
+            list(result)
+        assert "Oslo" not in str(attributes(exporter))
+    finally:
+        instrumentor.uninstrument()
+        provider.shutdown()
 
 
 def test_hide_inputs_outputs(spans):

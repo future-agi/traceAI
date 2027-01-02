@@ -17,7 +17,7 @@ function manifest(dir: string): Record<string, unknown> {
 }
 
 describe("package.json", () => {
-  it("points repository, bugs and homepage at future-agi/traceAI, as traceai_anthropic does", () => {
+  it("points repository and bugs at future-agi/traceAI, as traceai_anthropic does, and homepage at the docs", () => {
     const ours = manifest(PKG_DIR);
     const sibling = manifest(join(PKG_DIR, "../traceai_anthropic"));
     expect(ours.repository).toEqual({
@@ -25,9 +25,7 @@ describe("package.json", () => {
       directory: "typescript/packages/traceai_claude_agent_sdk",
     });
     expect(ours.bugs).toEqual(sibling.bugs);
-    expect(ours.homepage).toBe(
-      (sibling.homepage as string).replace("traceai_anthropic", "traceai_claude_agent_sdk"),
-    );
+    expect(ours.homepage).toMatch(/^https:\/\/docs\.futureagi\.com\/docs\//);
     expect(JSON.stringify([ours.repository, ours.bugs, ours.homepage])).not.toContain("github.com/futureagi/");
   });
 });

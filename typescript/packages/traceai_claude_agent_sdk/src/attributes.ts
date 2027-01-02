@@ -153,9 +153,15 @@ export const TraceAIAttributes = {
   CUMULATIVE_CACHE_CREATION_TOKENS: "claude_agent.cumulative.cache_creation_tokens",
   /**
    * True when a resumed / continued / forked session's earlier totals are not
-   * known in this process, so no promoted usage or cost key was written.
+   * known, so the first result wrote no promoted usage or cost key.
    */
   USAGE_BASELINE_UNKNOWN: "claude_agent.usage.baseline_unknown",
+  /**
+   * True when the query ended without a result for its last prompt, while an agent
+   * or another task still ran in the background, or without a result that had the
+   * usage for an answer: counts and cost are missing or can be incomplete.
+   */
+  USAGE_UNKNOWN: "claude_agent.usage.unknown",
   /**
    * The model the CLI put on an assistant message it synthesized itself ("<synthetic>", on an
    * API error). The turn's model keys then carry the requested model instead.

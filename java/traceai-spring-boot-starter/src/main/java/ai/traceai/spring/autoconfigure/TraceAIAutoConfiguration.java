@@ -21,6 +21,7 @@ import org.springframework.context.annotation.Bean;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Spring Boot configuration for {@link FITracer}.
@@ -35,10 +36,12 @@ import java.util.List;
  *   and {@code FI_API_KEY}) are set, or the console exporter is enabled, TraceAI owns a
  *   provider with that export configuration, as in earlier releases. It never registers
  *   that provider globally.</li>
- *   <li>Otherwise, if the application exposes an {@link OpenTelemetry} or
- *   {@link TracerProvider} bean (for example Spring Boot's native tracing), FITracer
- *   spans use that application-owned pipeline. The starter adds no provider, exporter or
- *   processor and never flushes or closes the application's SDK.</li>
+ *   <li>Otherwise, with {@code traceai.use-application-opentelemetry=true} and an
+ *   {@link OpenTelemetry} or {@link TracerProvider} bean in the application (for example
+ *   Spring Boot's native tracing), FITracer spans, with prompts and answers, use that
+ *   application-owned pipeline. The starter adds no provider, exporter or processor and
+ *   never flushes or closes the application's SDK.</li>
+ *   <li>Otherwise nothing is sent, and one warning says so.</li>
  * </ul>
  *
  * <p>Disable the starter with {@code traceai.enabled=false}.</p>
@@ -72,7 +75,13 @@ public class TraceAIAutoConfiguration implements DisposableBean {
     @Autowired
     private ObjectProvider<TracerProvider> tracerProviderBeans;
 
+    // The tracer the starter created in this JVM and the number of open contexts that use it, guarded by this class.
+    private static FITracer starterTracer;
+    private static int openContexts;
+
+    // The starter's tracer that this context uses, and whether it sends to this context's own OpenTelemetry.
     private FITracer initializedTracer;
+    private boolean usesApplicationSdk;
 
     /**
      * Creates the FITracer bean with configuration from properties.
@@ -83,11 +92,23 @@ public class TraceAIAutoConfiguration implements DisposableBean {
     @Bean
     @ConditionalOnMissingBean
     public FITracer fiTracer(TraceAIProperties properties) {
-        // An application that initialized the public singleton retains its lifecycle.
-        if (TraceAI.isInitialized()) {
-            return TraceAI.getTracer();
+        synchronized (TraceAIAutoConfiguration.class) {
+            if (!TraceAI.isInitialized()) {
+                start(properties);
+                starterTracer = TraceAI.getTracer();
+                openContexts = 0;
+            }
+            FITracer tracer = TraceAI.getTracer();
+            // An application that initialized the public singleton retains its lifecycle.
+            if (tracer == starterTracer) {
+                initializedTracer = tracer;
+                openContexts++;
+            }
+            return tracer;
         }
+    }
 
+    private void start(TraceAIProperties properties) {
         String serviceName = properties.getServiceName() != null
             ? properties.getServiceName()
             : applicationName;
@@ -96,12 +117,23 @@ public class TraceAIAutoConfiguration implements DisposableBean {
 
         boolean starterExports = (config.getBaseUrl() != null && config.getApiKey() != null)
             || config.isEnableConsoleExporter();
-        OpenTelemetry applicationSdk = starterExports ? null : applicationOpenTelemetry();
+        OpenTelemetry applicationSdk = starterExports || !properties.isUseApplicationOpentelemetry() ? null : applicationOpenTelemetry();
         if (applicationSdk != null) {
             warnAboutIgnoredExportSettings(properties, config);
             TraceAI.init(config, applicationSdk);
+            usesApplicationSdk = true;
             logger.info("TraceAI uses the application's OpenTelemetry; export and resources come from that SDK");
         } else {
+            if (!starterExports) {
+                String connection = "traceai.base-url, traceai.api-key and traceai.secret-key (or FI_BASE_URL, FI_API_KEY and FI_SECRET_KEY)";
+                if (properties.isUseApplicationOpentelemetry()) {
+                    logger.warn("TraceAI sends no traces: traceai.use-application-opentelemetry=true is set, but the application has no "
+                        + "OpenTelemetry bean. Add one, for example with Spring Boot's tracing, or set " + connection);
+                } else {
+                    logger.warn("TraceAI sends no traces: set " + connection + ", or traceai.use-application-opentelemetry=true to send "
+                        + "them, with prompts and answers, to the application's own OpenTelemetry");
+                }
+            }
             logger.info("Initializing TraceAI with project: {}", properties.getProjectName());
             // Initialize TraceAI. A refused key transport throws KeyTransport.Refused, whose message names no value;
             // the failure-mode property only chooses whether that fails startup or disables export.
@@ -116,12 +148,10 @@ public class TraceAIAutoConfiguration implements DisposableBean {
             }
             logger.info("TraceAI initialized successfully (version {})", TraceAI.getVersion());
         }
-        initializedTracer = TraceAI.getTracer();
-        return initializedTracer;
     }
 
     private static TraceConfig configuration(TraceAIProperties properties, String serviceName, boolean export) {
-        return TraceConfig.builder()
+        TraceConfig.Builder builder = TraceConfig.builder()
             .exportEnabled(export)
             .baseUrl(export ? properties.getBaseUrl() : null)
             .apiKey(export ? properties.getApiKey() : null)
@@ -129,14 +159,20 @@ public class TraceAIAutoConfiguration implements DisposableBean {
             .allowInsecureHttp(properties.isAllowInsecureHttp())
             .projectName(properties.getProjectName())
             .serviceName(serviceName)
-            .hideInputs(properties.isHideInputs())
-            .hideOutputs(properties.isHideOutputs())
-            .hideInputMessages(properties.isHideInputMessages())
-            .hideOutputMessages(properties.isHideOutputMessages())
             .enableConsoleExporter(properties.isEnableConsoleExporter())
             .batchSize(properties.getBatchSize())
-            .exportIntervalMs(properties.getExportIntervalMs())
-            .build();
+            .exportIntervalMs(properties.getExportIntervalMs());
+        // Only what the application sets: a value given to the builder, false included, wins over the FI_HIDE_* variables.
+        hide(properties.isHideInputs(), properties.hideInputs, builder::hideInputs);
+        hide(properties.isHideOutputs(), properties.hideOutputs, builder::hideOutputs);
+        hide(properties.isHideInputMessages(), properties.hideInputMessages, builder::hideInputMessages);
+        hide(properties.isHideOutputMessages(), properties.hideOutputMessages, builder::hideOutputMessages);
+        return builder.build();
+    }
+
+    /** The getter decides: the fields of a proxy are empty, and a subclass can answer for itself. The field only tells an explicit false from none. */
+    private static void hide(boolean getter, Boolean field, Consumer<Boolean> setting) {
+        if (getter || field != null) setting.accept(getter);
     }
 
     private OpenTelemetry applicationOpenTelemetry() {
@@ -180,11 +216,24 @@ public class TraceAIAutoConfiguration implements DisposableBean {
         }
     }
 
-    /** Flushes an owned provider, or detaches a borrowed one, when this context closes. */
+    /**
+     * Sends what is waiting when this context closes. TraceAI stops with the last open context that uses it, or with the
+     * context whose OpenTelemetry it uses.
+     */
     @Override
     public void destroy() {
-        if (initializedTracer != null && TraceAI.isInitialized() && TraceAI.getTracer() == initializedTracer) {
-            TraceAI.shutdown();
+        synchronized (TraceAIAutoConfiguration.class) {
+            if (initializedTracer == null || initializedTracer != starterTracer) {
+                return;
+            }
+            if (--openContexts == 0 || usesApplicationSdk) {
+                starterTracer = null;
+                if (TraceAI.isInitialized() && TraceAI.getTracer() == initializedTracer) {
+                    TraceAI.shutdown();
+                }
+                return;
+            }
         }
+        TraceAI.flush();
     }
 }

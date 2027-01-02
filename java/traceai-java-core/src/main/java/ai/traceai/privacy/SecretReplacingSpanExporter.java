@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.UnaryOperator;
 
 /**
  * Replaces known credential values in span content just before an exporter sees the span.
@@ -26,7 +27,8 @@ import java.util.Objects;
  * Original span data is never mutated, so every outbound exporter that needs this policy must be
  * wrapped; {@code TraceAI.init(TraceConfig)} wraps the exporters it creates. Exporters on an
  * OpenTelemetry SDK the application owns are not reachable by TraceAI and are only covered when the
- * application wraps them with {@link #wrap(SpanExporter)}.</p>
+ * application wraps them with {@link #wrap(SpanExporter)}. With the process-wide registry, the values of
+ * the usual provider key variables of the process ({@code OPENAI_API_KEY} and the like) are replaced as well.</p>
  *
  * <p>If the registry has failed closed, spans are dropped and the export reports failure.</p>
  */
@@ -73,12 +75,17 @@ public final class SecretReplacingSpanExporter implements SpanExporter {
                 snapshot.warnDropped();
                 return CompletableResultCode.ofFailure();
             }
-            if (snapshot.isEmpty()) {
+            // The keys of the environment belong to the process-wide registry only.
+            EnvironmentSecrets environment = secrets == KnownSecrets.process() ? EnvironmentSecrets.process() : null;
+            boolean withEnvironment = environment != null && !environment.isEmpty();
+            if (snapshot.isEmpty() && !withEnvironment) {
                 return delegate.export(spans);
             }
+            UnaryOperator<String> scrub = withEnvironment
+                    ? text -> environment.replace(snapshot.scrub(text)) : snapshot::scrub;
             replaced = new ArrayList<>(spans.size());
             for (SpanData span : spans) {
-                replaced.add(replace(span, snapshot));
+                replaced.add(replace(span, scrub));
             }
         } catch (RuntimeException e) {
             return CompletableResultCode.ofFailure();
@@ -97,17 +104,17 @@ public final class SecretReplacingSpanExporter implements SpanExporter {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static Attributes replace(Attributes attributes, KnownSecrets.Snapshot snapshot) {
+    private static Attributes replace(Attributes attributes, UnaryOperator<String> scrub) {
         boolean[] changed = {false};
         AttributesBuilder builder = Attributes.builder();
         attributes.forEach((key, value) -> {
             Object next = value;
             if (value instanceof String) {
-                next = snapshot.scrub((String) value);
+                next = scrub.apply((String) value);
             } else if (value instanceof List && key.getType() == io.opentelemetry.api.common.AttributeType.STRING_ARRAY) {
                 List<String> items = new ArrayList<>(((List<String>) value).size());
                 for (String item : (List<String>) value) {
-                    items.add(snapshot.scrub(item));
+                    items.add(scrub.apply(item));
                 }
                 next = items;
             }
@@ -119,18 +126,18 @@ public final class SecretReplacingSpanExporter implements SpanExporter {
         return changed[0] ? builder.build() : attributes;
     }
 
-    private static SpanData replace(SpanData span, KnownSecrets.Snapshot snapshot) {
-        String name = snapshot.scrub(span.getName());
-        Attributes attributes = replace(span.getAttributes(), snapshot);
+    private static SpanData replace(SpanData span, UnaryOperator<String> scrub) {
+        String name = scrub.apply(span.getName());
+        Attributes attributes = replace(span.getAttributes(), scrub);
         StatusData status = span.getStatus();
-        String description = snapshot.scrub(status.getDescription());
+        String description = scrub.apply(status.getDescription());
         StatusData newStatus = description.equals(status.getDescription())
                 ? status : StatusData.create(status.getStatusCode(), description);
 
         List<EventData> events = new ArrayList<>(span.getEvents().size());
         for (EventData event : span.getEvents()) {
-            String eventName = snapshot.scrub(event.getName());
-            Attributes eventAttributes = replace(event.getAttributes(), snapshot);
+            String eventName = scrub.apply(event.getName());
+            Attributes eventAttributes = replace(event.getAttributes(), scrub);
             events.add(eventName.equals(event.getName()) && eventAttributes == event.getAttributes()
                     ? event
                     : EventData.create(event.getEpochNanos(), eventName, eventAttributes,
@@ -138,19 +145,19 @@ public final class SecretReplacingSpanExporter implements SpanExporter {
         }
         List<LinkData> links = new ArrayList<>(span.getLinks().size());
         for (LinkData link : span.getLinks()) {
-            Attributes linkAttributes = replace(link.getAttributes(), snapshot);
+            Attributes linkAttributes = replace(link.getAttributes(), scrub);
             links.add(linkAttributes == link.getAttributes()
                     ? link
                     : LinkData.create(link.getSpanContext(), linkAttributes, link.getTotalAttributeCount()));
         }
         Resource resource = span.getResource();
-        Attributes resourceAttributes = replace(resource.getAttributes(), snapshot);
+        Attributes resourceAttributes = replace(resource.getAttributes(), scrub);
         Resource newResource = resourceAttributes == resource.getAttributes()
                 ? resource : Resource.create(resourceAttributes, resource.getSchemaUrl());
         InstrumentationScopeInfo scope = span.getInstrumentationScopeInfo();
-        String scopeName = snapshot.scrub(scope.getName());
-        String scopeVersion = scope.getVersion() == null ? null : snapshot.scrub(scope.getVersion());
-        Attributes scopeAttributes = replace(scope.getAttributes(), snapshot);
+        String scopeName = scrub.apply(scope.getName());
+        String scopeVersion = scope.getVersion() == null ? null : scrub.apply(scope.getVersion());
+        Attributes scopeAttributes = replace(scope.getAttributes(), scrub);
         InstrumentationScopeInfo newScope = scopeName.equals(scope.getName())
                 && Objects.equals(scopeVersion, scope.getVersion()) && scopeAttributes == scope.getAttributes()
                 ? scope

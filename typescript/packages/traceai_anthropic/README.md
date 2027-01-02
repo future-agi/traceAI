@@ -13,11 +13,11 @@ The setup below is for the legacy SDK peer dependency only.
 ## Installation
 
 ```bash
-npm install @traceai/anthropic
+npm install @traceai/anthropic @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 @anthropic-ai/sdk@^0.27.3
 # or
-yarn add @traceai/anthropic
+yarn add @traceai/anthropic @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 @anthropic-ai/sdk@^0.27.3
 # or
-pnpm add @traceai/anthropic
+pnpm add @traceai/anthropic @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 @anthropic-ai/sdk@^0.27.3
 ```
 
 ## Module System Support

@@ -6,13 +6,15 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from typing import Any
 
+from fi_instrumentation.fi_types import FiSpanKindValues, SpanAttributes
 from opentelemetry import context as context_api
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
-from opentelemetry.instrumentation.utils import suppress_instrumentation
 from opentelemetry.trace import Span, SpanKind, StatusCode, Tracer
+
+from traceai_redis._errors import set_error_status
 
 logger = logging.getLogger(__name__)
 _VECTOR_SPAN_KEY = context_api.create_key("traceai_redis_vector_span")
@@ -31,7 +33,6 @@ def _collection_size(value: Any) -> int | None:
 class BaseWrapper:
     operation = ""
     span_name = ""
-    suppress_commands = False
 
     def __init__(self, tracer: Tracer, *, is_async: bool = False) -> None:
         self._tracer = tracer
@@ -51,7 +52,11 @@ class BaseWrapper:
         return None
 
     def _attributes(self, instance: Any, args: tuple, kwargs: dict) -> dict:
-        attributes = {"db.system": "redis", "db.operation.name": self.operation}
+        attributes = {
+            SpanAttributes.GEN_AI_SPAN_KIND: FiSpanKindValues.VECTOR_DB.value,
+            "db.system": "redis",
+            "db.operation.name": self.operation,
+        }
         index_name = self._index_name(instance)
         if index_name is not None:
             attributes["db.namespace"] = index_name
@@ -128,11 +133,8 @@ class BaseWrapper:
             yield None
             return
         # RedisVL query calls search on the same index, then redis-py FT.SEARCH.
-        # Do not suppress independent nested operations such as load -> search.
-        # Suppress maintained command tracing only at the FT boundary.
-        commands = (
-            suppress_instrumentation() if self.suppress_commands else nullcontext()
-        )
+        # Do not suppress independent nested operations such as load -> search, nor
+        # the command spans of another Redis instrumentation.
         parent = context_api.get_value(_VECTOR_SPAN_KEY)
         internal_search = (
             self.operation == "search"
@@ -164,14 +166,14 @@ class BaseWrapper:
                 else None
             )
             try:
-                with commands:
-                    yield None
+                yield None
             finally:
                 if token is not None:
                     context_api.detach(token)
             return
         with self._tracer.start_as_current_span(
             self.span_name,
+            set_status_on_exception=False,
             kind=SpanKind.CLIENT,
             attributes=self._attributes(instance, args, kwargs),
         ) as span:
@@ -181,8 +183,7 @@ class BaseWrapper:
                 )
             )
             try:
-                with commands:
-                    yield span
+                yield span
             finally:
                 context_api.detach(token)
 
@@ -192,7 +193,12 @@ class BaseWrapper:
         if self._is_async:
             return self._async_call(wrapped, instance, args, kwargs)
         with self._span(instance, args, kwargs) as span:
-            result = wrapped(*args, **kwargs)
+            try:
+                result = wrapped(*args, **kwargs)
+            except Exception as error:
+                if span is not None:
+                    set_error_status(span, error)
+                raise
             self._finish(span, result)
             return result
 
@@ -209,6 +215,10 @@ class BaseWrapper:
                 if span is not None:
                     span.record_exception(error, escaped=True)
                     span.set_status(StatusCode.ERROR)
+                raise
+            except Exception as error:
+                if span is not None:
+                    set_error_status(span, error)
                 raise
             self._finish(span, result)
             return result
@@ -232,16 +242,13 @@ class SearchIndexQueryWrapper(BaseWrapper):
 class FTSearchWrapper(BaseWrapper):
     operation = "ft_search"
     span_name = "redis ft_search"
-    suppress_commands = True
 
 
 class FTCreateWrapper(BaseWrapper):
     operation = "ft_create"
     span_name = "redis ft_create"
-    suppress_commands = True
 
 
 class FTDropIndexWrapper(BaseWrapper):
     operation = "ft_dropindex"
     span_name = "redis ft_dropindex"
-    suppress_commands = True

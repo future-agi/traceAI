@@ -40,6 +40,7 @@ const server = createServer((request, response) => {
       const esmCore = await import('@traceai/fi-core');
       const Module = require('node:module'), fs = require('node:fs'), path = require('node:path');
       const source = path.join(path.dirname(require.resolve('@traceai/fi-core')), 'secrets.js'), copy = new Module(source + '-independent-copy');
+      copy.filename = source; // Its own requires resolve from there, whichever file loaded them first.
       copy._compile(fs.readFileSync(source, 'utf8'), source + '-independent-copy');
       const tokens = ['from-auto-cjs-private-token', 'from-auto-esm-private-token', 'from-core-esm-private-token', 'from-independent-copy-private-token', 'synthetic-environment-credential'];
       auto.registerSecret(tokens[0]); esm.registerSecret(tokens[1]); esmCore.registerSecret(tokens[2]); copy.exports.registerSecret(tokens[3]);

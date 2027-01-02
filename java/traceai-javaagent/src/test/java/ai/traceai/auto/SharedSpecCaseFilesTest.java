@@ -4,6 +4,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -11,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * the agent and compared byte for byte with the bundle's expected value for that case. A case file's own expected value is the
  * bundle's, except where a later phase's "changed" list gives the new one.
  */
+@ExtendWith(PairRuleOn.class)
 class SharedSpecCaseFilesTest {
     static final List<String> FILES = List.of("pair-rule-1b-cases-1122.json", "pair-rule-1c-cases-1122.json", "pair-rule-1d-cases-1122.json",
         "pair-rule-1e-r2-cases-1122.json");

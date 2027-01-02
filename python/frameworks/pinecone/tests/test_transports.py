@@ -180,6 +180,7 @@ def test_grpc_error_and_parent_on_otlp_wire(kind, grpc_index, instrument_pinecon
     child, _ = spans
     assert child.parent.span_id == parent.get_span_context().span_id
     assert child.status.status_code == StatusCode.ERROR
+    assert child.status.description == "ValueError: synthetic transport failure"
     assert len(child.events) == 1
     wire = ExportTraceServiceRequest.FromString(encode_spans(spans).SerializeToString())
     exported = [s for r in wire.resource_spans for scope in r.scope_spans for s in scope.spans]
@@ -322,7 +323,11 @@ def test_legacy_future_is_unchanged(positional, monkeypatch, tracer_provider, in
         vectors = [("vec1", [0.1, 0.2, 0.3])]
         result = index.upsert(vectors, True) if positional else index.upsert(vectors=vectors, async_req=True)
         assert result is future
-        assert not in_memory_span_exporter.get_finished_spans()
+        # The span shows that the call was started, not that it succeeded.
+        span, = in_memory_span_exporter.get_finished_spans()
+        assert span.name == "pinecone upsert"
+        assert span.attributes["db.vector.upsert.count"] == 1
+        assert span.status.status_code == StatusCode.UNSET
     finally:
         instrumentor.uninstrument()
 

@@ -52,7 +52,10 @@ class ToolCallArgumentsMaskTest {
 
     @Test
     void argumentsAreExportedWhenNothingIsHidden() {
-        assertThat(arguments(export(TraceConfig.builder().build()))).isEqualTo(SECRET_ARGS);
+        SpanData data = export(TraceConfig.builder().build());
+        assertThat(arguments(data)).isEqualTo(SECRET_ARGS);
+        assertThat(data.getAttributes().get(io.opentelemetry.api.common.AttributeKey.stringKey("gen_ai.output.messages")))
+            .contains("\"id\":\"call-1\"", "\"name\":\"lookup\"", "private-tool-arguments");
     }
 
     @Test

@@ -6,8 +6,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * The credential pair rule of the export privacy pipeline. Every string that is exported passes known-secret replacement, then the
- * catalog's value shapes, then this rule ({@link #scrub}); annotation captures use the same function as every other integration.
+ * The credential pair rule. A captured value of an annotated method always passes it ({@link #scrub}): known-secret replacement, then the
+ * value shapes, then this rule. So do the texts of the {@code execute_tool} spans ({@link ToolSpans}), and the tool arguments, tool
+ * results and error text of Google ADK spans. On the export path it runs only while {@link #active} says so, after the same two steps.
  *
  * <p>The rule follows the shared spec's executable reference ({@code spec/auto-instrumentation/generate_privacy_fixtures.py},
  * {@code Reference.credential_pairs}). Space is read three ways, as there: {@link #pySpace} (Python's {@code str.isspace}) for name gaps,
@@ -17,22 +18,42 @@ import java.util.regex.Pattern;
 final class CredentialPairs {
     private CredentialPairs() { }
 
-    /** The order on every string path: known secrets, then the catalog's credential shapes, then the pair rule. A shape (a Basic or
-     *  Bearer value, a key, a JWT) must be matched before the pair rule removes the word that anchors it. */
+    /** A captured text of an annotated method, in this order: known secrets, then the credential shapes, then the pair rule, which runs
+     *  here whether or not it is {@link #active} on the export path. A shape (a Basic or Bearer value, a key, a JWT) must be matched
+     *  before the pair rule removes the word that anchors it. */
     static String scrub(KnownSecrets.Snapshot secrets, String text) {
-        String shaped = PrivacyCatalog.INSTANCE.scrubValueShapes(secrets.scrub(text));
-        return enabled ? redactCredentialPairs(shaped) : shaped;
+        return redactCredentialPairs(PrivacyCatalog.INSTANCE.scrubCapturedShapes(secrets.scrub(text)));
     }
+    /** The finished text of a captured value (of an annotated method or a tool call, or a Google ADK error text) for the attribute
+     *  {@code key}, cleaned as the export cleans a text while the pair rule runs there (JSON inside a string and JSON-escaped separators
+     *  included), so that it is clean before the span holds it. A value that is one JSON string is cleaned as the string it stands for,
+     *  and written as JSON again. The context API's session id stays the identifier it is on every span. A text that cannot be cleaned
+     *  is the placeholder. */
+    static String cleanCaptured(String key, String text, AutoConfig config) {
+        if (enabled || text == null) return text; // enabled: the export does it
+        CAPTURED.set(Boolean.TRUE);
+        try {
+            WirePrivacy privacy = ExportPrivacy.privacy(config);
+            if (WirePrivacy.SESSION_ID.equals(key)) return privacy.sessionValue(text);
+            Object string = text.startsWith("\"") && text.endsWith("\"") ? WireCore.parse(text) : null;
+            Object clean = privacy.clean(key, string instanceof String ? string : text);
+            return string instanceof String ? WireCore.dump(clean) : String.valueOf(clean);
+        } catch (Throwable unavailable) { return REDACTED;
+        } finally { CAPTURED.remove(); }
+    }
+    /** Set on a thread while it runs {@link #cleanCaptured}, which runs no application code. */
+    private static final ThreadLocal<Boolean> CAPTURED = new ThreadLocal<>();
 
-    private static volatile boolean enabled = true;
-    /** Only tests call this, to compare an export with and without the pair rule; nothing in the agent does. */
+    private static volatile boolean enabled = false;
+    /** Only tests call this, to run the export path with the pair rule; nothing in the agent does. */
     static void setEnabledForTests(boolean value) { enabled = value; }
-    /** Whether the pair rule runs: the whole-URL path of {@link WirePrivacy} asks before it runs the rule with the catalog's spans. */
-    static boolean active() { return enabled; }
+    /** Whether the pair rule, its vocabulary and its reading of spaces, letters and case run on the text at hand: not on exported texts,
+     *  but on captured values. Read at each use. */
+    static boolean active() { return enabled || CAPTURED.get() != null; }
 
     /**
      * Whether a name, as a parameter, a record component, a Map key or a name in text, is a credential name. It is the export catalog's
-     * rule, which also knows the vocabulary words ({@code pwd}, {@code pass}, {@code passphrase}, {@code passwd}, {@code passcode},
+     * rule, and it always knows the vocabulary words ({@code pwd}, {@code pass}, {@code passphrase}, {@code passwd}, {@code passcode},
      * {@code pin}) and cookie names as a whole name or a segment ({@code db.password}, {@code dbPass}), here with the command-line and
      * bracket spellings undone first: {@code --password}, {@code -Ddb.password} and {@code user[password]}. Over-redaction fails closed.
      * A name of more than {@code limits.max_depth} components throws, and the exported value becomes the placeholder.
@@ -44,7 +65,7 @@ final class CredentialPairs {
         String stripped = name.substring(dashes);
         if (stripped.startsWith("D") && stripped.length() > 1 && name.startsWith("-D")) stripped = stripped.substring(1);
         stripped = stripped.replace('[', '.').replace(']', '.');
-        return !stripped.isEmpty() && (WirePrivacy.credentialKey(stripped) || WirePrivacy.credentialKey(name));
+        return !stripped.isEmpty() && (PrivacyCatalog.INSTANCE.pairName(stripped) || PrivacyCatalog.INSTANCE.pairName(name));
     }
 
     // ---- Character classes and constants (the reference's module constants) ----
@@ -493,7 +514,7 @@ final class CredentialPairs {
     // Also add the sweep's own scanning to work[0], when work is not null (used to test that the work is linear, without a clock): one
     // per loop step, the backslash run read at each step, each value read, each close-of-string scan and each omission-marker search.
     static String sweep(String text, boolean document, java.util.function.IntConsumer window, long[] work) {
-        if (!enabled || text == null || text.indexOf('\\') < 0) return text;
+        if (!active() || text == null || text.indexOf('\\') < 0) return text;
         Pass pass = new Pass(text, null, null, true, document);
         pass.window = window;
         pass.work = work;
@@ -502,7 +523,7 @@ final class CredentialPairs {
 
     /** Collect the same writes without rendering: the escaped-spelling pass reads the unchanged base. */
     static void sweepEdits(String text, EscapedSpellings.Edits edits) {
-        if (!enabled) return;
+        if (!active()) return;
         Pass pass = new Pass(text, null, null, true, false);
         pass.edits = edits;
         pass.run();
@@ -511,7 +532,7 @@ final class CredentialPairs {
     /** Collect the sweep's writes as a list of source edits, in order. */
     static java.util.List<EscapedSpellings.Edit> sweepEditsList(String text) {
         java.util.List<EscapedSpellings.Edit> record = new java.util.ArrayList<>();
-        if (!enabled || text == null || text.indexOf('\\') < 0) return record;
+        if (!active() || text == null || text.indexOf('\\') < 0) return record;
         Pass pass = new Pass(text, null, null, true, false);
         pass.record = record;
         pass.run();

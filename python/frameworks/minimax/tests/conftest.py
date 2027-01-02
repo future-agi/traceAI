@@ -34,6 +34,7 @@ def setup_mocks():
         OUTPUT_MIME_TYPE = "output.mime_type"
         GEN_AI_INPUT_MESSAGES = "llm.input_messages"
         GEN_AI_OUTPUT_MESSAGES = "llm.output_messages"
+        GEN_AI_TOOL_DEFINITIONS = "gen_ai.tool.definitions"
         EMBEDDING_EMBEDDINGS = "embedding.embeddings"
         RERANKER_MODEL_NAME = "reranker.model"
         RERANKER_QUERY = "reranker.query"
@@ -42,6 +43,7 @@ def setup_mocks():
     class MockMessageAttributes:
         MESSAGE_ROLE = "message.role"
         MESSAGE_CONTENT = "message.content"
+        MESSAGE_TOOL_CALLS = "message.tool_calls"
 
     class MockEmbeddingAttributes:
         EMBEDDING_VECTOR = "embedding.vector"
@@ -135,6 +137,7 @@ def setup_mocks():
     # Mock wrapt
     mock_wrapt = create_mock_module("wrapt")
     mock_wrapt.wrap_function_wrapper = MagicMock()
+    mock_wrapt.ObjectProxy = object
     sys.modules["wrapt"] = mock_wrapt
 
 

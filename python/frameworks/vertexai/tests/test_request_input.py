@@ -54,19 +54,21 @@ def exported_request():
 
 
 @pytest.mark.parametrize(
-    "instances,expected",
+    "instances",
     [
-        ([{"prompt": "first"}], "first"),
-        ([{"prompt": "first"}, {"prompt": "second"}], "first\nsecond"),
-        ([{"prompt": "first"}, {"prompt": 7}, {}, {"prompt": "last"}], "first\nlast"),
-        ([{}, {"prompt": 7}, {"prompt": ""}], None),
+        [{"prompt": "first"}],
+        [{"prompt": "first"}, {"prompt": "second"}],
+        [{"prompt": "first"}, {"prompt": 7}, {}, {"prompt": "last"}],
+        [{}, {}],
     ],
-    ids=["single", "double", "mixed", "no-recognized"],
+    ids=["single", "double", "mixed", "empty"],
 )
-def test_typed_prompts(exported_request, instances, expected):
+def test_typed_prompts(exported_request, instances):
     attrs = exported_request(instances, TraceConfig(), predict=True)
-    assert attrs.get(_wrapper.INPUT_VALUE) == expected
-    assert attrs.get(_wrapper.INPUT_MIME_TYPE) == ("text/plain" if expected else None)
+    if any(instances):
+        assert json.loads(attrs[_wrapper.INPUT_VALUE])["instances"] == instances
+    else:
+        assert _wrapper.INPUT_VALUE not in attrs
     for idx, instance in enumerate(instances):
         key = f"{_wrapper.GEN_AI_INPUT_MESSAGES}.{idx}.{_wrapper.MESSAGE_CONTENT}"
         prompt = instance.get("prompt")
@@ -124,11 +126,10 @@ def test_image_only_request_keeps_its_json_and_image_uri(exported_request):
         [],
         [{"role": "user", "parts": []}],
         [{"role": "user", "parts": [{"text": ""}]}],
-        [{"role": "user", "parts": [{"function_call": {"name": "example"}}]}],
     ],
-    ids=["no-contents", "no-parts", "empty-text", "no-supported-input"],
+    ids=["no-contents", "no-parts", "empty-text"],
 )
-def test_no_extracted_input_omits_value(exported_request, contents):
+def test_empty_input_omits_value(exported_request, contents):
     attrs = exported_request(contents, TraceConfig())
     # Compare presence only: a failing assertion need not render span contents.
     has_value = _wrapper.INPUT_VALUE in attrs

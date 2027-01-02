@@ -43,5 +43,6 @@ jobs:
         run: |
           cd ruby/traceai-openai
           gem build traceai-openai.gemspec
+          ruby -Ilib test/gemspec_test.rb
           ruby -Ilib test/instrumentation_test.rb
           ruby -Ilib test/late_instrumentation_test.rb

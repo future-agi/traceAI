@@ -1,12 +1,15 @@
 # Adapted from OpenInference Agno 1.1.0 (Arize AI), Apache-2.0.
 # Modified by Future AGI; see NOTICE and LICENSE in this directory.
 
+import logging
 from types import MethodType
 from typing import Any, Callable
 
 from openinference.instrumentation.agno import AgnoInstrumentor, find_model_subclasses
 from opentelemetry import trace
 from wrapt import wrap_function_wrapper
+
+logger = logging.getLogger(__name__)
 
 
 def activate(delegate: AgnoInstrumentor, **kwargs: Any) -> None:
@@ -39,14 +42,68 @@ def _wrap_methods(
             wrap_function_wrapper(target, name, wrapper)
 
 
+def _wrap_workflows(self: Any) -> None:
+    """Wrap Agno workflows when this installation can import them.
+
+    Some Agno releases import FastAPI from ``agno.workflow``, which Agno does not
+    install. Agents, teams, models and tools work without it and are still traced.
+    """
+    try:
+        from agno.workflow.parallel import Parallel
+        from agno.workflow.step import Step
+        from agno.workflow.workflow import Workflow
+    except ImportError as error:
+        logger.info("Agno workflows are not traced: %s", error)
+        return
+
+    from ._workflow_wrapper import (
+        _ParallelWrapper,
+        _StepWrapper,
+        _WorkflowExecuteWrapper,
+        _WorkflowWrapper,
+    )
+
+    workflow = _WorkflowWrapper(self._tracer)
+    execute = _WorkflowExecuteWrapper(self._tracer)
+    step = _StepWrapper(self._tracer)
+    parallel = _ParallelWrapper(self._tracer)
+    _wrap_methods(
+        Workflow,
+        {
+            "run": workflow.run,
+            "arun": workflow.arun,
+            "_aexecute": execute.aexecute,
+            "_aexecute_stream": execute.aexecute_stream,
+        },
+        self._original_workflow_methods,
+    )
+    _wrap_methods(
+        Step,
+        {
+            "execute": step.run,
+            "execute_stream": step.run,
+            "aexecute": step.arun,
+            "aexecute_stream": step.arun,
+        },
+        self._original_step_methods,
+    )
+    _wrap_methods(
+        Parallel,
+        {
+            "execute": parallel.execute,
+            "execute_stream": parallel.execute,
+            "aexecute": parallel.aexecute,
+            "aexecute_stream": parallel.aexecute,
+        },
+        self._original_parallel_methods,
+    )
+
+
 def _instrument(self: Any, **kwargs: Any) -> None:
     from agno.agent import _run as agent_run
     from agno.knowledge.knowledge import Knowledge
     from agno.team import _run as team_run
     from agno.tools.function import FunctionCall
-    from agno.workflow.parallel import Parallel
-    from agno.workflow.step import Step
-    from agno.workflow.workflow import Workflow
 
     from traceai_agno import __version__
 
@@ -55,12 +112,6 @@ def _instrument(self: Any, **kwargs: Any) -> None:
     from ._privacy import AgnoTracer, privacy_configs
     from ._runs_wrapper import _RunWrapper
     from ._tools_wrapper import _FunctionCallWrapper
-    from ._workflow_wrapper import (
-        _ParallelWrapper,
-        _StepWrapper,
-        _WorkflowExecuteWrapper,
-        _WorkflowWrapper,
-    )
 
     config, fi_config = privacy_configs(kwargs.get("config"))
     self._tracer = AgnoTracer(
@@ -77,10 +128,6 @@ def _instrument(self: Any, **kwargs: Any) -> None:
     run = _RunWrapper(self._tracer)
     model = _ModelWrapper(self._tracer, hide_inputs=bool(config.hide_inputs))
     tool = _FunctionCallWrapper(self._tracer, hide_inputs=bool(config.hide_inputs))
-    workflow = _WorkflowWrapper(self._tracer)
-    execute = _WorkflowExecuteWrapper(self._tracer)
-    step = _StepWrapper(self._tracer)
-    parallel = _ParallelWrapper(self._tracer)
 
     # Match the pinned upstream teardown's storage contract. Initialize all
     # slots before installing anything so partial installation can be undone.
@@ -142,36 +189,7 @@ def _instrument(self: Any, **kwargs: Any) -> None:
             )
             wrap_function_wrapper(FunctionCall, name, wrapper)
 
-        _wrap_methods(
-            Workflow,
-            {
-                "run": workflow.run,
-                "arun": workflow.arun,
-                "_aexecute": execute.aexecute,
-                "_aexecute_stream": execute.aexecute_stream,
-            },
-            self._original_workflow_methods,
-        )
-        _wrap_methods(
-            Step,
-            {
-                "execute": step.run,
-                "execute_stream": step.run,
-                "aexecute": step.arun,
-                "aexecute_stream": step.arun,
-            },
-            self._original_step_methods,
-        )
-        _wrap_methods(
-            Parallel,
-            {
-                "execute": parallel.execute,
-                "execute_stream": parallel.execute,
-                "aexecute": parallel.aexecute,
-                "aexecute_stream": parallel.aexecute,
-            },
-            self._original_parallel_methods,
-        )
+        _wrap_workflows(self)
     except BaseException:
         # BaseInstrumentor marks activation only after this callback returns;
         # its public uninstrument() would therefore skip rollback here.

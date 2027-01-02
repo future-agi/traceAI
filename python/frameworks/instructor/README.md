@@ -4,7 +4,7 @@ Trace structured-output requests in Future AGI with `InstructorInstrumentor`.
 
 ## Install
 
-Use Python 3.10–3.13. For per-call validation and usage hooks, use Instructor 1.17 or later.
+Use Python 3.10–3.13 and Instructor 1.0 or later. For per-call validation and usage hooks, use Instructor 1.17 or later.
 
 ```bash
 pip install traceAI-instructor traceAI-openai 'instructor>=1.17' openai
@@ -53,9 +53,10 @@ Open the **Instructor** project in Future AGI. Each extraction is a `CHAIN` span
 - Legacy `instructor.patch(client=...)` and `instructor.patch(create=...)`, including generated v2 callables. Instrument before constructing patched clients. Client construction does not emit spans or serialize SDK clients.
 - Cache hits still emit request spans without inventing provider usage. Provider spans and extraction usage describe the same tokens; do not sum both levels.
 - Where per-call hooks are supported, attempt and validation-error counts are recorded without registering listeners on shared clients. Existing application hooks keep running.
-- Lazy streams finish on exhaustion, error, or explicit `close()` / `aclose()`. Consume or close them before flushing. Their output is the last parsed item, with `instructor.stream.chunks` recording the item count; telemetry does not accumulate the stream.
+- Lazy streams are the Python generators that Instructor returns. Their spans finish on exhaustion, error, `close()` / `aclose()`, or when Python cleans up a dropped stream, and at the latest when the program ends. Consume or close them before you flush or shut down the provider yourself. The span of a stream that was left early has `instructor.stream.closed_early`. Their output is the last parsed item, with `instructor.stream.chunks` recording the item count; telemetry does not accumulate the stream.
+- A call with `stream=True` and without a response model returns the stream object of the provider SDK, with its attributes and its `with` or `async with` block. Its span ends in the same cases, and at the end of the block.
 
-The SDK's own return values and exceptions are preserved. Use Instructor 1.10 or later for partial streaming with this package's required Pydantic version. Eager SDK results remain eager.
+The SDK's own return values and exceptions are preserved. Partial streaming needs Instructor 1.3.5 or later: earlier releases raise an error of their own with this package's required Pydantic version. An application's own hooks keep running in every release; Instructor 1.6.0 to 1.7.2 cannot combine hooks, so a call to a patched function with its own `hooks` has no attempt count there. Eager SDK results remain eager.
 
 See the [Instructor integration guide](https://docs.futureagi.com/docs/integrations/traceai/instructor) for setup details.
 
@@ -63,4 +64,4 @@ See the [Instructor integration guide](https://docs.futureagi.com/docs/integrati
 
 - **Action:** Instructor request wrapper spans now emit `gen_ai.span.kind = "CHAIN"` (previously `TOOL`) with `fi.usage.contribution = "none"` so nested LLM spans remain the sole source of token/cost totals. Update any saved filters or alerts targeting Instructor wrapper spans from `TOOL` to `CHAIN`.
 - **Action:** Span names are now `instructor.create`, `instructor.create_with_completion`, `instructor.create_partial` and `instructor.create_iterable` instead of the wrapped function's module path (such as `instructor.client.create`), and `patch()` client construction no longer gets its own span. Update span-name filters, dashboards and alerts to the new names.
-- **Action:** This release requires `instructor>=1.10.0` (was `>=1.0.0`) and `fi-instrumentation-otel>=1.2.2` (was `>=1.0.0`). Upgrade both if your environment pins earlier versions.
+- **Action:** This release requires Python 3.10 or later and `fi-instrumentation-otel>=1.2.2` (was `>=1.0.0`). Upgrade it if your environment pins an earlier version. `instructor>=1.0.0` is still enough.

@@ -88,6 +88,32 @@ class TracedCohereStreamTest {
     }
 
     @Test
+    void streamsRecordTheirToolCalls() throws Exception {
+        String v2 = TracedCohereTransportTest.sse("message-start", "{\"id\":\"r\",\"delta\":{\"message\":{\"role\":\"assistant\"}}}")
+            + TracedCohereTransportTest.sse("tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":"
+                + "{\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}}}}")
+            + TracedCohereTransportTest.sse("tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"arguments\":\"{\\\"city\\\":\"}}}}}")
+            + TracedCohereTransportTest.sse("tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}}}}")
+            + TracedCohereTransportTest.sse("tool-call-end", "{\"index\":0}")
+            + TracedCohereTransportTest.sse("message-end", "{\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}");
+        String v1 = "{\"event_type\":\"stream-start\",\"generation_id\":\"r\"}\n"
+            + "{\"event_type\":\"stream-end\",\"finish_reason\":\"COMPLETE\",\"response\":{\"text\":\"\",\"generation_id\":\"r\","
+            + "\"tool_calls\":[{\"name\":\"get_weather\",\"parameters\":{\"city\":\"Paris\"}}]}}\n";
+        for (boolean version2 : new boolean[] {true, false}) {
+            otel.clearSpans();
+            var traced = new TracedCohereClient(new FakeTransport(version2 ? v2 : v1).client(), tracer());
+            try (var stream = TracedCohereTransportTest.stream(traced, version2)) { stream.forEach(event -> {}); }
+            var span = otel.getSpans().get(0);
+            var function = com.google.gson.JsonParser.parseString(value(span, SemanticConventions.LLM_OUTPUT_MESSAGES))
+                .getAsJsonArray().get(0).getAsJsonObject().getAsJsonArray("tool_calls").get(0).getAsJsonObject()
+                .getAsJsonObject("function");
+            assertThat(function.get("name").getAsString()).isEqualTo("get_weather");
+            assertThat(function.get("arguments").getAsString()).isEqualTo("{\"city\":\"Paris\"}");
+            assertThat(value(span, SemanticConventions.OUTPUT_VALUE)).contains("get_weather");
+        }
+    }
+
+    @Test
     void streamedTextIsBounded() throws Exception {
         var transport = new FakeTransport(V2_STREAM.replace("private-output", "x".repeat(100000)));
         var traced = new TracedCohereClient(transport.client(), tracer());

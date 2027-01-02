@@ -4,13 +4,17 @@ This module provides wrapping for Pydantic AI Agent class to add
 comprehensive tracing beyond the built-in instrumentation.
 """
 
+import copy
+import dataclasses
 import functools
+import inspect
 import json
 import logging
 import time
 import uuid
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, Optional, TypeVar, Union
+from typing import Any, Callable, Dict, NewType, Optional, TypeVar, Union, get_origin
 
 from fi_instrumentation.fi_types import (
     FiMimeTypeValues,
@@ -161,6 +165,45 @@ def _parent_run_context():
 
 _ACTIVE_USAGE: ContextVar[Any] = ContextVar("pydantic_ai_operation_usage", default=None)
 
+# run() and run_stream() enter their agent's iter() once. That entry belongs to the
+# span the outer method already has.
+_ITER_OWNER: ContextVar[Optional[list]] = ContextVar("pydantic_ai_iter_owner", default=None)
+
+
+@contextmanager
+def _owns_iter(agent):
+    owner = [agent]
+    _ITER_OWNER.set(owner)
+    try:
+        yield
+    finally:
+        owner.clear()
+
+
+def _is_owned_iter(agent):
+    """Whether run() or run_stream() of this agent is the caller. True once per run."""
+    owner = _ITER_OWNER.get()
+    if not owner or owner[0] is not agent:
+        return False
+    owner.clear()
+    return True
+
+
+@contextmanager
+def _active_operation(operation):
+    """Make the current span the parent of a streamed run's model and tool spans.
+
+    SDKs with a no-op tracer replace the current span, see _parent_run_context().
+    """
+    operation.context = context_api.get_current()
+    token = _ACTIVE_USAGE.set(operation)
+    try:
+        yield
+    finally:
+        # A stream may be closed from another task, whose context never held the token.
+        with suppress(ValueError):
+            _ACTIVE_USAGE.reset(token)
+
 
 def wrap_legacy_usage_incr(original):
     """Historical responses omit usage. Observe only this run's budget updates.
@@ -215,6 +258,13 @@ def _record_usage(span, usage):
             span.set_attribute(f"gen_ai.usage.{key}", usage[key])
 
 
+def _record_summary_usage(span, usage):
+    """Usage that the run's model spans have too, marked so that a total leaves it out."""
+    if usage:
+        span.set_attribute(SpanAttributes.FI_USAGE_CONTRIBUTION, "none")
+    _record_usage(span, usage)
+
+
 def _record_output(span: Span, result: Any) -> None:
     """Record the same bounded text for canonical and compatibility consumers."""
     output = getattr(result, "output", None)
@@ -230,6 +280,54 @@ def _record_output_value(span: Span, output: Any) -> None:
         span.set_attribute(PydanticAIAttributes.OUTPUT_VALUE, serialized)
         # Even structured values are text: truncation may make them invalid JSON.
         span.set_attribute(PydanticAIAttributes.OUTPUT_MIME_TYPE, "text/plain")
+
+
+def _agent_instructions(agent: Any) -> str:
+    """The instructions the agent was given as text. One that a function returns is not known before the run."""
+    instructions = getattr(agent, "instructions", None)
+    if callable(instructions):
+        # The decorator that adds an instruction. The SDK keeps the instructions themselves in this field.
+        instructions = getattr(agent, "_instructions", None)
+    texts = []
+    for item in instructions if isinstance(instructions, (list, tuple)) else [instructions]:
+        # Newer SDKs keep an item with its source, and an item can be a part with a text.
+        item = getattr(item, "instruction", item)
+        text = getattr(item, "content", item)
+        if isinstance(text, str) and text:
+            texts.append(text)
+    return "\n\n".join(texts)
+
+
+class _Name(str):
+    """A name that is written without quotes inside a list."""
+
+    def __repr__(self) -> str:
+        return str(self)
+
+
+def _output_type(value: Any) -> Any:
+    """The output type as it is recorded: a function, a method or another callable by its qualified name."""
+    if isinstance(value, (list, tuple)):
+        items = [_output_type(item) for item in value]
+        if all(new is old for new, old in zip(items, value)):
+            return value
+        return items if isinstance(value, list) else tuple(items)
+    if isinstance(value, (type, NewType)) or get_origin(value) is not None:
+        return value
+    if callable(value):
+        while isinstance(value, functools.partial):
+            value = value.func
+        name = getattr(value, "__qualname__", None)
+        return _Name(name if isinstance(name, str) else type(value).__qualname__)
+    if dataclasses.is_dataclass(value):
+        # A marker of the SDK, such as ToolOutput, around types and functions.
+        fields = {field.name: getattr(value, field.name, None) for field in dataclasses.fields(value)}
+        named = {name: _output_type(field) for name, field in fields.items()}
+        if any(named[name] is not field for name, field in fields.items()):
+            value = copy.copy(value)
+            for name, field in named.items():
+                object.__setattr__(value, name, field)
+    return value
 
 
 def _run_attributes(
@@ -271,16 +369,9 @@ def _run_attributes(
         attributes[PydanticAIAttributes.MODEL_PROVIDER] = model_info["model_provider"]
 
     # Add instructions if available
-    instructions = getattr(agent, "instructions", None)
+    instructions = _agent_instructions(agent)
     if instructions:
-        if callable(instructions):
-            try:
-                instr_str = str(instructions)
-            except Exception:
-                instr_str = "<dynamic>"
-        else:
-            instr_str = safe_serialize(instructions, 500)
-        attributes[PydanticAIAttributes.AGENT_INSTRUCTIONS] = instr_str
+        attributes[PydanticAIAttributes.AGENT_INSTRUCTIONS] = safe_serialize(instructions, 500)
 
     # Add result type info
     result_type = (
@@ -289,7 +380,7 @@ def _run_attributes(
         or getattr(agent, "output_type", None)
     )
     if result_type and result_type is not str:
-        attributes[PydanticAIAttributes.AGENT_RESULT_TYPE] = str(result_type)
+        attributes[PydanticAIAttributes.AGENT_RESULT_TYPE] = str(_output_type(result_type))
         attributes[PydanticAIAttributes.RUN_IS_STRUCTURED] = True
     else:
         attributes[PydanticAIAttributes.RUN_IS_STRUCTURED] = False
@@ -302,6 +393,26 @@ def _run_attributes(
         )
 
     return attributes
+
+
+def _infer_agent_name(agent, kwargs, original, frame):
+    """Name an unnamed agent after its variable in the caller of ``frame``.
+
+    The SDK does this from the frame that called it. With tracing on, that frame is
+    our wrapper, and many releases would call every agent ``self``. Returns the
+    arguments for the SDK, which does not infer a second time.
+    """
+    try:
+        if (
+            kwargs.get("infer_name", True)
+            and agent.name is None
+            and "infer_name" in inspect.signature(original).parameters
+        ):
+            agent._infer_name(frame)
+            return {**kwargs, "infer_name": False}
+    except Exception as error:  # noqa: BLE001 - the SDK then infers the name itself
+        logger.debug("The agent name was not inferred: %s", type(error).__name__)
+    return kwargs
 
 
 def wrap_agent_run(
@@ -326,10 +437,12 @@ def wrap_agent_run(
         if method_name == "run" and _SYNC_DELEGATION.get() is self:
             token = _SYNC_DELEGATION.set(None)
             try:
-                return await original_method(self, *args, **kwargs)
+                with _owns_iter(self):
+                    return await original_method(self, *args, **kwargs)
             finally:
                 _SYNC_DELEGATION.reset(token)
 
+        kwargs = _infer_agent_name(self, kwargs, original_method, inspect.currentframe())
         attributes = _run_attributes(self, args, kwargs, method_name)
         operation_usage = _OperationUsage(kwargs.get("usage"), capture_legacy_usage)
 
@@ -345,7 +458,8 @@ def wrap_agent_run(
             try:
                 usage_token = _ACTIVE_USAGE.set(operation_usage)
                 try:
-                    result = await original_method(self, *args, **kwargs)
+                    with _owns_iter(self):
+                        result = await original_method(self, *args, **kwargs)
                 finally:
                     _ACTIVE_USAGE.reset(usage_token)
 
@@ -376,6 +490,7 @@ def wrap_agent_run(
 
     @functools.wraps(original_method)
     def sync_wrapper(self, *args, **kwargs):
+        kwargs = _infer_agent_name(self, kwargs, original_method, inspect.currentframe())
         attributes = _run_attributes(self, args, kwargs, method_name)
         operation_usage = _OperationUsage(kwargs.get("usage"), capture_legacy_usage)
 

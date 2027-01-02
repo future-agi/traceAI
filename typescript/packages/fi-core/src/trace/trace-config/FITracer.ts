@@ -13,12 +13,12 @@ import {
     TraceConfigOptions,
   } from "./types";
   import { FISpan } from "./FISpan";
-  import { startingFITracer, startingStandalone } from "../../runtime-metadata";
+  import { startingStandalone } from "../../runtime-metadata";
   import { activeFIContext, runInFIContext } from "./activeContext";
   import { generateTraceConfig } from "./traceConfig";
   import { getAttributesFromContext, getSession } from "../contextAttributes";
   import { type PrivacyHints, rememberSessionIdentity } from "../../privacy-runtime";
-  import { privacyFilter, rememberAuthoredRedactions, rememberFITracerSpan, rememberProjectedAttributeDrops } from "../../export-privacy";
+  import { privacyFilter, rememberAuthoredRedactions, rememberChangedPrompt, rememberFITracerSpan, rememberProjectedAttributeDrops } from "../../export-privacy";
   import { projectAttributes, tracerAttributeLimit } from "../../attribute-projection";
   
   /**
@@ -212,17 +212,6 @@ import {
       sessionId?: string,
     ): FISpan {
       const attributes: Attributes = { ...contextAttributes, ...options?.attributes };
-      if (
-        options?.attributes &&
-        Object.prototype.hasOwnProperty.call(options.attributes, "session.id") &&
-        !Object.prototype.hasOwnProperty.call(options.attributes, "gen_ai.conversation.id")
-      ) {
-        if (options.attributes["session.id"] === undefined) {
-          delete attributes["gen_ai.conversation.id"];
-        } else if (typeof options.attributes["session.id"] === "string") {
-          attributes["gen_ai.conversation.id"] = options.attributes["session.id"];
-        }
-      }
       // Exact-secret/media/hide sanitization precedes SDK count/value limits.
       // Otherwise truncation can turn a known credential into an unknown prefix.
       let startAttributes: Attributes | undefined;
@@ -252,14 +241,13 @@ import {
         : { ...options, attributes: startAttributes === undefined ? undefined : projected.attributes };
       // The caller's own Context object reaches the sampler and processors.
       // A standalone start is signalled synchronously, never through Context.
-      const span = startingFITracer(() =>
-        this.autoDestination
-          ? tracer.startSpan(name, spanOptions, context)
-          : startingStandalone(() => tracer.startSpan(name, spanOptions, context)),
-      );
+      const span = this.autoDestination
+        ? tracer.startSpan(name, spanOptions, context)
+        : startingStandalone(() => tracer.startSpan(name, spanOptions, context));
       // Only spans made here export session and user grouping keys as set.
       try { rememberFITracerSpan(span.spanContext()); }
       catch { /* Without the mark the span keeps the stricter credential name rule. */ }
+      rememberChangedPrompt(span.spanContext(), authoredStart, startAttributes ?? {});
       // Auto only: bind the NUMBER of start values FI withheld or changed to the
       // export lineage. Nothing is written to, or replayed from, native storage.
       if (this.autoDestination) {

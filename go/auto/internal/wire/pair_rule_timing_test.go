@@ -19,6 +19,7 @@ const (
 // inputs an unbounded reader would get the whole remaining suffix at each
 // call. Assert the bound before calling it, so a regression fails promptly.
 func TestSweepScanBounds(t *testing.T) {
+	textRuleOn(t)
 	const copies = 16_000
 	prefix := "token" + testEscEquals
 	doc := "token" + testBackslash + testEscEquals
@@ -51,6 +52,7 @@ func TestSweepScanBounds(t *testing.T) {
 }
 
 func TestPairRuleLinearTime(t *testing.T) {
+	textRuleOn(t)
 	units := []struct{ name, unit string }{
 		{"question-marks", "q=" + strings.Repeat("?", 9) + "token=v&"},
 		{"long-names", strings.Repeat("n", 127) + "_token=v;"},

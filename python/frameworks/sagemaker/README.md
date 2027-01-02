@@ -14,9 +14,10 @@ pip install traceAI-sagemaker
 ```python
 import boto3
 from fi_instrumentation import register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_sagemaker import SageMakerInstrumentor
 
-trace_provider = register(project_name="my-project")
+trace_provider = register(project_type=ProjectType.OBSERVE, project_name="my-project")
 SageMakerInstrumentor().instrument(tracer_provider=trace_provider)
 
 # Create the client after instrumenting.

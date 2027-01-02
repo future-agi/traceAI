@@ -150,14 +150,33 @@ describe("remote LangGraph SDK client", () => {
     await provider.shutdown();
   });
 
-  it("injects traceparent when the documented W3C propagator is configured", async () => {
+  it.each([true, false])("injects traceparent with W3C propagator registered: %s", async (registered) => {
     const { provider } = setup();
-    propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+    if (registered) propagation.setGlobalPropagator(new W3CTraceContextPropagator());
     const span = provider.getTracer("test").startSpan("parent");
     const hook = langGraphTraceRequestHook();
     const init = await context.with(trace.setSpan(context.active(), span), () =>
       hook(new URL("https://example.test/runs"), { headers: {} }));
     expect(new Headers(init.headers).get("traceparent")).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(propagation.fields().length > 0).toBe(registered);
+    span.end();
+    await provider.shutdown();
+  });
+
+  it.each([
+    ["its own format", [["b3", "app"]]],
+    ["nothing", []],
+  ])("uses only the propagator that the application registered, which sends %s", async (_name, sent) => {
+    const { provider } = setup();
+    propagation.setGlobalPropagator({
+      fields: () => sent.map(([name]) => name),
+      inject: (_context, carrier, setter) => sent.forEach(([name, value]) => setter.set(carrier, name, value)),
+      extract: (active) => active,
+    });
+    const span = provider.getTracer("test").startSpan("parent");
+    const init = await context.with(trace.setSpan(context.active(), span), () =>
+      langGraphTraceRequestHook()(new URL("https://example.test/runs"), { headers: {} }));
+    expect([...new Headers(init.headers)]).toEqual(sent);
     span.end();
     await provider.shutdown();
   });

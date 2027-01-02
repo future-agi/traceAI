@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A text that starts with a JSON object, then a gap of a thousand or more characters, then a pair whose value holds a credential.
 // Next to the depth limit (30 and 31 levels) the export returns what the reference returns and keeps no run of the credential

@@ -2,6 +2,9 @@ package traceaieino
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/url"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -23,6 +26,49 @@ func kvs(list []attribute.KeyValue) map[string]string {
 }
 
 func strp(s string) *string { return &s }
+
+// Credential-shaped words in an error are replaced; ordinary words that
+// only look a little like one are kept.
+func TestErrorMessageHasNoCredentialShape(t *testing.T) {
+	const tail = "Synthetic0123456789Synthetic0123456789"
+	s := newScrubber()
+	for _, prefix := range []string{"sk-", "sk-proj-", "sk-ant-api03-", "sk_live_", "ghp_", "github_pat_", "xoxb-"} {
+		if got := s.message(errors.New("401: Incorrect API key provided: " + prefix + tail)); got != "401: Incorrect API key provided: <redacted>" {
+			t.Errorf("%s: %q", prefix, got)
+		}
+	}
+	if got := s.message(errors.New("header Bearer " + tail + " refused")); got != "header Bearer <redacted> refused" {
+		t.Errorf("bearer: %q", got)
+	}
+	jwt := "eyJ" + strings.Repeat("a", 40) + "." + strings.Repeat("b", 12_000) + "." + strings.Repeat("c", 40)
+	for _, key := range []string{"AIza" + strings.Repeat("k", 45), "gsk_" + tail, "sk-or-v1-0123456789abcdef", jwt} {
+		if got := s.message(errors.New("token " + key + " rejected")); got != "token <redacted> rejected" {
+			t.Errorf("%.12s: %.80q", key, got)
+		}
+	}
+	for _, text := range []string{"model gpt-4o-mini not found", "a task-force-assembled-for-the-meeting", "bearer of bad news",
+		"req_0123456789abcdef", "no matching distribution for sk-learn-contrib-extensions"} {
+		if got := s.message(errors.New(text)); got != text {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+}
+
+// A URL is replaced as a whole, also when it holds a credential.
+func TestErrorMessageReplacesAURLWithACredentialAsAWhole(t *testing.T) {
+	const tail = "Synthetic0123456789Synthetic0123456789"
+	s := newScrubber()
+	for _, u := range []string{
+		"https://bucket.s3.amazonaws.com/a.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ASIA0123456789ABCDEF%2F20261230%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Security-Token=session&X-Amz-Signature=deadbeef",
+		"https://generativelanguage.googleapis.com/v1/models?key=AIza" + strings.Repeat("k", 35) + "&session=acme-user-42",
+		"https://host.example/cb?access_token=eyJ" + tail + "." + tail + "." + tail + "&next=/private/path",
+		"https://user:sk-" + tail + "@host.example/v1?team=blue",
+	} {
+		if got := s.message(&url.Error{Op: "Get", URL: u, Err: io.EOF}); got != `Get "<url>": EOF` {
+			t.Errorf("%q", got)
+		}
+	}
+}
 
 // Multimodal messages: text and image URLs are kept, inline images become
 // data: URLs that the TraceConfig redacts when long, audio/video/file bytes

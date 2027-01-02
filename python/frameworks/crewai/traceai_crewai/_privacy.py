@@ -6,6 +6,7 @@ from dataclasses import fields
 from typing import Any
 
 from fi_instrumentation import TraceConfig
+from fi_instrumentation.fi_types import SpanAttributes
 
 REDACTED = "__REDACTED__"
 # Match credential concepts, not a finite list of vendor header spellings.
@@ -158,6 +159,15 @@ def _credential_key(key: str) -> bool:
         for left, right in zip(parts, parts[1:])
         for marker in _KEY_CREDENTIAL_MARKERS
     )
+
+
+def _credential_attribute(key: str) -> bool:
+    """Apply the field policy to a span attribute name.
+
+    ``session.id`` groups a session's traces and is an identifier the application
+    chose. A "session" field inside captured data is still redacted.
+    """
+    return key != SpanAttributes.SESSION_ID and _credential_key(key)
 
 
 def _field_path(key: str) -> tuple:
@@ -321,7 +331,7 @@ class _CrewAITraceConfig(TraceConfig):
         masked = self._source.mask(key, value)
         if masked is None:
             return None
-        if _credential_key(key):
+        if _credential_attribute(key):
             return REDACTED
         projected = _safe_data(masked, _header_context=_is_headers_field(key))
         # OTel attributes cannot carry dictionaries (nor lists of dictionaries).

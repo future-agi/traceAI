@@ -16,6 +16,11 @@ import { resourceFromAttributes } from "@opentelemetry/resources";
 export { collectionEnabled } from "./collection.js";
 import { collectionEnabled } from "./collection.js";
 type Protocol = "http/json" | "http/protobuf";
+// Fields are limited to 20,000 characters, and a character can need three bytes. The
+// limits for a span and for the queue leave room for that; a request stays at 4 MiB.
+const MAX_SPAN_BYTES = 768 * 1024,
+  MAX_QUEUE_BYTES = 12 * 1024 * 1024,
+  MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 // fi-core merges OpenTelemetry's process detector into every provider resource
 // (pid, executable path, command-line arguments, OS user). Coding-agent hooks run
 // inside the user's shell and never export local process or host identity.
@@ -83,6 +88,7 @@ export class BoundedSpanProcessor implements SpanProcessor {
   private readonly timer: NodeJS.Timeout;
   private metadata: Promise<void> = Promise.resolve();
   private metadataRunning = false;
+  private lossReason?: string;
   private delta = {
     exported: 0,
     dropped: 0,
@@ -125,9 +131,9 @@ export class BoundedSpanProcessor implements SpanProcessor {
       }
       const bytes = encode([span], this.protocol).byteLength;
       if (
-        bytes > 256 * 1024 ||
+        bytes > MAX_SPAN_BYTES ||
         this.queue.length >= 256 ||
-        this.bytes + bytes > 4 * 1024 * 1024
+        this.bytes + bytes > MAX_QUEUE_BYTES
       ) {
         this.loss(1, "QUEUE_LIMIT");
         return;
@@ -147,7 +153,10 @@ export class BoundedSpanProcessor implements SpanProcessor {
   ): void {
     this.delta.exported += exported;
     this.delta.dropped += dropped;
-    this.delta.error = error ?? this.delta.error;
+    // Accepted spans clear the reason of an earlier loss, but not during shutdown: they
+    // were queued together with the spans that were lost.
+    if (error || !this.closing) this.lossReason = error;
+    this.delta.error = error ?? this.delta.error ?? this.lossReason;
     this.delta.acceptedAt = acceptedAt ?? this.delta.acceptedAt;
     if (this.metadataRunning) return;
     this.metadataRunning = true;
@@ -336,8 +345,15 @@ export class BoundedSpanProcessor implements SpanProcessor {
   }
   private exportBatch(deadline = Date.now() + 5000): Promise<void> {
     if (this.active) return this.active;
-    const items = this.queue.splice(0, 64);
-    for (const item of items) this.bytes -= item.bytes;
+    let count = 0,
+      size = 0;
+    for (const { bytes } of this.queue.slice(0, 64)) {
+      if (count && size + bytes > MAX_REQUEST_BYTES) break;
+      count++;
+      size += bytes;
+    }
+    const items = this.queue.splice(0, count);
+    this.bytes -= size;
     if (!items.length) return Promise.resolve();
     this.active = this.send(
       items.map((i) => i.span),

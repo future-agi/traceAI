@@ -5,11 +5,11 @@ OpenTelemetry instrumentation for OpenAI's API. This package provides automatic 
 ## Installation
 
 ```bash
-npm install @traceai/openai
+npm install @traceai/openai @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 openai
 # or
-yarn add @traceai/openai
+yarn add @traceai/openai @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 openai
 # or
-pnpm add @traceai/openai
+pnpm add @traceai/openai @traceai/fi-core @opentelemetry/instrumentation@^0.202.0 @opentelemetry/api@^1.9.0 openai
 ```
 
 ## Module System Support
@@ -78,20 +78,27 @@ const openai = new OpenAI({
   apiKey: process.env.OPENAI_API_KEY,
 });
 
-// 4. Use OpenAI as normal
-const chatCompletion = await openai.chat.completions.create({
-  messages: [{ role: "user", content: "Hello!" }],
-  model: "gpt-4o",
-});
+async function main() {
+  // 4. Use OpenAI as normal
+  const chatCompletion = await openai.chat.completions.create({
+    messages: [{ role: "user", content: "Hello!" }],
+    model: "gpt-4o",
+  });
+  console.log(chatCompletion.choices[0].message.content);
 
-// 5. Don't forget to shutdown the tracer provider when done
-try {
-  await tracerProvider.shutdown();
-  console.log("Tracer provider shut down successfully.");
-} catch (error) {
-  console.error("Error shutting down tracer provider:", error);
+  // 5. Don't forget to shutdown the tracer provider when done
+  try {
+    await tracerProvider.shutdown();
+    console.log("Tracer provider shut down successfully.");
+  } catch (error) {
+    console.error("Error shutting down tracer provider:", error);
+  }
 }
+
+main();
 ```
+
+With ES modules, `import OpenAI from "openai"` loads the SDK before the instrumentation is registered. Keep the instrumentation in a variable and call `instrumentation.manuallyInstrument(OpenAI)` before you create a client.
 
 ## Perplexity
 

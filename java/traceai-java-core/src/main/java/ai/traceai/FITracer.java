@@ -1,7 +1,13 @@
 package ai.traceai;
 
+import ai.traceai.privacy.CredentialText;
+import ai.traceai.privacy.ErrorEvents;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.trace.Span;
@@ -16,7 +22,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Main tracer class for TraceAI instrumentation.
@@ -26,6 +34,13 @@ public class FITracer {
 
     private static final int ATTRIBUTE_LIMIT = 32000;
     private static final String TRUNCATION_MARKER = "...[truncated]";
+    /** Set when tool calls in the recorded messages were cut to leave room for the other messages. */
+    private static final String TOOL_CALLS_TRUNCATED = "traceai.messages.tool_calls_truncated";
+    private static final int SHORT_TOOL_TEXT = 1000;
+    /** Message texts are not cut below this length to make room for later messages. */
+    private static final int SHORTEST_TEXT = 200;
+    private static final Set<String> READABLE_IN_A_CALL = Set.of("id", "type", "index", "name");
+    private static final Set<String> DETAILS_OF_A_CALL = Set.of("function", "custom");
 
     private final Tracer tracer;
     private final TraceConfig config;
@@ -318,27 +333,29 @@ public class FITracer {
 
     /**
      * Sets input messages on a span as a JSON blob.
-     * Each message should be a Map with "role" and "content" keys.
+     * Each message should be a Map with "role" and "content" keys, and may hold "tool_calls"
+     * and "tool_call_id" in the shape of the OpenAI chat API.
      * @param span the span
      * @param messages the list of message maps
      */
-    public void setInputMessages(Span span, List<Map<String, String>> messages) {
+    public void setInputMessages(Span span, List<? extends Map<String, ?>> messages) {
         if (!config.isHideInputs() && !config.isHideInputMessages() && messages != null && !messages.isEmpty()) {
             span.setAttribute(SemanticConventions.LLM_INPUT_MESSAGES,
-                truncateIfNeeded(boundedMessagesJson(messages)));
+                truncateIfNeeded(boundedMessagesJson(span, messages)));
         }
     }
 
     /**
      * Sets output messages on a span as a JSON blob.
-     * Each message should be a Map with "role" and "content" keys.
+     * Each message should be a Map with "role" and "content" keys, and may hold "tool_calls"
+     * in the shape of the OpenAI chat API; see {@link #toolCallMessage}.
      * @param span the span
      * @param messages the list of message maps
      */
-    public void setOutputMessages(Span span, List<Map<String, String>> messages) {
+    public void setOutputMessages(Span span, List<? extends Map<String, ?>> messages) {
         if (!config.isHideOutputs() && !config.isHideOutputMessages() && messages != null && !messages.isEmpty()) {
             span.setAttribute(SemanticConventions.LLM_OUTPUT_MESSAGES,
-                truncateIfNeeded(boundedMessagesJson(messages)));
+                truncateIfNeeded(boundedMessagesJson(span, messages)));
         }
     }
 
@@ -359,35 +376,169 @@ public class FITracer {
     }
 
     /**
+     * Creates a message map for a model turn that calls tools.
+     * @param role the message role
+     * @param content the message text, or null when the turn has none
+     * @param toolCalls the calls, built with {@link #toolCall}; when empty the message has no "tool_calls"
+     * @return a map for {@link #setInputMessages} or {@link #setOutputMessages}
+     */
+    public static Map<String, Object> toolCallMessage(String role, String content, List<Map<String, Object>> toolCalls) {
+        Map<String, Object> msg = new LinkedHashMap<>(message(role, content));
+        if (!toolCalls.isEmpty()) {
+            msg.put("tool_calls", toolCalls);
+        }
+        return msg;
+    }
+
+    /**
+     * Sets the message as the only output message, and its text as the output value. The output
+     * value of a message without text is its tool calls.
+     * @param span the span
+     * @param message a map from {@link #toolCallMessage}
+     */
+    public void setOutputMessage(Span span, Map<String, Object> message) {
+        Object text = message.get("content");
+        boolean hasText = text != null && !text.toString().isEmpty();
+        setOutputValue(span, hasText || !message.containsKey("tool_calls")
+            ? (String) text : toolCallsJson(message.get("tool_calls")));
+        setOutputMessages(span, List.of(message));
+    }
+
+    /**
+     * Tool calls as JSON text. While any content hide setting is on, only the id, type and name of each
+     * call are readable, whatever the kind of the call.
+     * @param toolCalls the "tool_calls" of a message, as maps or JSON elements
+     * @return the JSON text
+     */
+    public String toolCallsJson(Object toolCalls) {
+        return gson.toJson(hidesAnyContent() ? maskedToolCalls(gson.toJsonTree(toolCalls)) : toolCalls);
+    }
+
+    private static JsonElement maskedToolCalls(JsonElement calls) {
+        if (!calls.isJsonArray()) {
+            return new JsonPrimitive(ContentKeys.REDACTED);
+        }
+        JsonArray masked = new JsonArray();
+        for (JsonElement call : calls.getAsJsonArray()) {
+            masked.add(maskedToolCall(call, true));
+        }
+        return masked;
+    }
+
+    private static JsonElement maskedToolCall(JsonElement value, boolean call) {
+        if (!value.isJsonObject()) {
+            return new JsonPrimitive(ContentKeys.REDACTED);
+        }
+        JsonObject masked = new JsonObject();
+        for (Map.Entry<String, JsonElement> field : value.getAsJsonObject().entrySet()) {
+            boolean details = call && DETAILS_OF_A_CALL.contains(field.getKey());
+            boolean readable = READABLE_IN_A_CALL.contains(field.getKey()) && !field.getValue().isJsonArray()
+                && !field.getValue().isJsonObject();
+            masked.add(field.getKey(), readable ? field.getValue()
+                : details ? maskedToolCall(field.getValue(), false) : new JsonPrimitive(ContentKeys.REDACTED));
+        }
+        return masked;
+    }
+
+    private Map<String, ?> withToolCalls(Map<String, ?> message, UnaryOperator<JsonElement> change) {
+        Object calls = message == null ? null : message.get("tool_calls");
+        if (calls == null) {
+            return message;
+        }
+        Map<String, Object> changed = new LinkedHashMap<>(message);
+        JsonElement result = change.apply(gson.toJsonTree(calls));
+        if (result == null) {
+            changed.remove("tool_calls");
+        } else {
+            changed.put("tool_calls", result);
+        }
+        return changed;
+    }
+
+    /** Copies the value with every long text in it cut, so that a large call leaves room for the other messages. */
+    private static JsonElement shortened(JsonElement value) {
+        if (value.isJsonArray()) {
+            JsonArray result = new JsonArray();
+            value.getAsJsonArray().forEach(item -> result.add(shortened(item)));
+            return result;
+        }
+        if (value.isJsonObject()) {
+            JsonObject result = new JsonObject();
+            value.getAsJsonObject().entrySet().forEach(field -> result.add(field.getKey(), shortened(field.getValue())));
+            return result;
+        }
+        if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                && value.getAsString().length() > SHORT_TOOL_TEXT) {
+            return new JsonPrimitive(prefix(value.getAsString(), SHORT_TOOL_TEXT) + TRUNCATION_MARKER);
+        }
+        return value;
+    }
+
+    /**
+     * Creates one entry of a message's "tool_calls".
+     * @param id the provider's call id, or null when it has none
+     * @param name the tool name
+     * @param arguments the arguments as JSON text
+     * @return a map in the shape of the OpenAI chat API
+     */
+    public static Map<String, Object> toolCall(String id, String name, String arguments) {
+        Map<String, Object> function = new LinkedHashMap<>();
+        function.put("name", name);
+        function.put("arguments", arguments);
+        Map<String, Object> call = new LinkedHashMap<>();
+        if (id != null) {
+            call.put("id", id);
+        }
+        call.put("type", "function");
+        call.put("function", function);
+        return call;
+    }
+
+    /**
      * Sets error information on a span.
      * @param span the span
      * @param error the error
      */
     public void setError(Span span, Throwable error) {
-        setError(span, error, config.isHideErrorDetails());
+        setError(span, error, config.isHideErrorDetails(), true);
     }
 
     /**
-     * Records a failure of a call whose content is recorded: the exception message and stack trace may hold the call's
-     * arguments or result, so any content hide setting (hideInputs, hideOutputs, hideInputMessages, hideOutputMessages)
-     * withholds them, as {@code hideErrorDetails} does, matching the zero-code agent.
+     * Records a failure of a call whose content is recorded, as the zero-code agent does: the type and the message of the exception.
+     * The stack trace is left out, because it repeats the messages of all causes. The message may hold the call's arguments or
+     * result, so it is withheld while {@link #hidesErrorText()}.
      * @param span the span
      * @param error the error
      */
     public void setContentError(Span span, Throwable error) {
-        setError(span, error, config.isHideErrorDetails() || hidesAnyContent());
+        setError(span, error, hidesErrorText(), false);
     }
 
-    private void setError(Span span, Throwable error, boolean hideDetails) {
+    /**
+     * Whether the text of a failed call is withheld: by {@code hideErrorDetails} and by any content hide setting (hideInputs,
+     * hideOutputs, hideInputMessages, hideOutputMessages), as in the zero-code agent.
+     */
+    public boolean hidesErrorText() {
+        return config.isHideErrorDetails() || hidesAnyContent();
+    }
+
+    private void setError(Span span, Throwable error, boolean hideDetails, boolean stackTrace) {
+        if (!span.isRecording()) return;
         span.setAttribute(SemanticConventions.ERROR_TYPE, error.getClass().getName());
         if (hideDetails) {
             span.setStatus(StatusCode.ERROR);
             span.addEvent("exception", Attributes.of(
                 AttributeKey.stringKey("exception.type"), error.getClass().getName()));
         } else {
-            span.setStatus(StatusCode.ERROR, error.getMessage());
-            span.recordException(error);
-            span.setAttribute(SemanticConventions.ERROR_MESSAGE, error.getMessage());
+            String message = CredentialText.replace(error.getMessage());
+            span.setStatus(StatusCode.ERROR, message);
+            if (stackTrace) {
+                ErrorEvents.record(span, error, Attributes.empty());
+            } else {
+                span.addEvent("exception", Attributes.builder().put("exception.type", error.getClass().getName())
+                    .put("exception.message", message).build());
+            }
+            span.setAttribute(SemanticConventions.ERROR_MESSAGE, message);
         }
     }
 
@@ -480,20 +631,194 @@ public class FITracer {
     }
 
     /**
-     * Keeps a prefix of messages, shortening the last content to fit its JSON envelope.
-     * Counts serialized characters (including escaping), never cuts JSON, and never mutates callers.
+     * The messages as JSON within the attribute limit; the hide settings mask their tool calls. Tool calls never cost a message
+     * its place: they get the room that the texts leave. When the texts alone are too large, long ones are cut to one length, so
+     * that the later messages are kept. Counts serialized characters, never cuts JSON, and never mutates callers.
      */
-    private String boundedMessagesJson(List<Map<String, String>> messages) {
+    private String boundedMessagesJson(Span span, List<? extends Map<String, ?>> messages) {
+        List<Map<String, ?>> recorded = new ArrayList<>(messages);
+        if (hidesAnyContent()) {
+            recorded.replaceAll(message -> withToolCalls(message, FITracer::maskedToolCalls));
+        }
+        String whole = wholeJson(recorded);
+        if (whole != null) {
+            return whole;
+        }
+        List<Map<String, ?>> texts = new ArrayList<>(recorded);
+        texts.replaceAll(message -> withToolCalls(message, calls -> null));
+        List<JsonElement> calls = new ArrayList<>();
+        long shortCalls = 0;
+        for (Map<String, ?> message : recorded) {
+            JsonElement tree = message == null || message.get("tool_calls") == null ? null : gson.toJsonTree(message.get("tool_calls"));
+            calls.add(tree);
+            shortCalls += tree == null ? 0 : callsSize(shortened(tree));
+        }
+        TextSizes sizes = new TextSizes(texts);
+        int length = Integer.MAX_VALUE;
+        if (sizes.total(length) > ATTRIBUTE_LIMIT) {
+            // The texts are cut in any case, so the tool calls may have a part of the room.
+            length = sizes.longestThatFits((int) (ATTRIBUTE_LIMIT - Math.min(ATTRIBUTE_LIMIT / 4, shortCalls)));
+            if (length < 0) {
+                length = sizes.longestThatFits(ATTRIBUTE_LIMIT);
+            }
+        }
+        if (length < 0) {
+            if (shortCalls > 0) {
+                span.setAttribute(TOOL_CALLS_TRUNCATED, true);
+            }
+            return firstMessagesJson(texts);
+        }
+        if (fitToolCalls(calls, ATTRIBUTE_LIMIT - sizes.total(length))) {
+            span.setAttribute(TOOL_CALLS_TRUNCATED, true);
+        }
+        List<Map<String, ?>> fitting = new ArrayList<>();
+        for (int i = 0; i < recorded.size(); i++) {
+            JsonElement kept = calls.get(i);
+            Map<String, ?> message = withToolCalls(recorded.get(i), ignored -> kept);
+            if (message != null && message.get("content") instanceof String content && content.length() > length) {
+                Map<String, Object> cut = new LinkedHashMap<>(message);
+                cut.put("content", cutText(content, length));
+                message = cut;
+            }
+            fitting.add(message);
+        }
+        return gson.toJson(fitting);
+    }
+
+    /** The JSON of all messages as they are, or null when it is over the limit. */
+    private String wholeJson(List<Map<String, ?>> messages) {
         StringBuilder json = new StringBuilder("[");
-        for (Map<String, String> message : messages) {
+        for (Map<String, ?> message : messages) {
+            if (message != null && message.get("content") instanceof String content && content.length() > ATTRIBUTE_LIMIT) {
+                return null;
+            }
+            json.append(json.length() > 1 ? "," : "").append(gson.toJson(message));
+            if (json.length() >= ATTRIBUTE_LIMIT) {
+                return null;
+            }
+        }
+        return json.append(']').toString();
+    }
+
+    /** The room that "tool_calls" takes in a message. */
+    private int callsSize(JsonElement calls) {
+        return gson.toJson(calls).length() + ",\"tool_calls\":".length();
+    }
+
+    /**
+     * Cuts the tool calls until they fit: first their long texts, then all but id and name, then the calls themselves. Each step
+     * begins with the oldest message and ends as soon as the rest fits.
+     * @return true when something was cut
+     */
+    private boolean fitToolCalls(List<JsonElement> calls, long room) {
+        int[] sizes = new int[calls.size()];
+        long total = 0;
+        for (int i = 0; i < sizes.length; i++) {
+            sizes[i] = calls.get(i) == null ? 0 : callsSize(calls.get(i));
+            total += sizes[i];
+        }
+        boolean cut = false;
+        for (UnaryOperator<JsonElement> step : List.<UnaryOperator<JsonElement>>of(FITracer::shortened, FITracer::namesOnly, dropped -> null)) {
+            for (int i = 0; i < sizes.length && total > room; i++) {
+                if (calls.get(i) == null) {
+                    continue;
+                }
+                JsonElement smaller = step.apply(calls.get(i));
+                int size = smaller == null ? 0 : callsSize(smaller);
+                if (size < sizes[i]) {
+                    total += size - sizes[i];
+                    calls.set(i, smaller);
+                    sizes[i] = size;
+                    cut = true;
+                }
+            }
+        }
+        return cut;
+    }
+
+    /** The calls with their id, type and name only. */
+    private static JsonElement namesOnly(JsonElement value) {
+        if (value.isJsonArray()) {
+            JsonArray result = new JsonArray();
+            value.getAsJsonArray().forEach(call -> result.add(namesOnly(call)));
+            return result;
+        }
+        if (!value.isJsonObject()) {
+            return new JsonPrimitive(TRUNCATION_MARKER);
+        }
+        JsonObject result = new JsonObject();
+        for (Map.Entry<String, JsonElement> field : value.getAsJsonObject().entrySet()) {
+            if (READABLE_IN_A_CALL.contains(field.getKey()) && !field.getValue().isJsonArray() && !field.getValue().isJsonObject()) {
+                result.add(field.getKey(), field.getValue());
+            } else if (DETAILS_OF_A_CALL.contains(field.getKey()) && field.getValue().isJsonObject()) {
+                result.add(field.getKey(), namesOnly(field.getValue()));
+            }
+        }
+        return result;
+    }
+
+    private static String cutText(String text, int length) {
+        return text.length() <= length + TRUNCATION_MARKER.length() ? text : prefix(text, length) + TRUNCATION_MARKER;
+    }
+
+    /** The JSON size of a list of messages when every text is cut to a given length. */
+    private final class TextSizes {
+        private final List<String> contents = new ArrayList<>();
+        private long rest = 1; // the brackets and commas, and everything but the texts
+
+        TextSizes(List<Map<String, ?>> messages) {
+            for (Map<String, ?> message : messages) {
+                if (message != null && message.get("content") instanceof String content) {
+                    Map<String, Object> envelope = new LinkedHashMap<>(message);
+                    envelope.put("content", "");
+                    rest += gson.toJson(envelope).length() - 1; // without the two quotes, with a comma
+                    contents.add(content);
+                } else {
+                    rest += gson.toJson(message).length() + 1;
+                }
+            }
+        }
+
+        long total(int length) {
+            long total = rest;
+            for (String content : contents) {
+                String cut = length > ATTRIBUTE_LIMIT ? content : cutText(content, length);
+                total += cut.length() > 2 * ATTRIBUTE_LIMIT ? cut.length() : gson.toJson(cut).length();
+            }
+            return total;
+        }
+
+        /** The longest text length with which the list fits, or -1 when texts of {@link #SHORTEST_TEXT} are too long. */
+        int longestThatFits(int limit) {
+            if (total(SHORTEST_TEXT) > limit) {
+                return -1;
+            }
+            int low = SHORTEST_TEXT;
+            int high = ATTRIBUTE_LIMIT;
+            while (low < high) {
+                int mid = low + (high - low + 1) / 2;
+                if (total(mid) <= limit) {
+                    low = mid;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            return low;
+        }
+    }
+
+    /** Keeps the first messages, shortening the last content to fit its JSON envelope. */
+    private String firstMessagesJson(List<? extends Map<String, ?>> messages) {
+        StringBuilder json = new StringBuilder("[");
+        for (Map<String, ?> message : messages) {
             int separator = json.length() > 1 ? 1 : 0;
             int budget = ATTRIBUTE_LIMIT - json.length() - separator - 1; // closing bracket
             String encoded = gson.toJson(message);
             boolean truncated = encoded.length() > budget;
             if (truncated) {
-                if (message == null || message.get("content") == null) break;
-                Map<String, String> bounded = new LinkedHashMap<>(message);
-                String content = message.get("content");
+                if (message == null || !(message.get("content") instanceof String)) break;
+                Map<String, Object> bounded = new LinkedHashMap<>(message);
+                String content = (String) message.get("content");
                 bounded.put("content", TRUNCATION_MARKER);
                 encoded = gson.toJson(bounded);
                 if (encoded.length() > budget) break; // even the envelope cannot fit

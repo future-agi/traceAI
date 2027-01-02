@@ -19,6 +19,7 @@ from typing import List, Optional, Sequence, Tuple
 
 from fi_instrumentation.auto import _manager
 from fi_instrumentation.auto._config import CONFIG_TEMPLATE, DEFAULT_CONFIG_FILE, AutoConfig, ConfigError, resolve
+from fi_instrumentation.auto._omega import validate_omega_settings
 
 SITECUSTOMIZE_DIR = Path(__file__).resolve().parent / "_sitecustomize"
 # Windows has no exec: os.execve starts a new process and ends this one, so the shell would
@@ -27,29 +28,43 @@ _WINDOWS = os.name == "nt"
 COMMANDS = ("run", "doctor", "bootstrap", "init-config", "validate")
 NOT_TRACED_HINT = ("Libraries marked missing_instrumentor are not traced yet: this version traces a library only "
                    "through its traceAI package. Run `fi-instrument bootstrap --install`, then restart the app.")
+# What each destination needs, what to check when it refuses the keys, and where its address comes from.
+_DESTINATION_VARIABLES = {
+    "futureagi": ("FI_API_KEY and FI_SECRET_KEY", "FI_API_KEY/FI_SECRET_KEY and FI_BASE_URL/FI_TRACES_URL", "FI_TRACES_URL / FI_BASE_URL"),
+    "omega": ("OMEGA_OTLP_ENDPOINT and OMEGA_OTLP_TOKEN", "OMEGA_OTLP_TOKEN and OMEGA_OTLP_ENDPOINT", "OMEGA_OTLP_ENDPOINT"),
+}
+
+
+def _destination(settings: AutoConfig) -> Tuple[str, dict]:
+    """The address and the headers of the selected destination, checked without a request.
+
+    Raises:
+        ConfigError: the address cannot be read or is not allowed, or a header cannot be sent.
+    """
+    endpoint = settings.export_endpoint()
+    if settings.destination != "omega":
+        return endpoint, {}
+    headers = validate_omega_settings(settings)[1]
+    try:
+        "".join(headers.values()).encode("latin-1")
+    except UnicodeEncodeError:
+        raise ConfigError("omega_token / OMEGA_OTLP_TOKEN has a character that a request header cannot carry") from None
+    return endpoint, headers
 
 
 _BARE_PYTHON_NAMES = frozenset({"python", "python.exe", "python3", "python3.exe"})
 
 
-def _resolve_program(name: str, env: dict) -> str:
-    """Resolve the program to launch, preferring the active venv interpreter for bare ``python``."""
-    has_sep = "/" in name or "\\" in name
-    if not has_sep and name.lower() in _BARE_PYTHON_NAMES:
-        venv = env.get("VIRTUAL_ENV")
-        if venv:
-            candidates = (
-                [Path(venv) / "Scripts" / "python.exe"]
-                if _WINDOWS
-                else [Path(venv) / "bin" / name, Path(venv) / "bin" / "python"]
-            )
-            for candidate in candidates:
-                if candidate.is_file():
-                    return str(candidate)
-        if sys.executable and (sys.prefix != sys.base_prefix or (Path(sys.prefix) / "pyvenv.cfg").is_file()):
-            if Path(sys.executable).is_file():
-                return sys.executable
-    return shutil.which(name, path=env.get("PATH")) or name
+def _venv_python(name: str, env: dict) -> Optional[str]:
+    """The interpreter of the active virtual environment, for a bare ``python`` that is not on PATH."""
+    venv = env.get("VIRTUAL_ENV")
+    if not venv or name.lower() not in _BARE_PYTHON_NAMES:
+        return None
+    folder = Path(venv) / ("Scripts" if _WINDOWS else "bin")
+    for candidate in ([folder / "python.exe"] if _WINDOWS else [folder / name, folder / "python"]):
+        if candidate.is_file():
+            return str(candidate)
+    return None
 
 
 def _run(argv: Sequence[str]) -> int:
@@ -62,11 +77,15 @@ def _run(argv: Sequence[str]) -> int:
     paths = [str(SITECUSTOMIZE_DIR)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
     env["PYTHONPATH"] = os.pathsep.join(paths)
     env["FI_AUTO_INSTRUMENT"] = "true"
-    program = _resolve_program(argv[0], env)
+    # The program the shell would start for this name.
+    program, command = shutil.which(argv[0]), list(argv)
+    if program is None and (program := _venv_python(argv[0], env)):
+        command[0] = program  # Python finds its environment from the path it is started with.
+    program = program or argv[0]
     try:
         if _WINDOWS:
             return _wait_for([program, *argv[1:]], env)
-        os.execve(program, list(argv), env)
+        os.execve(program, command, env)
     except OSError as error:
         print(f"fi-instrument: cannot run {argv[0]}: {error}", file=sys.stderr)
         return 127
@@ -95,20 +114,25 @@ def _wait_for(command: List[str], env: dict) -> int:
 
 
 def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, str]:
-    """Send an empty OTLP export with the configured keys and report whether it was accepted."""
+    """Send an empty OTLP export to the selected destination and report whether it was accepted."""
     import requests
     from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY, attach, detach, set_value
 
-    from fi_instrumentation.otel import _guard_future_agi_request, _normalized_endpoint, _post_with_keys
+    from fi_instrumentation.otel import _guard_future_agi_request, _post_with_keys
 
-    if not settings.has_credentials:
-        return False, settings.export_off or "FI_API_KEY and FI_SECRET_KEY are not set"
-    _, endpoint = _normalized_endpoint((getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
-    keys = (
-        {"X-Api-Key": settings.api_key or "", "X-Secret-Key": settings.secret_key or ""}
-        if _guard_future_agi_request(endpoint, named=True, base=(getattr(settings, "collector_base_url", None) or getattr(settings, "traces_url", None) or settings.base_url))
-        else {}
-    )
+    needed, credentials, addresses = _DESTINATION_VARIABLES[settings.destination]
+    if not settings.has_export_route:
+        return False, settings.export_off or f"{needed} are not set"
+    try:
+        endpoint, keys = _destination(settings)
+    except ConfigError as error:
+        return False, str(error)
+    if settings.destination != "omega":
+        keys = (
+            {"X-Api-Key": settings.api_key or "", "X-Secret-Key": settings.secret_key or ""}
+            if _guard_future_agi_request(endpoint, named=True, base=settings.collector_base_url)
+            else {}
+        )
     token = attach(set_value(_SUPPRESS_INSTRUMENTATION_KEY, True))
     try:
         response = _post_with_keys(
@@ -126,12 +150,22 @@ def check_collector(settings: AutoConfig, timeout: float = 5.0) -> Tuple[bool, s
     if code in (401, 403):
         from urllib.parse import urlparse as _urlparse
         _host = _urlparse(endpoint).netloc or endpoint
-        return False, f"{endpoint} (host {_host}) rejected the keys (HTTP {code}); check FI_API_KEY/FI_SECRET_KEY and FI_BASE_URL/FI_TRACES_URL"
+        return False, f"{endpoint} (host {_host}) rejected the keys (HTTP {code}); check {credentials}"
     if code == 404 or code >= 500:
-        return False, f"{endpoint} answered HTTP {code}; check FI_TRACES_URL / FI_BASE_URL"
+        return False, f"{endpoint} answered HTTP {code}; check {addresses}"
     if code >= 400:
         return True, f"{endpoint} is reachable and did not reject the keys (HTTP {code} for an empty export)"
     return True, f"{endpoint} accepted a test export (HTTP {code})"
+
+
+def _grpc_note(settings: AutoConfig) -> Optional[str]:
+    """Why gRPC export would send nothing with these addresses. The agent's default HTTP export is not affected."""
+    from fi_instrumentation.settings import grpc_endpoint_beside, grpc_off_message, other_host
+
+    addresses = (settings.base_url, settings.collector_base_url)
+    if settings.destination != "futureagi" or grpc_endpoint_beside(*addresses) is not None:
+        return None
+    return grpc_off_message(other_host(*addresses) or "")
 
 
 def _doctor(args: argparse.Namespace) -> int:
@@ -146,6 +180,7 @@ def _doctor(args: argparse.Namespace) -> int:
         print(json.dumps({
             "config": settings.masked(),
             "integrations": [s.as_dict() for s in statuses],
+            "grpc": _grpc_note(settings),
             "collector": None if collector is None else {"ok": collector[0], "detail": collector[1]},
         }, indent=2, default=str))
         return 0 if collector is None or collector[0] else 1
@@ -157,12 +192,15 @@ def _doctor(args: argparse.Namespace) -> int:
     if any(s.status == _manager.MISSING_INSTRUMENTOR for s in statuses):
         print()
         print(NOT_TRACED_HINT)
+    if note := _grpc_note(settings):
+        print()
+        print(f"Note: {note}")
     if collector is not None:
         print()
         print(("Collector: OK, " if collector[0] else "Collector: PROBLEM, ") + collector[1])
-    if not settings.has_credentials:
+    if not settings.has_export_route:
         print()
-        print(settings.export_off or "Set FI_API_KEY and FI_SECRET_KEY to start exporting traces.")
+        print(settings.export_off or f"Set {_DESTINATION_VARIABLES[settings.destination][0]} to start exporting traces.")
     return 0 if collector is None or collector[0] else 1
 
 
@@ -234,7 +272,12 @@ def _init_config(args: argparse.Namespace) -> int:
         print(f"{path} already exists; pass --force to overwrite it.")
         return 1
     project = args.project or Path.cwd().name
-    path.write_text(CONFIG_TEMPLATE.format(project_name=project), encoding="utf-8")
+    # The template holds the quotes; the reader takes JSON string escapes and splits the file
+    # at every Unicode line separator.
+    escaped = json.dumps(project, ensure_ascii=False)[1:-1]
+    for separator in ("\x85", "\u2028", "\u2029"):
+        escaped = escaped.replace(separator, f"\\u{ord(separator):04x}")
+    path.write_text(CONFIG_TEMPLATE.format(project_name=escaped), encoding="utf-8")
     print(f"Wrote {path}. Set FI_API_KEY and FI_SECRET_KEY in the environment, then run: fi-instrument python app.py")
     return 0
 
@@ -245,12 +288,23 @@ def _validate(args: argparse.Namespace) -> int:
     except ConfigError as error:
         print(f"Invalid: {error}")
         return 1
+    if note := _grpc_note(settings):
+        print(f"Note: {note}")
     if args.offline:
         if settings.export_off:
             print(f"Invalid: {settings.export_off}")
             return 1
-        print("Configuration is valid." if settings.has_credentials else "Configuration is valid; keys are not set.")
-        return 0 if settings.has_credentials else 1
+        if not settings.has_export_route:
+            missing = "keys" if settings.destination == "futureagi" else _DESTINATION_VARIABLES[settings.destination][0]
+            print(f"Configuration is valid; {missing} are not set.")
+            return 1
+        try:
+            _destination(settings)
+        except ConfigError as error:
+            print(f"Invalid: {error}")
+            return 1
+        print("Configuration is valid.")
+        return 0
     ok, detail = check_collector(settings)
     print(("Valid: " if ok else "Invalid: ") + detail)
     return 0 if ok else 1

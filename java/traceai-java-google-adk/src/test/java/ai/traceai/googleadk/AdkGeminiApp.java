@@ -21,7 +21,8 @@ import java.util.List;
  * client ({@code com.google.adk.models.Gemini}, built on google-genai), pointed at a local stub through
  * {@code HttpOptions.baseUrl}.
  *
- * <p>Arguments (the same positions as AdkApp, the last two unused): mode ("plain" or "sdk"), the stub's base URL, the prompt.
+ * <p>Arguments (the same positions as AdkApp, the fourth unused): mode ("plain" or "sdk"), the stub's base URL, the prompt, and as the fifth
+ * the scenario: "refused" expects the model call to fail.
  */
 public class AdkGeminiApp {
     /** ADK's own Gemini client, unchanged. */
@@ -40,8 +41,13 @@ public class AdkGeminiApp {
             .tools(FunctionTool.create(AdkApp.class, "weather")).build();
         InMemoryRunner runner = new InMemoryRunner(agent);
         var session = runner.sessionService().createSession(runner.appName(), "user-1").blockingGet();
-        List<Event> events = runner.runAsync("user-1", session.id(), Content.fromParts(Part.fromText(prompt))).toList().blockingGet();
-        System.out.println("EVENTS " + events.size());
+        try {
+            List<Event> events = runner.runAsync("user-1", session.id(), Content.fromParts(Part.fromText(prompt))).toList().blockingGet();
+            System.out.println("EVENTS " + events.size());
+        } catch (RuntimeException error) {
+            if (args.length < 5 || !args[4].equals("refused")) throw error;
+            System.out.println("REFUSED=" + error);
+        }
         AdkApp.printAndFinish(own);
         // google-genai's OkHttp dispatcher threads are not daemons and would keep the JVM up for a minute.
         System.exit(0);

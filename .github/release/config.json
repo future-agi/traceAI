@@ -3,9 +3,14 @@
   "skip": {
     "traceai": "the PyPI name traceai belongs to another publisher; the package has no registry name yet",
     "futureagi-hermes-plugin": "Hermes plugin dependency manifest, explicitly not a buildable distribution",
+    "traceAI-DSPy": "its next release waits for its own review",
     "traceAI-agentspec": "its first release waits for its own review",
+    "@traceai/opencode-plugin": "waits for a dependency update in @opencode/plugin",
+    "@traceai/agents": "installs @traceai/opencode-plugin and waits for the same update",
     "nuget:fi-instrumentation-otel": "the C# privacy changes wait for their own review",
     "nuget:TraceAI.AutoInstrumentation": "the C# privacy changes wait for their own review",
+    "@traceai/vercel": "waits for its move to OpenTelemetry SDK 2",
+    "@traceai/mastra": "installs @traceai/vercel and waits for the same move",
     "ruby:traceai-auto": "the Ruby masking changes wait for their own review",
     "ruby:traceai-roast": "the Ruby masking changes wait for their own review"
   },
@@ -42,7 +47,8 @@
     "traceAI-promptflow",
     "traceAI-google-generativeai",
     "traceAI-elasticsearch",
-    "traceai-harbor"
+    "traceai-harbor",
+    "traceAI-grafi"
   ],
   "_hold_artifacts_comment": "Reactor modules that the Java release builds and tests but does not deploy, with the reason. A held module's release profile sets skipPublishing, and the release plan leaves it out of the Central check, so the rest of the reactor still releases. To publish one, remove its entry here and its skipPublishing setting.",
   "hold_artifacts": {}

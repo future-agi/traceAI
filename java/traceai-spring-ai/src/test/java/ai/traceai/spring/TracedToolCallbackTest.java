@@ -164,6 +164,22 @@ class TracedToolCallbackTest {
     }
 
     @Test
+    void aFailureIsRecordedWithoutTheStackTraceAndItsCauses() {
+        try (SpanTestSupport support = new SpanTestSupport()) {
+            ToolCallback traced = new TracedToolCallback(callback((in, ctx) -> {
+                throw new IllegalStateException("no order 7", new RuntimeException("private-cause"));
+            }), support.tracer);
+            assertThatThrownBy(() -> traced.call("{}")).hasMessage("no order 7");
+            SpanData data = support.single();
+            assertThat(data.getStatus().getDescription()).isEqualTo("no order 7");
+            assertThat(attr(data, "error.message")).isEqualTo("no order 7");
+            assertThat(data.getEvents().get(0).getAttributes().asMap()).isEqualTo(Map.of(
+                AttributeKey.stringKey("exception.type"), IllegalStateException.class.getName(), AttributeKey.stringKey("exception.message"), "no order 7"));
+            assertThat(exports(data, "private-cause")).isFalse();
+        }
+    }
+
+    @Test
     void hideErrorDetailsKeepsTheExceptionMessageOut() {
         try (SpanTestSupport support = new SpanTestSupport(TraceConfig.builder().hideErrorDetails(true).build())) {
             ToolCallback traced = new TracedToolCallback(callback((in, ctx) -> {

@@ -157,10 +157,20 @@ func truncate(s string) string {
 // random pieces it feeds near-misses of a valid token: one character replaced
 // by a non-run character, a dot removed or added, runs mixing '.', '-' and '_',
 // and a non-ASCII letter next to eyJ. The word boundary is the shared reference's (Python 3 re, Unicode: a non-ASCII letter is
-// a word character), not Go's ASCII \b, so the plain regex's candidates are kept only where that boundary holds.
+// a word character), not Go's ASCII \b, so the plain regex's candidates are kept only where that boundary holds. While the text
+// rule is off, the reference is the plain regex itself.
 func TestValueShapesJWTDifferentialAgainstUnboundedReference(t *testing.T) {
 	plain := regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`)
-	ref := unicodeBoundaryRegexp{plain}
+	t.Run("text rule off", func(t *testing.T) { jwtDifferential(t, plain) })
+	t.Run("text rule on", func(t *testing.T) {
+		textRuleOn(t)
+		jwtDifferential(t, unicodeBoundaryRegexp{plain})
+	})
+}
+
+func jwtDifferential(t *testing.T, ref interface {
+	ReplaceAllLiteralString(in, with string) string
+}) {
 	pieces := []string{"eyJ", "eyJaaaaaaaa", "aaaaaaaa", ".", "-", "_", " ", "x", "\u00e9", "\u00e9eyJ", "eyJ-", "a.", ".a", "..", "eyJ.eyJ-"}
 	rng := rand.New(rand.NewSource(20260721))
 	hits, rounds := 0, 0

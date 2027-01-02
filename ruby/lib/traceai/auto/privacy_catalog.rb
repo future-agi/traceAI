@@ -217,6 +217,8 @@ module TraceAI
           [test['offset'], bytes, [test.fetch('mask', 'ff' * bytes.length)].pack('H*').bytes.freeze].freeze
         end.freeze
       end.freeze
+      # Per signature, how many characters of the original value (CR/LF included) it needs.
+      MAGIC_MIN_CHARS = MEDIA['magic'].map { |rule| rule.fetch('min_chars', 0) }.freeze
       BASE64 = Regexp.new('\\A[' + Regexp.escape(MEDIA['base64_alphabet']) + ']+\\z')
       OMISSION = /\A<omitted: (?:[0-9]+ base64 chars|media|data URI)>\z/
       # The whitespace of the spec's patterns (Python's str.isspace, which `\s` reads there): U+0009-U+000D, U+001C-U+0020,
@@ -354,8 +356,8 @@ module TraceAI
         # no base64, and the unused low bits of the last character are not checked.
         return false if prefix.length % 4 == 1
         decoded = (prefix + '=' * ((-prefix.length) % 4)).unpack1('m').bytes.first(count)
-        MAGIC.any? do |tests|
-          tests.all? do |offset, expected, masks|
+        MAGIC.each_with_index.any? do |tests, rule|
+          value.length >= MAGIC_MIN_CHARS[rule] && tests.all? do |offset, expected, masks|
             expected.each_with_index.all? do |byte, index|
               actual = decoded[offset + index]
               actual && (actual & masks[index]) == (byte & masks[index])

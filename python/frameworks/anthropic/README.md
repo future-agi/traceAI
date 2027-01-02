@@ -18,9 +18,9 @@ Set up your environment variables to authenticate with FutureAGI
 ```python
 import os
 
-os.environ["FI_API_KEY"] = FI_API_KEY
-os.environ["FI_SECRET_KEY"] = FI_SECRET_KEY
-os.environ["ANTHROPIC_API_KEY"] = ANTHROPIC_API_KEY
+os.environ["FI_API_KEY"] = "your-future-agi-api-key"
+os.environ["FI_SECRET_KEY"] = "your-future-agi-secret-key"
+os.environ["ANTHROPIC_API_KEY"] = "your-anthropic-api-key"
 ```
 
 ## Quickstart
@@ -51,17 +51,21 @@ AnthropicInstrumentor().instrument(tracer_provider=trace_provider)
 Anthropic SDK 1.14.0 and later can trace Messages calls themselves. To send those spans to Future AGI without this instrumentor, pass the provider to the client:
 
 ```python
+import anthropic
+
 client = anthropic.Anthropic(open_telemetry={"tracer_provider": trace_provider})
 ```
 
 The SDK's spans include model, timing and token usage, and include prompts and responses only with `"traces": {"content_mode": "content"}`. `TraceConfig`, `FI_HIDE_*` settings and the `using_session` / `using_attributes` context (session, user, metadata, tags) don't apply to them.
 
-When `AnthropicInstrumentor` is installed and the SDK's spans would reach the same tracer provider (because you pass it to the client, or because it is the global provider), the instrumentor records `messages.create` (sync and async) and sync `messages.count_tokens` calls itself and turns the SDK's span off for each of those calls, so each call is recorded once with the Future AGI context and privacy controls. Your client keeps its own `open_telemetry` option. To skip this per-call step, create the client with `open_telemetry=False`. `messages.stream()` and async `messages.count_tokens` are not wrapped by the instrumentor, so they keep the SDK's span.
+When `AnthropicInstrumentor` is installed and the SDK's spans would reach the same tracer provider (because you pass it to the client, or because it is the global provider), the instrumentor records `messages.create`, `messages.stream` and `messages.parse` (sync and async) and sync `messages.count_tokens` calls itself and turns the SDK's span off for each of those calls, so each call is recorded once with the Future AGI context and privacy controls. The instrumentor's span does not have everything the SDK's span has: the stop reason, the request and response IDs, the time to first chunk and the HTTP attributes are only in the SDK's span. Your client keeps its own `open_telemetry` option. To skip this per-call step, create the client with `open_telemetry=False`. Async `messages.count_tokens` is not wrapped by the instrumentor, so it keeps the SDK's span.
 
 ### Create Anthropic Components
 Set up your Anthropic client with built-in observability.
 
 ```python
+import anthropic
+
 client = anthropic.Anthropic()
 
 response = client.messages.create(

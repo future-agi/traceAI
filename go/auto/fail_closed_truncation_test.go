@@ -52,6 +52,7 @@ func TestEscapedPairDoesNotBypassSDKTruncation(t *testing.T) {
 }
 
 func TestExportSweepsOnlyAfterMediaAndRestoredValueCap(t *testing.T) {
+	t.Cleanup(wire.SetTextRule(true))
 	eq := "\\" + "u003d"
 	key := strings.Repeat("z", 140) + eq + ".audio"
 	const note = "call notes for Tuesday"
@@ -84,6 +85,7 @@ func TestExportSweepsOnlyAfterMediaAndRestoredValueCap(t *testing.T) {
 // The export sweep traverses native OTel containers as containers, not as
 // reserialized JSON. Distinct keys that now coincide must lose both values.
 func TestEmitNestedAttributeCollisions(t *testing.T) {
+	t.Cleanup(wire.SetTextRule(true))
 	prefix := "token" + "\\" + "u003d"
 	fields := []attribute.KeyValue{
 		attribute.String(prefix+"one", "first"),
@@ -111,6 +113,7 @@ func TestEmitNestedAttributeCollisions(t *testing.T) {
 }
 
 func TestExportStateValidatesBeforeAndAfterEmit(t *testing.T) {
+	t.Cleanup(wire.SetTextRule(true))
 	prefix := "token" + "\\" + "u003d"
 	// The BASE pair rule grows five literal pairs past the W3C limit. A
 	// premature sweep could shorten this member enough for Insert to accept.

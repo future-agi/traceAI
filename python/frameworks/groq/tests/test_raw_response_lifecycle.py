@@ -1,6 +1,7 @@
 """Native response APIs against synthetic HTTP, with no provider credentials."""
 
 import asyncio
+import gc
 from contextlib import asynccontextmanager, contextmanager
 
 import pytest
@@ -143,6 +144,15 @@ async def test_raw_response_stream_lifecycle(asynchronous, api, consume):
             assert span.attributes["gen_ai.response.model"] == "synthetic-model"
         assert response.is_closed
         assert body.closes == 1
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_unread_raw_response_ends_its_span_when_it_is_dropped(stream):
+    with instrumented() as (memory, _), sync_client(SyncBody()) as client:
+        client.chat.completions.with_raw_response.create(**{**PARAMS, "stream": stream})
+        gc.collect()
+        attributes = single_span(memory).attributes
+    assert ("groq.stream.incomplete" in attributes) is stream
 
 
 @pytest.mark.asyncio

@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 from fi_instrumentation import safe_json_dumps
 from opentelemetry import trace as trace_api
@@ -114,6 +114,18 @@ class _ChatAccumulator:
         return {**self._metadata, "choices": choices}
 
 
+def _with_readable_output(attributes: Iterable[Tuple[str, Any]]) -> Iterator[Tuple[str, Any]]:
+    """The text of a stream as ``output.value``, or the whole response when it has no text."""
+    output = None
+    for key, value in attributes:
+        if key == "output.value":
+            output = output or value  # the extractors give the text before the response
+        else:
+            yield key, value
+    if output:
+        yield "output.value", output
+
+
 class _StreamState:
     def __init__(
         self,
@@ -211,7 +223,7 @@ class _StreamState:
                 status=status,
                 with_span=self.span,
                 attributes=iter(attributes),
-                extra_attributes=extra_attributes,
+                extra_attributes=_with_readable_output(extra_attributes),
             )
         except Exception:
             logger.debug("Could not finalize Hugging Face stream", exc_info=True)

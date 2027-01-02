@@ -457,6 +457,29 @@ def test_http_strict_mode_and_option_precedence(site, monkeypatch, sent):
     HTTP_SITES[site](allow_insecure_http=True)
 
 
+SWITCHED_ON = [True, 1, "1", "true", "True", " TRUE ", "yes", "on"]
+NOT_SWITCHED_ON = [False, None, 0, "0", "false", "no", "off", "", " ", 2, "maybe"]
+
+
+@pytest.mark.parametrize("site", [*HTTP_SITES, "grpc"])
+@pytest.mark.parametrize("option", SWITCHED_ON, ids=repr)
+def test_the_option_is_on_for(site, option, monkeypatch, sent):
+    monkeypatch.setenv("FI_BASE_URL", "http://collector.example:4318")
+    monkeypatch.setenv("FI_GRPC_URL", "http://collector.example:4317")
+    {**HTTP_SITES, "grpc": _grpc}[site](allow_insecure_http=option)
+
+
+@pytest.mark.parametrize("site", [*HTTP_SITES, "grpc"])
+@pytest.mark.parametrize("option", NOT_SWITCHED_ON, ids=repr)
+def test_the_option_is_not_on_for(site, option, monkeypatch, sent):
+    monkeypatch.setenv("FI_BASE_URL", "http://collector.example:4318")
+    monkeypatch.setenv("FI_GRPC_URL", "http://collector.example:4317")
+    with pytest.raises(otel.UnsupportedFutureAGIEndpointError) as raised:
+        {**HTTP_SITES, "grpc": _grpc}[site](allow_insecure_http=option)
+    assert raised.value.code == "insecure_self_hosted_target"
+    assert sent == []
+
+
 def test_http_warning_names_only_origin_and_reason(monkeypatch, caplog):
     monkeypatch.setenv(
         "FI_BASE_URL", "http://collector:4318/private/path?token=synthetic-query"

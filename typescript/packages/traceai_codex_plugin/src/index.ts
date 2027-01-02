@@ -5,6 +5,7 @@ import { join, dirname, delimiter, isAbsolute, relative } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import {
+  compatiblePlugin,
   ensurePrivateDirectory,
   safeParents,
   writeProtected,
@@ -234,7 +235,7 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   const registered =
     items.length === 1 &&
     items[0].enabled === true &&
-    items[0].version === VERSION;
+    compatiblePlugin(items[0].version, VERSION);
   if (!registered)
     return {
       registered: false,
@@ -256,6 +257,7 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
   );
   return {
     registered: true,
+    pluginVersion: items[0].version,
     hostVersion: detected.version,
     trust: reviewed ? "confirmed" : "required",
     detail: reviewed
@@ -263,6 +265,9 @@ async function inspect(context: AdapterContext): Promise<AdapterInspection> {
         ? gap.code
         : "HOOKS_REVIEWED"
       : "Open Codex /hooks and review Future AGI definitions. Installation never grants trust.",
+    recovery: reviewed
+      ? undefined
+      : "Open Codex, run /hooks and approve the futureagi-tracing hooks.",
   };
 }
 async function immutableFile(path: string, bytes: Buffer): Promise<void> {
@@ -294,6 +299,9 @@ export const codexAdapter: CoreAdapter = {
   id: "codex",
   version: VERSION,
   requiresWorker: false,
+  diagnostics: {
+    CODEX_VERSION_NOT_QUALIFIED: "Use Codex 0.167 or later on the 0.x line.",
+  },
   async detect() {
     if (process.platform === "win32")
       return { supported: false, reason: "WINDOWS_ACL_UNSUPPORTED" };
@@ -313,6 +321,13 @@ export const codexAdapter: CoreAdapter = {
     }
   },
   async install(context) {
+    // Setup keeps an installed plugin that still works, so Codex asks for no new review.
+    const before = await inspect(context).catch(() => undefined);
+    return before?.registered && before.pluginVersion !== VERSION
+      ? before
+      : codexAdapter.update!(context);
+  },
+  async update(context) {
     const detected = await this.detect(context);
     if (!detected.supported)
       return {

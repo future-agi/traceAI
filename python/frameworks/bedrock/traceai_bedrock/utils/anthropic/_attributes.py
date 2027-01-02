@@ -33,6 +33,7 @@ from fi_instrumentation.fi_types import (
     FiSpanKindValues,
     SpanAttributes,
 )
+from traceai_bedrock.utils._long_conversation import set_answer_attributes, set_request_attributes
 
 
 def _get_input_messages(content: Any) -> List[Message]:
@@ -271,11 +272,12 @@ def get_llm_output_attributes(response_body: Dict[str, Any]) -> Dict[str, Any]:
         - General output attributes
     """
     output_messages = _get_output_messages(response_body)
+    # The tokens first: a span that is nearly full may not take all of these.
     return {
-        **get_llm_output_message_attributes(output_messages),
-        **get_output_attributes(response_body),
-        **get_llm_model_name_attributes(response_body.get("model")),
         **dict(_get_llm_token_counts(response_body.get("usage") or {})),
+        **get_llm_model_name_attributes(response_body.get("model")),
+        **get_output_attributes(response_body),
+        **get_llm_output_message_attributes(output_messages),
     }
 
 
@@ -291,7 +293,10 @@ def set_input_attributes(span: Span, request_body: Dict[str, Any], model_id: str
         request_body: The complete request body sent to the Anthropic model
         model_id: The Bedrock model identifier
     """
-    span.set_attributes(get_llm_input_attributes(request_body, model_id))
+    attributes = get_llm_input_attributes(request_body, model_id)
+    message_prefix = f"{SpanAttributes.GEN_AI_INPUT_MESSAGES}."
+    messages = [item for item in attributes.items() if item[0].startswith(message_prefix)]
+    set_request_attributes(span, messages, {key: attributes[key] for key in attributes if not key.startswith(message_prefix)})
 
 
 def set_response_attributes(span: Span, response_body: Dict[str, Any]) -> None:
@@ -305,7 +310,17 @@ def set_response_attributes(span: Span, response_body: Dict[str, Any]) -> None:
         span: The OpenTelemetry span to set attributes on
         response_body: The complete response body from the Anthropic model
     """
-    span.set_attributes(get_llm_output_attributes(response_body))
+    message_prefix = f"{SpanAttributes.GEN_AI_OUTPUT_MESSAGES}."
+    summary: Dict[str, Any] = {}
+    messages: Dict[str, Dict[str, Any]] = {}
+    for key, value in get_llm_output_attributes(response_body).items():
+        if key.startswith(message_prefix):
+            # One message for each text or tool call of the answer.
+            messages.setdefault(key[len(message_prefix):].split(".", 1)[0], {})[key] = value
+        else:
+            summary[key] = value
+    span.set_attributes(summary)
+    set_answer_attributes(span, messages.values())
 
 
 # Token count attribute constants for convenience

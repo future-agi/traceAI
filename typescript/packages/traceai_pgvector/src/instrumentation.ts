@@ -2,7 +2,6 @@ import {
   InstrumentationBase,
   InstrumentationConfig,
   InstrumentationNodeModuleDefinition,
-  isWrapped,
 } from "@opentelemetry/instrumentation";
 import { context, trace, SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import { FITracer, generateTraceConfig, TraceConfigOptions } from "@traceai/fi-core";
@@ -97,11 +96,7 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
   private patch(moduleExports: any) {
     const prototype = (moduleExports.Client ?? moduleExports.default?.Client)?.prototype as QueryPrototype | undefined;
     if (!prototype || typeof prototype.query !== "function" || owners.has(prototype)) return moduleExports;
-    // Do not stack with a separately enabled OTel pg instrumentor.
-    if (isWrapped(prototype.query)) {
-      this._diag.warn("pg.Client.query is already instrumented; use only one pg instrumentation.");
-      return moduleExports;
-    }
+    // Another pg instrumentation may be active too: each records its own span.
     const original = prototype.query;
     const instrumentation = this;
     const wrapper: QueryFunction = function (...args) {
@@ -132,7 +127,38 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
     patched.delete(prototype);
   }
 
-  private wrapQuery(receiver: any, original: QueryFunction, args: any[]): any {
+  private warn(message: string, error: unknown): void {
+    try { this._diag.warn(message, error); } catch { /* The logger belongs to the application and can throw. */ }
+  }
+
+  /** Sends the query once, whatever happens to its span. */
+  private wrapQuery(receiver: any, original: QueryFunction, given: any[]): any {
+    let observed: ReturnType<PgVectorInstrumentation["observe"]>;
+    try {
+      observed = this.observe(receiver, given);
+    } catch (error) {
+      this.warn("A query is not traced", error);
+    }
+    if (!observed) return original.apply(receiver, given);
+    const { args, parent, span, finish, returnsPromise } = observed;
+    try {
+      const result = context.with(trace.setSpan(parent, span), () => original.apply(receiver, args));
+      if (returnsPromise && result && typeof result.then === "function") {
+        return result.then(
+          (value: any) => { finish(undefined, value); return value; },
+          (error: any) => { finish(error); throw error; }
+        );
+      }
+      return result;
+    } catch (error) {
+      finish(error);
+      throw error;
+    }
+  }
+
+  /** Starts the span of a query, and gives the arguments with which the query reports its end. Undefined: not traced. */
+  private observe(receiver: any, given: any[]) {
+    const args = [...given];
     const query = args[0];
     const submittable = query != null && typeof query.submit === "function";
     // pg gives an existing Submittable callback precedence, then values, then callback.
@@ -152,13 +178,26 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
     const cannotObserveTimeout = readTimeout && !hasCallback && !canAssign(query, "callback");
     if (submittable && ((!hasCallback && typeof query.emit !== "function") ||
         !canAssign(query, hasCallback ? "callback" : "emit") || cannotObserveTimeout)) {
-      return original.apply(receiver, args);
+      return undefined;
+    }
+
+    // Do not mutate reusable or frozen query config objects.
+    let copy: any;
+    if (hasCallback && callbackIndex < 0 && !submittable) {
+      copy = Object.create(Object.getPrototypeOf(query), {
+        ...Object.getOwnPropertyDescriptors(query),
+        callback: { value: callback, writable: true, enumerable: true, configurable: true },
+      });
+      try {
+        // A getter of the class can need a private field, and the copy has none.
+        for (const key of ["text", "values", "name", "types", "rowMode"]) if (!Object.prototype.hasOwnProperty.call(query, key)) void copy[key];
+      } catch {
+        return undefined;
+      }
     }
 
     const text = typeof query === "string" ? query : typeof query?.text === "string" ? query.text : "";
-    if (this.vectorOnly && !isVectorOnlyQuery(text)) {
-      return original.apply(receiver, args);
-    }
+    if (this.vectorOnly && !isVectorOnlyQuery(text)) return undefined;
     const values = Array.isArray(args[1]) ? args[1] : query?.values;
     const { name, attributes } = queryAttributes(text, values);
     const traceConfig = generateTraceConfig(this._traceConfig);
@@ -175,16 +214,21 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
     const finish = (error?: any, result?: any) => {
       if (ended) return;
       ended = true;
-      restore();
-      if (error) {
-        span.recordException(error);
-        span.setStatus({ code: SpanStatusCode.ERROR, message: error?.message });
-      } else {
-        if (Array.isArray(result?.rows)) span.setAttribute("db.response.returned_rows", result.rows.length);
-        if (typeof result?.rowCount === "number") span.setAttribute("db.response.affected_rows", result.rowCount);
-        span.setStatus({ code: SpanStatusCode.OK });
+      // An error here must not keep the result from the application.
+      try {
+        restore();
+        if (error) {
+          span.recordException(error);
+          span.setStatus({ code: SpanStatusCode.ERROR, message: error?.message });
+        } else {
+          if (Array.isArray(result?.rows)) span.setAttribute("db.response.returned_rows", result.rows.length);
+          if (typeof result?.rowCount === "number") span.setAttribute("db.response.affected_rows", result.rowCount);
+          span.setStatus({ code: SpanStatusCode.OK });
+        }
+        span.end();
+      } catch (failure) {
+        this.warn("The span of a query is not complete", failure);
       }
-      span.end();
     };
 
     if (hasCallback) {
@@ -206,11 +250,8 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
       } else if (callbackIndex >= 0) {
         args[callbackIndex] = wrapped;
       } else {
-        // Do not mutate reusable or frozen query config objects.
-        args[0] = Object.create(Object.getPrototypeOf(query), {
-          ...Object.getOwnPropertyDescriptors(query),
-          callback: { value: wrapped, writable: true, enumerable: true, configurable: true },
-        });
+        copy.callback = wrapped;
+        args[0] = copy;
       }
     } else if (submittable) {
       const originalEmit = query.emit;
@@ -238,20 +279,7 @@ export class PgVectorInstrumentation extends InstrumentationBase<PgVectorInstrum
         }
       };
     }
-
-    try {
-      const result = context.with(trace.setSpan(parent, span), () => original.apply(receiver, args));
-      if (!hasCallback && !submittable && result && typeof result.then === "function") {
-        return result.then(
-          (value: any) => { finish(undefined, value); return value; },
-          (error: any) => { finish(error); throw error; }
-        );
-      }
-      return result;
-    } catch (error) {
-      finish(error);
-      throw error;
-    }
+    return { args, parent, span, finish, returnsPromise: !hasCallback && !submittable };
   }
 }
 

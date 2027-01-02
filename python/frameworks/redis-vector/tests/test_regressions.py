@@ -122,6 +122,7 @@ def test_real_redisvl_result_and_nested_search(
     assert len(spans) == 1  # query -> RedisVL.search -> redis-py.search
     span = spans[0]
     assert span.name == ("redis query" if method == "query" else "redis vector_search")
+    assert span.attributes["gen_ai.span.kind"] == "VECTOR_DB"
     assert span.attributes["db.namespace"] == "documents"
     assert span.attributes["db.vector.results.count"] == 1
     if method == "query":
@@ -482,7 +483,7 @@ def test_uninstrument_does_not_clobber_later_application_patch(telemetry, client
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("command_first", [False, True])
-def test_maintained_command_instrumentation_does_not_duplicate_search(
+def test_command_spans_of_another_instrumentation_stay_under_the_search(
     telemetry, clients, asynchronous, command_first
 ):
     instrumentor, provider, exporter = telemetry
@@ -497,8 +498,10 @@ def test_maintained_command_instrumentation_does_not_duplicate_search(
             asyncio.run(clients[1].ft("documents").search(Query("*")))
         else:
             clients[0].ft("documents").search(Query("*"))
-        (span,) = exporter.get_finished_spans()
+        command_span, span = exporter.get_finished_spans()
         assert span.name == "redis ft_search"
+        assert command_span.instrumentation_scope.name == "opentelemetry.instrumentation.redis"
+        assert command_span.parent.span_id == span.context.span_id
         exporter.clear()
         instrumentor.uninstrument()
         # Removing traceAI must leave independently installed command tracing on.
@@ -658,7 +661,8 @@ def test_explicit_config_and_default_error_details(telemetry, clients, monkeypat
         assert caught.value is error
         (span,) = exporter.get_finished_spans()
         assert len(span.events) == 1
-        assert (SECRET in (span.status.description or "")) is (not hide)
+        assert span.status.description == (None if hide else f"ValueError: {SECRET}")
+        assert span.attributes["error.type"] == "ValueError"
         instrumentor.uninstrument()
         exporter.clear()
 

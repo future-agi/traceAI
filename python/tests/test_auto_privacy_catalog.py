@@ -55,6 +55,14 @@ def bundle():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def text_rule(monkeypatch):
+    """The fixtures and the reference describe the catalog with its text rule on."""
+    from fi_instrumentation.auto import _privacy
+
+    monkeypatch.setattr(_privacy, "_text_rule", True)
+
+
 def _same(actual, expected):
     """Exact JSON equality: types, numbers and array order count; 1, 1.0 and true differ."""
     return json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
@@ -71,7 +79,7 @@ def test_every_fixture_site_is_run_or_skipped_by_name(bundle):
 
 
 @pytest.mark.parametrize("site", sorted(EXPORT_SITES + tuple(WIRE_ONLY)))
-def test_privacy_fixtures(bundle, site):
+def test_privacy_fixtures(bundle, site, text_rule):
     if site in WIRE_ONLY:
         pytest.skip(WIRE_ONLY[site])
     from fi_instrumentation.auto import _privacy
@@ -209,7 +217,7 @@ def test_a_long_query_name_in_a_url_attribute_is_scanned_in_bounded_time(case):
     assert elapsed < SCAN_BOUND, f"{case} took {elapsed:.2f}s"
 
 
-def test_a_query_name_past_the_path_limits_keeps_no_value():
+def test_a_query_name_past_the_path_limits_keeps_no_value(text_rule):
     from fi_instrumentation.auto import _privacy
 
     # The limits of a value's path: at most 1,024 characters and fewer than 64 separators. A name of
@@ -269,7 +277,7 @@ def test_value_shapes_are_scanned_in_bounded_time(case):
     assert elapsed < SCAN_BOUND, f"{case} took {elapsed:.2f}s"
 
 
-def test_the_value_shapes_match_the_catalog_expressions_exactly():
+def test_the_value_shapes_match_the_catalog_expressions_exactly(text_rule):
     from fi_instrumentation.auto import _privacy
 
     catalog = json.loads((SPEC / "privacy.json").read_text(encoding="utf-8"))

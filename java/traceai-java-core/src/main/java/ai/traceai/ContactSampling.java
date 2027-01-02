@@ -2,8 +2,10 @@ package ai.traceai;
 
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
+import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.context.Context;
 import io.opentelemetry.context.ContextKey;
+import io.opentelemetry.sdk.trace.ReadableSpan;
 import io.opentelemetry.sdk.trace.samplers.Sampler;
 
 import java.nio.charset.StandardCharsets;
@@ -123,6 +125,28 @@ public final class ContactSampling {
             return fromThread.trim();
         }
         return null;
+    }
+
+    /**
+     * The contact that the local parent span carries, or null. For the span processors only:
+     * {@link ContactSampler} must not look at the parent, because its root may be sampled by the
+     * trace ID already, and the children have to follow that decision.
+     */
+    static String parentContactId(Context parentContext, String contactAttribute) {
+        ReadableSpan parent = localParent(parentContext);
+        return parent == null ? null : extractFromAttributes(parent.toSpanData().getAttributes(), contactAttribute);
+    }
+
+    /** The bucket stamped on the local parent span, or null. */
+    static Long parentBucket(Context parentContext) {
+        ReadableSpan parent = localParent(parentContext);
+        Long bucket = parent == null ? null : parent.getAttribute(SAMPLE_BUCKET_KEY);
+        return isValidBucket(bucket) ? bucket : null;
+    }
+
+    /** The parent span when this process recorded it; null for a root span or a remote parent. */
+    private static ReadableSpan localParent(Context parentContext) {
+        return parentContext != null && Span.fromContext(parentContext) instanceof ReadableSpan parent ? parent : null;
     }
 
     static String extractFromAttributes(Attributes attributes, String contactAttribute) {

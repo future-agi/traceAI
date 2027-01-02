@@ -564,13 +564,10 @@ class _ResponseAccumulator:
     def _process_guardrail_trace(cls, event_data: Dict[str, Any], attributes: _Attributes) -> None:
         attributes.name = "Guardrails"
         attributes.span_kind = FiSpanKindValues.GUARDRAIL
+        # A guardrail that intervenes did its job: the action says so, the status stays OK.
         attributes.output_attributes.update(
             AttributeExtractor.get_guardrail_trace_attributes(event_data)
         )
-        if event_data.get("action") == "INTERVENED":
-            # Flag the intervention without treating it as an invoke_agent exception
-            # or putting potentially sensitive assessment text in the status message.
-            attributes.status_code = StatusCode.ERROR
 
     @classmethod
     def _process_failure_trace(cls, event_data: Dict[str, Any], attributes: _Attributes) -> None:

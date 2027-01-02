@@ -3,12 +3,14 @@ package ai.traceai.auto;
 import java.util.*;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The shared privacy spec, one test per rule group: each selects the shared bundle's cases by what they cover and checks every one of
  * them (the export and its idempotency) with no expectation of this agent's own. The performance group times adversarial inputs.
  */
+@ExtendWith(PairRuleOn.class)
 class SharedPairRuleGroupsTest {
     static List<String> covers(Object fixture) {
         List<String> tags = new ArrayList<>();

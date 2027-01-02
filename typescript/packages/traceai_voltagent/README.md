@@ -210,8 +210,7 @@ VoltAgent itself has no capture flag; a VoltOps export of the same run still has
 - On platforms with `waitUntil`, VoltAgent's serverless observability can flush in the background:
   `setWaitUntil(waitUntil: (promise: Promise<unknown>) => void)` from `@voltagent/core`
   (`src/observability/wait-until.ts`).
-- `register()` attaches a `SimpleSpanProcessor`, which sends one request per span; the OTLP
-  exporter rejects more than 30 requests in flight, so a burst loses spans. With `tracerProvider`,
+- `register()` attaches a `SimpleSpanProcessor`, which sends one request per span. With `tracerProvider`,
   this processor batches through the provider's exporter instead (on OpenTelemetry SDK 2.x,
   `register({ batch: true })` does not replace that processor). The provider's exporter is shared:
   `shutdown()` flushes it but never shuts it down.

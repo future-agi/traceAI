@@ -2,19 +2,14 @@ import { context, trace, SpanStatusCode, type Context, type Span, type TracerPro
 import { BasicTracerProvider, BatchSpanProcessor, type SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { FITracer, withExportPrivacy } from "@traceai/fi-core";
 import type { InlineHookConfig, LifecycleHookContext } from "@openrouter/agent" with { "resolution-mode": "import" };
+import { content, VALUES } from "./content.js";
 
 const enabled = (value: string | undefined) => /^(1|true|yes|on)$/i.test(value ?? "");
 export const envCaptureContent = (): boolean => enabled(process.env.FI_CAPTURE_CONTENT);
-const LIMIT = 32_000;
-const clip = (text: string) => text.length > LIMIT ? `${text.slice(0, LIMIT)}...[truncated]` : text;
-function content(value: unknown): string {
-  try {
-    return clip(typeof value === "string" ? value : JSON.stringify(value) ?? "null");
-  } catch {
-    return "[unserializable]";
-  }
-}
+/** So much of a streamed answer is kept until its end. */
+const MAX_STREAMED_TEXT = 1_000_000;
 
 export interface ProviderOptions {
   projectName?: string;
@@ -24,21 +19,58 @@ export interface ProviderOptions {
   spanProcessors?: SpanProcessor[];
 }
 
+const TRACES_PATH = "/tracer/v1/traces";
+
+/**
+ * Same rule as @traceai/fi-core: `baseUrl` in code, then FI_TRACES_URL (a collector apart from the
+ * platform API, as a base URL or as the full address), then FI_BASE_URL. null and a blank text count as
+ * not given. Undefined, with a warning, when the address in the environment cannot be used: a mistake there
+ * must not stop the application, or send the spans elsewhere.
+ */
+function tracesEndpoint(baseUrl: string | undefined): string | undefined {
+  if (baseUrl?.trim()) return `${baseUrl.replace(/\/+$/, "")}${TRACES_PATH}`;
+  for (const variable of ["FI_TRACES_URL", "FI_BASE_URL"]) {
+    const value = process.env[variable]?.trim();
+    if (!value) continue;
+    const url = tracesAddress(variable, value);
+    if (!url) console.warn(`[@traceai/openrouter-agent] No traces are exported: the address in ${variable} cannot be used. Set it to an http or https URL.`);
+    return url;
+  }
+  return `https://api.futureagi.com${TRACES_PATH}`;
+}
+/**
+ * The traces address for a value in the environment, or undefined when it is not an http(s) URL with a host.
+ * FI_TRACES_URL may be the full address of a collector, `/v1/traces` or `/tracer/v1/traces`. A query stays.
+ */
+function tracesAddress(variable: string, value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || /^\w+:\/{3}/.test(value)) return undefined;
+    const path = variable === "FI_TRACES_URL" ? url.pathname.replace(/(\/tracer)?\/v1\/traces\/*$/, "") : url.pathname;
+    url.pathname = path.replace(/\/+$/, "") + TRACES_PATH;
+    url.hash = "";
+    return url.href;
+  } catch { return undefined; }
+}
+
 /** Standalone OTLP/HTTP provider. Does not replace the application's global provider. */
 export function buildTracerProvider({
   projectName = process.env.FI_PROJECT_NAME ?? "openrouter-agent-app",
-  baseUrl = process.env.FI_BASE_URL ?? "https://api.futureagi.com",
+  baseUrl,
   apiKey = process.env.FI_API_KEY,
   secretKey = process.env.FI_SECRET_KEY,
   spanProcessors,
 }: ProviderOptions = {}): BasicTracerProvider {
   if (!spanProcessors && (!apiKey || !secretKey)) throw new Error("Set FI_API_KEY and FI_SECRET_KEY");
+  const url = spanProcessors ? undefined : tracesEndpoint(baseUrl);
+  const headers = { "X-Api-Key": apiKey!, "X-Secret-Key": secretKey! };
   return new BasicTracerProvider({
     resource: resourceFromAttributes({ project_name: projectName, project_type: "observe" }),
-    spanProcessors: spanProcessors ?? [new BatchSpanProcessor(new OTLPTraceExporter({
-      url: `${baseUrl.replace(/\/+$/, "")}/tracer/v1/traces`,
-      headers: { "X-Api-Key": apiKey!, "X-Secret-Key": secretKey! },
-    }))],
+    // The hiding rules of @traceai/fi-core, with the same settings as in register().
+    spanProcessors: spanProcessors ?? (url === undefined ? [] : [new BatchSpanProcessor(withExportPrivacy(new OTLPTraceExporter({
+      url,
+      headers,
+    }), { headers }))]),
   });
 }
 
@@ -71,7 +103,8 @@ export function createTraceSession(provider: TracerProvider, options: TraceOptio
   const outputAllowed = capture && !enabled(process.env.FI_HIDE_OUTPUTS);
   const errorAllowed = capture && !enabled(process.env.FI_HIDE_ERROR_DETAILS);
   const parent = options.parentContext ?? context.active();
-  const tracer = provider.getTracer("@traceai/openrouter-agent");
+  // Applies the hiding rules also with a provider of the application, and keeps session IDs readable at the exporter.
+  const tracer = new FITracer({ tracer: provider.getTracer("@traceai/openrouter-agent"), traceConfig: {} });
   const agentName = options.agentName ?? "openrouter-agent";
   let root: Span | undefined;
   let sessionId = "";
@@ -107,7 +140,7 @@ export function createTraceSession(provider: TracerProvider, options: TraceOptio
     let message: string | undefined;
     if (errorAllowed && error !== undefined) {
       try {
-        message = content(error instanceof Error ? error.message : typeof error === "string" ? error : "[non-Error thrown]");
+        message = content("error.message", error instanceof Error ? error.message : typeof error === "string" ? error : "[non-Error thrown]");
       } catch { message = "[unserializable]"; }
       span.setAttribute("error.message", message);
     }
@@ -136,7 +169,7 @@ export function createTraceSession(provider: TracerProvider, options: TraceOptio
     SessionStart: [{ handler: (_payload, ctx) => { ensureRoot(ctx); } }],
     UserPromptSubmit: [{ handler: ({ prompt }, ctx) => {
       const span = ensureRoot(ctx);
-      if (inputAllowed) span?.setAttribute("input.value", content(prompt));
+      if (inputAllowed) span?.setAttribute("input.value", content("input.value", prompt));
     } }],
     PostModelCall: [{ handler: (event, ctx) => {
       const activeRoot = ensureRoot(ctx);
@@ -170,14 +203,14 @@ export function createTraceSession(provider: TracerProvider, options: TraceOptio
     PostToolUse: [{ handler: ({ toolName, toolInput, toolOutput, durationMs }, ctx) => {
       const span = toolSpan(toolName, ctx, durationMs);
       if (!span) return;
-      if (inputAllowed) span.setAttribute("input.value", content(toolInput));
-      if (outputAllowed) span.setAttribute("output.value", content(toolOutput));
+      if (inputAllowed) span.setAttribute("input.value", content("input.value", toolInput));
+      if (outputAllowed) span.setAttribute("output.value", content("output.value", toolOutput, 2 * VALUES));
       span.end();
     } }],
     PostToolUseFailure: [{ handler: ({ toolName, toolInput, error }, ctx) => {
       const span = toolSpan(toolName, ctx);
       if (!span) return;
-      if (inputAllowed) span.setAttribute("input.value", content(toolInput));
+      if (inputAllowed) span.setAttribute("input.value", content("input.value", toolInput));
       markError(span, error);
       span.end();
       // A handled tool failure is not necessarily a failed agent run.
@@ -213,7 +246,7 @@ export function createTraceSession(provider: TracerProvider, options: TraceOptio
       consumeStart();
       try {
         const text = await result.getText();
-        if (outputAllowed && !failed) root?.setAttribute("output.value", content(text));
+        if (outputAllowed && !failed) root?.setAttribute("output.value", content("output.value", text));
         return text;
       } catch (error) {
         failed = true;
@@ -227,11 +260,11 @@ export function createTraceSession(provider: TracerProvider, options: TraceOptio
       let complete = false;
       try {
         for await (const delta of result.getTextStream()) {
-          if (outputAllowed && text.length <= LIMIT) text += delta.slice(0, LIMIT + 1 - text.length);
+          if (outputAllowed && text.length < MAX_STREAMED_TEXT) text += delta.slice(0, MAX_STREAMED_TEXT - text.length);
           yield delta;
         }
         complete = true;
-        if (outputAllowed && !failed) root?.setAttribute("output.value", clip(text));
+        if (outputAllowed && !failed) root?.setAttribute("output.value", content("output.value", text));
       } catch (error) {
         failed = true;
         if (root) markError(root, error);

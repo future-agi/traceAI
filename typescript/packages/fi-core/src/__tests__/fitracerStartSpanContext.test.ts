@@ -31,7 +31,6 @@ test.each([false, true])("startSpan merges %s explicit context before span attri
     expect(seen[0]).toEqual(seen[1]);
     expect(exporter.getFinishedSpans()[0].attributes).toEqual({
       "session.id": "conversation-123",
-      "gen_ai.conversation.id": "conversation-123",
       "user.id": "user-123",
       inherited: "context",
       override: "span",
@@ -39,7 +38,6 @@ test.each([false, true])("startSpan merges %s explicit context before span attri
     });
     const exported = privacyFilter().span(exporter.getFinishedSpans()[0]);
     expect(exported.attributes["session.id"]).toBe("conversation-123");
-    expect(exported.attributes["gen_ai.conversation.id"]).toBe("conversation-123");
     expect(opts).toEqual({ attributes: { override: "span", extra: false } });
   } finally { await provider.shutdown(); }
 });

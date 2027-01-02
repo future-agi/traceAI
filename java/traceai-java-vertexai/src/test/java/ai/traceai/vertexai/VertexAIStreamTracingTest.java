@@ -3,15 +3,19 @@ package ai.traceai.vertexai;
 import ai.traceai.ContentKeys;
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
+import ai.traceai.TraceAI;
 import ai.traceai.TraceConfig;
 import com.google.cloud.vertexai.api.Candidate;
 import com.google.cloud.vertexai.api.Content;
 import com.google.cloud.vertexai.api.CountTokensResponse;
+import com.google.cloud.vertexai.api.FunctionCall;
 import com.google.cloud.vertexai.api.GenerateContentResponse;
 import com.google.cloud.vertexai.api.Part;
 import com.google.cloud.vertexai.generativeai.GenerativeModel;
 import com.google.cloud.vertexai.generativeai.ResponseStream;
 import com.google.gson.JsonParser;
+import com.google.protobuf.Struct;
+import com.google.protobuf.Value;
 import io.grpc.Status;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.StatusCode;
@@ -28,6 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.time.Instant;
 import java.util.Iterator;
 import java.util.List;
 
@@ -109,8 +114,7 @@ class VertexAIStreamTracingTest {
         assertThat(attr(span, SemanticConventions.INPUT_VALUE)).isEqualTo("Say hello");
         assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("Hello");
         assertThat(attr(span, SemanticConventions.LLM_OUTPUT_MESSAGES)).contains("Hello");
-        assertThat(span.getAttributes().get(AttributeKey.stringArrayKey("gen_ai.response.finish_reasons")))
-            .containsExactly("STOP");
+        assertThat(attr(span, "gen_ai.response.finish_reasons")).isEqualTo("STOP");
         assertThat(longAttr(span, SemanticConventions.LLM_TOKEN_COUNT_PROMPT)).isEqualTo(3L);
         assertThat(longAttr(span, SemanticConventions.LLM_TOKEN_COUNT_COMPLETION)).isEqualTo(2L);
         assertThat(longAttr(span, SemanticConventions.LLM_TOKEN_COUNT_TOTAL)).isEqualTo(5L);
@@ -176,6 +180,48 @@ class VertexAIStreamTracingTest {
         assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
         assertThat(span.getAttributes().get(AttributeKey.booleanKey("fi.stream.incomplete"))).isTrue();
         assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("Hel");
+    }
+
+    @Test
+    void aLoopThatIsLeftEarlyEndsItsSpanWhenTheStreamIsNoLongerUsed() throws Exception {
+        service.streamChunks = List.of(chunk("Hel"), lastChunk("lo"));
+        long left = readOnlyTheFirstChunk();
+        for (int i = 0; i < 100 && exporter.getFinishedSpanItems().isEmpty(); i++) {
+            System.gc();
+            Thread.sleep(50);
+        }
+        assertIncomplete(left);
+    }
+
+    @Test
+    void shutdownEndsTheSpanAndTheApplicationCanReadOn() throws Exception {
+        service.streamChunks = List.of(chunk("Hel"), lastChunk("lo"));
+        Iterator<GenerateContentResponse> iterator = model().generateContentStream("hello").iterator();
+        iterator.next();
+        long left = System.nanoTime();
+        TraceAI.shutdown();
+        assertIncomplete(left);
+
+        assertThat(iterator.hasNext()).isTrue();
+        assertThat(iterator.next().getCandidates(0).getContent().getParts(0).getText()).isEqualTo("lo");
+        assertThat(iterator.hasNext()).isFalse();
+        assertThat(exporter.getFinishedSpanItems()).hasSize(1);
+    }
+
+    private long readOnlyTheFirstChunk() throws Exception {
+        for (GenerateContentResponse ignored : model().generateContentStream("hello")) break;
+        return System.nanoTime();
+    }
+
+    private void assertIncomplete(long left) {
+        assertThat(exporter.getFinishedSpanItems()).hasSize(1);
+        SpanData span = exporter.getFinishedSpanItems().get(0);
+        assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
+        assertThat(span.getAttributes().get(AttributeKey.booleanKey("fi.stream.incomplete"))).isTrue();
+        assertThat(attr(span, SemanticConventions.OUTPUT_VALUE)).isEqualTo("Hel");
+        // The time until the span was ended does not count as time of the call.
+        assertThat(Instant.ofEpochSecond(0, span.getEndEpochNanos()))
+            .isBeforeOrEqualTo(Instant.now().minusNanos(System.nanoTime() - left).plusMillis(5));
     }
 
     @Test
@@ -374,6 +420,39 @@ class VertexAIStreamTracingTest {
     }
 
     @Test
+    void functionCallsOfAnswersAndStreamsAreOutput() throws Exception {
+        Struct arguments = Struct.newBuilder()
+            .putFields("city", Value.newBuilder().setStringValue("Paris").build()).build();
+        GenerateContentResponse answer = GenerateContentResponse.newBuilder().addCandidates(Candidate.newBuilder()
+            .setContent(Content.newBuilder().setRole("model").addParts(Part.newBuilder()
+                .setFunctionCall(FunctionCall.newBuilder().setName("get_weather").setArgs(arguments))))).build();
+        service.unaryResponse = answer;
+        service.streamChunks = List.of(answer);
+
+        model().generateContent("weather?");
+        for (GenerateContentResponse ignored : model().generateContentStream("weather?")) { /* read to the end */ }
+
+        assertThat(exporter.getFinishedSpanItems()).hasSize(2).allSatisfy(span -> {
+            var function = JsonParser.parseString(attr(span, SemanticConventions.LLM_OUTPUT_MESSAGES)).getAsJsonArray()
+                .get(0).getAsJsonObject().getAsJsonArray("tool_calls").get(0).getAsJsonObject().getAsJsonObject("function");
+            assertThat(function.get("name").getAsString()).isEqualTo("get_weather");
+            assertThat(function.get("arguments").getAsString()).isEqualTo("{\"city\":\"Paris\"}");
+        });
+    }
+
+    @Test
+    void aFunctionCallBeyondTheLimitIsFlagged() throws Exception {
+        Struct arguments = Struct.newBuilder()
+            .putFields("text", Value.newBuilder().setStringValue("x".repeat(33_000)).build()).build();
+        service.streamChunks = List.of(GenerateContentResponse.newBuilder().addCandidates(Candidate.newBuilder()
+            .setContent(Content.newBuilder().setRole("model").addParts(Part.newBuilder()
+                .setFunctionCall(FunctionCall.newBuilder().setName("write_file").setArgs(arguments))))).build());
+        for (GenerateContentResponse ignored : model().generateContentStream("write")) { /* read to the end */ }
+        assertThat(exporter.getFinishedSpanItems().get(0).getAttributes()
+            .get(AttributeKey.booleanKey("fi.stream.tool_calls_truncated"))).isTrue();
+    }
+
+    @Test
     void rawOutputIsProtobufJson() throws Exception {
         service.unaryResponse = lastChunk("Hello");
 
@@ -383,8 +462,7 @@ class VertexAIStreamTracingTest {
         SpanData span = exporter.getFinishedSpanItems().get(0);
         var output = JsonParser.parseString(attr(span, SemanticConventions.RAW_OUTPUT)).getAsJsonObject();
         assertThat(output.getAsJsonArray("candidates")).hasSize(1);
-        assertThat(span.getAttributes().get(AttributeKey.stringArrayKey("gen_ai.response.finish_reasons")))
-            .containsExactly("STOP");
+        assertThat(attr(span, "gen_ai.response.finish_reasons")).isEqualTo("STOP");
         var input = JsonParser.parseString(attr(span, SemanticConventions.RAW_INPUT)).getAsJsonArray();
         assertThat(input.get(0).getAsJsonObject().get("role").getAsString()).isEqualTo("user");
         assertThat(attr(span, SemanticConventions.LLM_REQUEST_MODEL)).isEqualTo("gemini-test");

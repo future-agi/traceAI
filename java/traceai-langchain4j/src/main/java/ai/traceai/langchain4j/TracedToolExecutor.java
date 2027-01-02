@@ -37,8 +37,12 @@ import java.util.Objects;
  * tool arguments as {@code input.value} and the result as {@code output.value}. Content goes through
  * {@link FITracer}, so the TraceConfig hide settings apply: arguments and the description under
  * {@code hideInputs} / {@code hideInputMessages}, the result under {@code hideOutputs} /
- * {@code hideOutputMessages}. A failure is recorded and the original exception is rethrown unchanged; its message and stack trace are
- * withheld by {@code hideErrorDetails} and by any content hide setting.</p>
+ * {@code hideOutputMessages}. A failure is recorded with the type and the message of the exception, and the original exception is
+ * rethrown unchanged; the message is withheld by {@code hideErrorDetails} and by any content hide setting.</p>
+ *
+ * <p>LangChain4j's own executor for {@code @Tool} methods ({@link DefaultToolExecutor}) does not throw: it returns the message of the
+ * method's exception as the result, and nothing tells the two apart. So while error text is withheld, the result of such a tool is
+ * not recorded, whether it worked or not.</p>
  *
  * <p>Wrap a tool only once. With the zero-code agent also attached there is still one span: the agent does not advise this
  * class and skips a call that already runs under a TOOL span named for the same tool.</p>
@@ -85,7 +89,10 @@ public final class TracedToolExecutor implements ToolExecutor {
 
             String result = delegate.execute(request, memoryId);
 
-            tracer.setOutputValue(span, result);
+            boolean mayBeErrorText = delegate instanceof DefaultToolExecutor;
+            if (!mayBeErrorText || !tracer.hidesErrorText()) {
+                tracer.setOutputValue(span, result);
+            }
             span.setStatus(StatusCode.OK);
             return result;
         } catch (Throwable error) {

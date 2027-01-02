@@ -71,7 +71,7 @@ class MilvusOtlpTest {
                     assertThat(pages.next()).isEmpty();
                 }
                 assertThatThrownBy(() -> traced.query(QueryReq.builder().collectionName("books")
-                        .filter("private-filter").build())).isSameAs(failure);
+                        .filter("private-filter").build())).hasCause(failure);
                 try {
                     var method = MilvusClientV2.class.getMethod("searchAsync", SearchReq.class);
                     var future = new CompletableFuture<SearchResp>();

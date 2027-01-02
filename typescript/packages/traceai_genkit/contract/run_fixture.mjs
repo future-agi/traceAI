@@ -12,7 +12,8 @@
  *   JOURNEY                   tool | stream | error | schema | agent | sigterm | devserver
  *   FI_HIDE_INPUTS / FI_HIDE_OUTPUTS (and the other FI_HIDE_*)  traceAI TraceConfig content switches,
  *                             read by the processor from the environment (content is exported by default)
- *   SESSION_ID                wrap the flow call in fi-core setSession()
+ *   CHAT                      the session ID: wrap the flow call in fi-core setSession(). fi-core hides the
+ *                             value of a variable with SESSION in its name wherever it appears
  *   FI_GLOBAL_PROVIDER=1      misconfiguration control: register() as the global provider
  *   SIGNAL_MODE               sigterm journey: helper (flushOnSignals, default) | plain (app listener only)
  *
@@ -135,7 +136,7 @@ const structuredFlow = ai.defineFlow({ name: 'structuredFlow', inputSchema: z.st
 });
 
 function withSession(fn) {
-  const sessionId = process.env.SESSION_ID;
+  const sessionId = process.env.CHAT;
   if (!sessionId) return fn();
   return context.with(setSession(context.active(), { sessionId }), fn);
 }

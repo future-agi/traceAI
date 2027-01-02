@@ -76,6 +76,7 @@ describe("the functions that mention the key names are exactly the pinned ones",
       "traceai_auto/index.ts::credentialsWarning",
       "traceai_auto/index.ts::guardedExporter",
       "traceai_auto/index.ts::init",
+      "traceai_auto/omega-destination.ts::<top level>", // the header names an Omega token may not use; reads no key, and this destination never gets one
     ]);
   });
   test("only readEnvKeys reads the FI key variables in fi-core; only resolveConfig reads them in traceai_auto (as one credential source, never sent by itself)", () => {
@@ -204,7 +205,9 @@ describe("host classes are decided on the host as written, in the pinned places 
   test("only these functions name the loopback set or call a host-class decider", () => {
     expect(sites(node => ts.isIdentifier(node) && /^(?:LOOPBACK_HOSTS|isLiteralLoopback|isPrivateHostName|isLiteralPrivateHost)$/.test(node.text))).toEqual([
       "fi-core/fi-endpoint.ts::<top level>", "fi-core/fi-endpoint.ts::isLiteralLoopback", "fi-core/fi-endpoint.ts::isLiteralPrivateHost", "fi-core/fi-endpoint.ts::isPrivateHostName",
-      "fi-core/fi-request-policy.ts::<top level>", "fi-core/fi-request-policy.ts::decideFiRequest", "fi-core/fi-request-policy.ts::hostClass", "fi-core/fi-request-policy.ts::plaintextRule"]);
+      "fi-core/fi-request-policy.ts::<top level>", "fi-core/fi-request-policy.ts::decideFiRequest", "fi-core/fi-request-policy.ts::hostClass", "fi-core/fi-request-policy.ts::plaintextRule",
+      // The Omega destination takes no FI key and has its own rule for its token: plain http only to these loopback hosts.
+      "traceai_auto/omega-destination.ts::<top level>", "traceai_auto/omega-destination.ts::validateOmegaDestinationConfig"]);
   });
   test("the decider reads the written host and agrees it with the parsed one; it never reads the parsed host alone", () => {
     const parsed = PARSED.find(p => p.id === "fi-core/fi-endpoint.ts")!.sf;
