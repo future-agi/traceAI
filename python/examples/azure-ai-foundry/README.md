@@ -7,7 +7,7 @@ It uses `traceai-openai`, with no separate provider package.
 
 Requires Python 3.10 or later.
 
-From this example directory, install the pinned dependencies:
+From this example directory, install the dependencies:
 
 ```bash
 pip install -r requirements.txt
@@ -232,7 +232,7 @@ Published packages:
 env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="python/examples/azure-ai-foundry/src:python/tests" \
   uv run --no-project --python 3.11 \
-  --with 'openai==3.24.0' --with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0' \
+  --with 'openai==3.24.0' --with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3' \
   --with httpx --with 'wrapt<2' --with pytest \
   pytest python/examples/azure-ai-foundry/tests -q -p no:cacheprovider --noconftest -o addopts= -rfEs
 ```
@@ -243,4 +243,4 @@ For the floor row, change `openai==3.24.0` to `openai==1.69.0` in the repository
 |---|---|---|---|
 | 3.10, 3.11, 3.12, 3.13 | 3.24.0 | `traceai-openai` and `fi_instrumentation` from this repository | Full suite |
 | 3.11 | 1.69.0 (the `traceai-openai` floor) | from this repository | Full suite |
-| 3.11 | 3.24.0 | published `traceAI-openai==0.1.10` and `fi-instrumentation-otel==1.1.0` from PyPI | Full suite |
+| 3.11 | 3.24.0 | published `traceAI-openai>=0.1.17` and `fi-instrumentation-otel>=1.5.3` from PyPI | Full suite |

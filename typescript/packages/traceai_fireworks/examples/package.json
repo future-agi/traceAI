@@ -7,7 +7,7 @@
     "example": "ts-node example.ts"
   },
   "dependencies": {
-    "@traceai/openai": "workspace:*",
+    "@traceai/openai": "^0.1.18",
     "@opentelemetry/sdk-trace-base": "^2.0.1",
     "openai": "^7.0.0",
     "dotenv": "^16.3.1"

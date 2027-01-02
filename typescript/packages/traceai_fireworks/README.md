@@ -7,7 +7,7 @@ Trace Fireworks AI with [`@traceai/openai`](../traceai_openai/README.md). Firewo
 ## Set up Fireworks tracing
 
 ```bash
-npm install @traceai/openai @traceai/fi-core@1.1.0 openai@7.47.0
+npm install @traceai/openai @traceai/fi-core openai@7.47.0
 export FIREWORKS_API_KEY="your-fireworks-api-key"
 export FIREWORKS_MODEL="accounts/fireworks/models/your-model-id"
 export FI_API_KEY="your-futureagi-api-key"

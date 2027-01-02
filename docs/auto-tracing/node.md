@@ -2,7 +2,7 @@
 
 `@traceai/auto` traces the AI calls in a Node.js app without changes to your application code. You load it once, before your app starts. It records supported model requests, responses, token usage and timing as OpenTelemetry spans and sends them to Future AGI. OpenAI instrumentation is included, and recognized AI requests made through the global `fetch` are captured too. Other libraries are traced when you install their traceAI integration next to them.
 
-The package is published on npm as `@traceai/auto` 0.4.1 (with `@traceai/fi-core` 1.4.1). It ships TypeScript type definitions and works with ES modules and CommonJS.
+The package is published on npm as `@traceai/auto` and brings `@traceai/fi-core` with it. It ships TypeScript type definitions and works with ES modules and CommonJS.
 
 ## Requirements
 

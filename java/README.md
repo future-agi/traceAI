@@ -311,7 +311,7 @@ Each name below is an artifact in the Maven reactor. Provider/framework dependen
 
 For Anthropic Java 3.2.0–3.4.0, prefer the [native OpenTelemetry example](examples/anthropic-native-example) rather than the blocking-call wrapper. Use only one request-span owner. Native tracing omits server-tool billing counts; read the [server-tool billing limitation](examples/anthropic-native-example#server-tool-billing) before relying on span-based cost views.
 
-Spring AI currently targets the `1.0.0-M4` dependency in the parent POM. The separate [Spring AI 1.1 compatibility PR #204](https://github.com/future-agi/traceAI/pull/204) is not included in this publishing change.
+The Spring AI module is built against Spring AI 1.1.8.
 
 Additional examples are in [`examples/`](examples), including [LangChain4j](examples/langchain4j-example), [Spring AI](examples/spring-ai-example), [Semantic Kernel](examples/semantic-kernel-example), and [RAG](examples/rag-example). [Arconia](examples/arconia-example) and [Quarkus LangChain4j](examples/quarkus-langchain4j-example) use their frameworks' own OpenTelemetry export rather than an additional traceAI artifact.
 
@@ -451,7 +451,7 @@ To compile only the ownership example against a source install, run `python3 -I 
 python3 -I scripts/test_consumers.py --central --core-only
 ```
 
-This check passes for `1.4.1`. It is expected to fail for Central `1.0.0` and `1.0.1`; do not replace those immutable releases. The check never publishes or calls a provider.
+This check passes for the releases from `1.4.1` on. It is expected to fail for Central `1.0.0` and `1.0.1`; do not replace those immutable releases. The check never publishes or calls a provider.
 
 ### Validate release artifacts without publishing
 

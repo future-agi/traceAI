@@ -10,10 +10,10 @@ From this example directory:
 pip install -r requirements.txt
 ```
 
-The recipe pins `traceAI-openai==0.1.11`, which attributes requests to `api.perplexity.ai` as `perplexity`. For the same setup in your application:
+`traceAI-openai` attributes requests to `api.perplexity.ai` as `perplexity`. For the same setup in your application:
 
 ```bash
-pip install 'traceAI-openai==0.1.11' 'fi-instrumentation-otel==1.1.0' 'openai==3.24.0'
+pip install 'traceAI-openai>=0.1.17' 'fi-instrumentation-otel>=1.5.3' 'openai==3.24.0'
 ```
 
 ## Configure
@@ -86,7 +86,7 @@ See [src/app.py](src/app.py) for the CLI version.
 
 Open the `perplexity-agent-api` project in Future AGI. Each request produces one `Response` LLM span with `gen_ai.provider.name=perplexity`, input/output, and token counts when supplied by Perplexity. Successful requests record the returned model in `gen_ai.request.model`; failed requests retain the requested model.
 
-With the pinned `traceAI-openai` 0.1.11 release, search results and `usage.cost` remain in raw non-streamed output rather than dedicated retrieval or cost attributes. Streamed output contains answer text; if no answer text is present, it falls back to the raw response. Custom `extra_body` parameters are sent to Perplexity but are not captured in invocation parameters by this release.
+From `traceAI-openai` 0.1.17 on, the cost that Perplexity reports is in `gen_ai.cost.total`, the search results of streamed answers are recorded too, and so are [some settings sent with `extra_body`](../../frameworks/openai/README.md#fields-sent-with-extra_body). Streamed output contains answer text; if no answer text is present, it falls back to the raw response.
 
 ## Protect trace content
 
@@ -98,7 +98,7 @@ export FI_HIDE_OUTPUTS=true
 export FI_HIDE_LLM_INVOCATION_PARAMETERS=true
 ```
 
-Raw response output can include search queries derived from your prompt, search-result URLs and snippets, and the response's `instructions`. Hiding inputs alone does not remove those output fields. Perplexity still receives your prompt; these settings control tracing, not Perplexity's own logging.
+Raw response output can include search queries derived from your prompt, and search-result URLs and snippets. Hiding inputs alone does not remove those output fields. Perplexity still receives your prompt; these settings control tracing, not Perplexity's own logging.
 
 ## Troubleshooting
 

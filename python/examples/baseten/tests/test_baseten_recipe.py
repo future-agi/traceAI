@@ -609,5 +609,5 @@ def test_readme_contract_and_pins():
     assert not re.search(r"\b(?:sk-(?:proj-)?|fi-)[A-Za-z0-9_]{20,}\b", readme)
     pins = (RECIPE / "requirements.txt").read_text().splitlines()
     assert pins[0].startswith("#")
-    assert pins[1:] == ["openai==3.24.0", "traceAI-openai==0.1.10",
-                        "fi-instrumentation-otel==1.1.0"]
+    assert pins[1:] == ["openai==3.24.0", "traceAI-openai>=0.1.17",
+                        "fi-instrumentation-otel>=1.5.3"]

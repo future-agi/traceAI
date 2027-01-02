@@ -27,7 +27,7 @@ spec.loader.exec_module(fake_module)
 def test_example_uses_maintained_adapter():
     requirements = (EXAMPLE / "requirements.txt").read_text().splitlines()
     assert "cognee[tracing]==1.6.5" in requirements
-    assert "traceai-cognee==0.1.0" in requirements
+    assert "traceai-cognee>=0.1.3" in requirements
     source = (EXAMPLE / "src/app.py").read_text()
     assert "from traceai_cognee import configure" in source
     assert "cognee_filter" not in source

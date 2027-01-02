@@ -84,7 +84,7 @@ npm install @traceai/vercel         # Vercel AI SDK
 ### Required Peer Dependencies
 
 ```bash
-npm install @opentelemetry/api@^1.9.0 @opentelemetry/instrumentation@^0.202.0
+npm install "@opentelemetry/api@^1.9.0" "@opentelemetry/instrumentation@^0.202.0"
 ```
 
 ## Environment Setup

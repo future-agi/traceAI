@@ -30,7 +30,7 @@ import app
 
 RECIPE = Path(__file__).resolve().parents[1]
 # Identify the matrix implementation by its import path, not by inspecting the
-# provider map or the exported value: a source regression must not pass as 0.1.10.
+# provider map or the exported value.
 SOURCE_INSTRUMENTOR = Path(traceai_openai.__file__).resolve() == (
     RECIPE.parents[1] / "frameworks/openai/traceai_openai/__init__.py"
 )
@@ -219,11 +219,11 @@ def assert_llm(receiver, project, model=MODEL, *, source_provider="dashscope"):
     assert span["name"] == "ChatCompletion"
     assert attrs["gen_ai.span.kind"] == "LLM"
     if model is None:
-        # 0.1.10 records the model only from non-streamed responses; later versions record the requested one.
-        assert attrs.get("gen_ai.request.model") == (MODEL if SOURCE_INSTRUMENTOR else None)
+        # Streamed and failed calls record the requested model.
+        assert attrs.get("gen_ai.request.model") == MODEL
     else:
         assert attrs["gen_ai.request.model"] == model
-    assert attrs["gen_ai.provider.name"] == (source_provider if SOURCE_INSTRUMENTOR else "openai")
+    assert attrs["gen_ai.provider.name"] == source_provider
     for request in receiver.requests():
         assert request["path"] == "/tracer/v1/traces"
         assert request["headers"]["x-api-key"] == FI_KEY
@@ -293,7 +293,7 @@ def test_instrumentor_matches_matrix_cell():
     mode = "source" if SOURCE_INSTRUMENTOR else "published"
     assert os.environ.get("PACKAGE_MODE", mode) == mode
     if not SOURCE_INSTRUMENTOR:
-        assert version("traceAI-openai") == "0.1.10"
+        assert tuple(int(part) for part in version("traceAI-openai").split(".")) >= (0, 1, 17)
 
 
 def test_documented_default_base_url(monkeypatch):
@@ -748,5 +748,5 @@ def test_readme_and_requirements_pin_contract():
     requirements = (RECIPE / "requirements.txt").read_text().splitlines()
     assert requirements[0].startswith("#")
     assert [line for line in requirements if line and not line.startswith("#")] == [
-        "openai==3.24.0", "traceAI-openai==0.1.10", "fi-instrumentation-otel==1.1.0"
+        "openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3"
     ]

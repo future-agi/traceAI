@@ -13,7 +13,7 @@ python -m pip install -r requirements.txt
 For an existing application, install the same packages directly:
 
 ```bash
-python -m pip install 'openai==3.42.1' 'traceAI-openai==0.1.12' 'fi-instrumentation-otel==1.2.2'
+python -m pip install 'openai==3.42.1' 'traceAI-openai>=0.1.17' 'fi-instrumentation-otel>=1.5.3'
 ```
 
 ## Start the local server
@@ -105,7 +105,7 @@ Open **Observe** in Future AGI and select the project named by `FI_PROJECT_NAME`
 - SDK errors mark the span as ERROR. Returned `tool_calls` are recorded, but the instrumentor does not execute tools.
 - Local models may have no matching price entry, so cost can be unavailable even when token counts are present.
 
-For llama.cpp thinking control, pass `extra_body={"thinking_budget_tokens": 0}` to `client.chat.completions.create()` to disable thinking for that request. This server-specific option reaches the model server but is not included in the pinned instrumentor's invocation parameters. See the [PrismML server reference](https://docs.prismml.com/run/server) for model-specific settings.
+For llama.cpp thinking control, pass `extra_body={"thinking_budget_tokens": 0}` to `client.chat.completions.create()` to disable thinking for that request. This server-specific option reaches the model server but is not included in the span's invocation parameters. See the [PrismML server reference](https://docs.prismml.com/run/server) for model-specific settings.
 
 ## Privacy
 

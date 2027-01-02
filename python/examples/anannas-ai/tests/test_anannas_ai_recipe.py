@@ -159,9 +159,8 @@ def assert_export(receiver, project):
 
 
 def assert_parameters(attrs, *, stream=False, hide_inputs=False):
-    # The CI compatibility cell pins core 1.1.0, before hide_inputs also hid
-    # invocation parameters. Require the sentinel on the repaired core; only
-    # that historical release retains the JSON contract in masked cases.
+    # hide_inputs also hides the invocation parameters. Only core 1.1.0, which
+    # the recipe no longer installs, still sends them as JSON then.
     if hide_inputs and not LEGACY_CORE:
         assert attrs["gen_ai.request.parameters"] == "__REDACTED__"
     else:
@@ -687,9 +686,9 @@ def test_readme_requirements_and_customer_facing_pins():
         "  pytest python/examples/anannas-ai/tests -q -p no:cacheprovider --noconftest -o addopts= -rfEs"
     )
     assert commands[0] == common.format(paths="python/examples/anannas-ai/src:python:python/frameworks/openai:python/tests", package_lines="")
-    assert commands[1] == common.format(paths="python/examples/anannas-ai/src:python/tests", package_lines="  --with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0' \\\n")
+    assert commands[1] == common.format(paths="python/examples/anannas-ai/src:python/tests", package_lines="  --with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3' \\\n")
     pins = (RECIPE / "requirements.txt").read_text().splitlines()
-    assert [line for line in pins if line and not line.startswith("#")] == ["openai==3.24.0", "traceAI-openai==0.1.10", "fi-instrumentation-otel==1.1.0"]
+    assert [line for line in pins if line and not line.startswith("#")] == ["openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3"]
     for file in (RECIPE / "README.md", RECIPE / "requirements.txt", RECIPE / "src" / "app.py", Path(__file__), RECIPE / "tests" / "_fake_openai.py", RECIPE / "tests" / "loopback_guard" / "sitecustomize.py"):
         contents = file.read_text()
         assert not re.search(r"\b[A-Z]{2,5}-\d{3,}\b", contents)

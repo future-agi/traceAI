@@ -10,7 +10,7 @@ From this recipe directory:
 pip install -r requirements.txt
 ```
 
-The file pins the dependencies (see [Tests](#tests)). To install without pins:
+The file fixes the tested version of the OpenAI SDK (see [Tests](#tests)). To install the newest one:
 
 ```bash
 pip install traceAI-openai fi-instrumentation-otel openai
@@ -133,7 +133,7 @@ Published packages:
 env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="python/examples/anannas-ai/src:python/tests" \
   uv run --no-project --python 3.11 \
-  --with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0' \
+  --with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3' \
   --with 'openai==3.24.0' --with httpx --with 'wrapt<2' \
   --with opentelemetry-api --with opentelemetry-sdk --with opentelemetry-instrumentation \
   --with opentelemetry-exporter-otlp-proto-http --with requests --with protobuf \
@@ -147,7 +147,7 @@ For the `openai==1.69.0` floor, replace the SDK pin in the repository-source com
 |---|---|---|---|
 | 3.10, 3.11, 3.12, 3.13 | 3.24.0 | `traceai-openai` and `fi_instrumentation` from this repository | Commands above |
 | 3.11 | 1.69.0 (the `traceai-openai` floor) | from this repository | Commands above |
-| 3.11 | 3.24.0 | published `traceAI-openai==0.1.10` and `fi-instrumentation-otel==1.1.0` from PyPI | Commands above |
+| 3.11 | 3.24.0 | published `traceAI-openai>=0.1.17` and `fi-instrumentation-otel>=1.5.3` from PyPI | Commands above |
 
 ## Official API references
 

@@ -739,7 +739,7 @@ def test_readme_and_requirements_contract():
     assert "https://api.futureagi.com/tracer/v1/traces" in readme
     requirements = (ROOT / "requirements.txt").read_text().splitlines()
     assert [line for line in requirements if line and not line.startswith("#")] == [
-        "openai==3.42.1", "traceAI-openai==0.1.12", "fi-instrumentation-otel==1.2.2"]
+        "openai==3.42.1", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3"]
     for path in ROOT.rglob("*"):
         if path.is_file() and "__pycache__" not in path.parts and path.suffix in {".py", ".md", ".txt"}:
             text = path.read_text()

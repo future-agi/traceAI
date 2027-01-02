@@ -7,11 +7,11 @@ Trace Weaviate collection queries and object writes with retrieval counts, opera
 - **Weaviate client6:** use `TracedWeaviateCollection` or `TracedWeaviateCollectionAsync`. Requires Java 17+, `io.weaviate:client6` 6.0.0–6.3.2 and Weaviate server 1.32+.
 - **Legacy client v5:** keep using `TracedWeaviateClient` with `io.weaviate:client:5.5.0`. This entry point is retained for existing applications; it does not accept client6. Weaviate has discontinued v5, so use client6 for new applications.
 
-The v6 adapters require a [local build of this checkout](../README.md#build-and-test). The published traceAI `1.0.0` and `1.0.1` artifacts do not include these classes; installing either from Central is not sufficient.
+The v6 adapters need version `1.0.2` or later of the traceAI Java SDK. The releases `1.0.0` and `1.0.1` do not include these classes.
 
 ## Install
 
-After building and installing this checkout locally, add these dependencies. For a released build, use the Java SDK version that includes the v6 adapters instead of the locally installed version below.
+Add these dependencies. Both are on Maven Central.
 
 ```xml
 <dependency>

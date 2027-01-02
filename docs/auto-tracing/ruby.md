@@ -19,7 +19,7 @@ starts only when you turn it on.
 
 ## Install
 
-The gem is not on RubyGems yet; install it from this repository as shown below.
+Install the gem from this repository as shown below.
 
 Version 0.1.0 runs from a checkout of the traceAI repository. Choose one of these
 forms.

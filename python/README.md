@@ -14,16 +14,14 @@ pip install fi-instrumentation-otel         # HTTP tracing, Python 3.10–3.15
 pip install 'fi-instrumentation-otel[grpc]' # gRPC tracing, Python 3.10–3.15
 ```
 
-The optional `evaluation` extra (including `[grpc,evaluation]`) supports Python
-3.10–3.14. Its dependency chain, including LiteLLM/fastuuid, is not yet compatible
-with Python 3.15. Use Python 3.14 or earlier for
-`pip install 'fi-instrumentation-otel[evaluation]'`; installing this extra on
-3.15 can fail while resolving or building those dependencies. It is never
-silently omitted, and it does not restrict core-only or `[grpc]` installs.
+The optional `evaluation` extra (including `[grpc,evaluation]`) supports the same
+Python versions from `fi-instrumentation-otel` 1.5.3 on:
+`pip install 'fi-instrumentation-otel[evaluation]>=1.5.3'`. With an older version
+of the package, this extra needs Python 3.14 or earlier.
 Framework instrumentors have their own runtime constraints.
 
 **New Python evaluation projects:** use Agent Learning Kit in a fresh virtual
-environment (`python -m pip install agent-learning-kit==0.3.7`). It provides
+environment (`python -m pip install agent-learning-kit`). It provides
 `fi.alk.evals` and depends on the **base** tracing distribution. Normal HTTP
 or gRPC tracing does not require the standalone `ai-evaluation` wheel.
 

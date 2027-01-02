@@ -5,8 +5,11 @@ Trace native Mistral SDK calls in Future AGI, including model inputs and outputs
 ## Install
 
 ```bash
-npm install @traceai/mistral @traceai/fi-core @mistralai/mistralai
+npm install @mistralai/mistralai
+npm install @traceai/mistral @traceai/fi-core
 ```
+
+Install the Mistral SDK first. With npm 10, a lock file made by installing all three in one step can be refused by `npm ci`; running `npm install` once more repairs it.
 
 Set `FI_API_KEY` and `FI_SECRET_KEY` to your Future AGI credentials, and `MISTRAL_API_KEY` to your own Mistral API key.
 

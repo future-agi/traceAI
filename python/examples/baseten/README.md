@@ -6,7 +6,7 @@ not need a Baseten tracing package.
 
 ## Install
 
-From this directory, install the dependency pins:
+From this directory, install the dependencies:
 
 ```bash
 pip install -r requirements.txt
@@ -180,8 +180,8 @@ CI runs the three cells below via
 | --- | --- | --- | --- |
 | 3.11 | 3.24.0 | `traceai-openai` and `fi_instrumentation` from this repository | Full suite |
 | 3.11 | 1.69.0 (the `traceai-openai` floor) | from this repository | Full suite |
-| 3.11 | 3.24.0 | published `traceAI-openai==0.1.10` and `fi-instrumentation-otel==1.1.0` from PyPI | Full suite |
+| 3.11 | 3.24.0 | published `traceAI-openai>=0.1.17` and `fi-instrumentation-otel>=1.5.3` from PyPI | Full suite |
 
 To run another row, change the `openai` pin in the command above, or replace the
-repository paths on `PYTHONPATH` with `--with 'traceAI-openai==0.1.10' --with
-'fi-instrumentation-otel==1.1.0'`.
+repository paths on `PYTHONPATH` with `--with 'traceAI-openai>=0.1.17' --with
+'fi-instrumentation-otel>=1.5.3'`.

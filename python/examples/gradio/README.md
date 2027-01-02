@@ -13,10 +13,10 @@ Pinned: `gradio==6.29.1`, the latest release on PyPI on 2026-10-05
 dependency of this example only, not of any traceAI package. `openai` is
 pinned to 3.24.0, the version the tests ran with.
 
-The tests (see [Tests](#tests)) pass on Python 3.10, 3.11, 3.12 and 3.13
+The tests (see [Tests](#tests)) pass on Python 3.10, 3.11, 3.12, 3.13 and 3.14
 against loopback fakes only: no model key, no live Future AGI project. One
 opt-in test also installs `requirements.txt` from PyPI.
-`fi-instrumentation-otel` and `traceAI-openai` declare Python <3.14.
+`fi-instrumentation-otel` and `traceAI-openai` declare Python >=3.10,<3.16.
 Statements marked "source reading" come from the pinned code and are not
 exercised by the tests.
 
@@ -185,18 +185,18 @@ To turn content on, call `init_tracing(trace_content=True)`. **Warning:** the
 span then carries the whole conversation that `predict` sends, on every turn:
 `gen_ai.input.messages.<i>.message.role` and `.content` for each history
 message and the new one, `gen_ai.output.messages.0.message.*` and
-`output.value` for the answer, and `input.value`, which holds the text of the
-request's first message (on later turns, an earlier user message, not the
-latest). Tested. With content on, traceAI's `FI_HIDE_INPUTS` and
+`output.value` for the answer, and `input.value`, which holds the text of all
+messages of the request. Tested. With content on, traceAI's `FI_HIDE_INPUTS` and
 `FI_HIDE_OUTPUTS` environment variables apply again (source reading,
 `fi_instrumentation/instrumentation/config.py`).
 
-Not covered by the switch: when the model call raises, the span records the
-exception type, message and stack trace as an `exception` event, and the
-type and message in the status description. For an HTTP error the message
-includes the error body the model host returned (tested with a 500 whose
-body holds no message text; a host that echoes the prompt in its error body
-would put it in the span).
+The switch also decides about errors. When the model call raises and content
+is off, the span has status ERROR and an `exception` event with the exception
+type only. With content on, the event also has the message and the stack
+trace, and the status description has the message. For an HTTP error the
+message includes the error body the model host returned, and a host that
+echoes the prompt there puts it in the span. Tested with a 500, content off
+and on.
 
 No Future AGI key, secret or OpenAI key appears in any exported span or
 resource, or in the app's output (tested). The keys travel only as request
@@ -279,7 +279,7 @@ reading).
 
 The replay re-runs `src/app.py` the way `watchfn` does: once before the
 first turn, as at startup, and once between the two turns, as after a save.
-The tests count both warnings twice. It is not a `gradio src/app.py` run:
+The tests count this warning twice. It is not a `gradio src/app.py` run:
 the tests open no server port.
 
 ## Troubleshooting
@@ -344,8 +344,7 @@ opens a browser or a Gradio server port.
 - **Opt-in: the published releases.** With `GRADIO_RECIPE_PUBLISHED_PINS=1`,
   one more test creates a fresh virtualenv, runs
   `pip install -r requirements.txt` from PyPI, checks that
-  `fi_instrumentation` and `traceai_openai` load from that virtualenv at
-  `fi-instrumentation-otel` 1.1.0 and `traceAI-openai` 0.1.10, and runs the
+  `fi_instrumentation` and `traceai_openai` load from that virtualenv, and runs the
   same two turns into the `Receiver`: one export at `/tracer/v1/traces` with
   both keys, two LLM spans with one session digest, content off, no key or
   session hash in the export. It needs network access to PyPI and is
@@ -358,36 +357,32 @@ env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \
   PYTHONPATH="python:python/frameworks/openai:python/tests" \
   uv run --no-project --python 3.11 \
   --with 'pytest==9.1.1' --with 'gradio==6.29.1' --with 'anyio==4.15.1' \
-  --with 'openai==3.24.0' --with 'opentelemetry-api==1.45.0' \
-  --with 'opentelemetry-sdk==1.45.0' \
-  --with 'opentelemetry-exporter-otlp-proto-http==1.45.0' \
-  --with 'opentelemetry-proto==1.45.0' \
-  --with 'opentelemetry-instrumentation==0.66b0' --with 'wrapt==1.17.3' \
+  --with 'openai==3.24.0' --with 'opentelemetry-api==1.45.3' \
+  --with 'opentelemetry-sdk==1.45.3' \
+  --with 'opentelemetry-exporter-otlp-proto-http==1.45.3' \
+  --with 'opentelemetry-proto==1.45.3' \
+  --with 'opentelemetry-instrumentation==0.66b3' --with 'wrapt==1.17.3' \
   --with 'requests==2.34.2' --with 'jsonschema==4.26.0' \
   --with 'pydantic==2.13.5' --with 'protobuf==7.36.2' \
   pytest python/examples/gradio/tests -q -p no:cacheprovider \
   --noconftest -o addopts= -rfEs
 ```
 
-For Python 3.13, replace `--python 3.11`. A full run takes under a minute.
+For another Python version, replace `--python 3.11`. A full run takes about a minute.
 The thread-pool results depend on anyio, so it is pinned with Gradio.
 
 In that command, `register()` and the instrumentor come from this
 repository's `python/fi_instrumentation` and `python/frameworks/openai`, not
-from the releases pinned in `requirements.txt`. The published
-`traceAI-openai` 0.1.10 wheel's `traceai_openai` package is byte-identical to
-`python/frameworks/openai/traceai_openai`. The published
-`fi-instrumentation-otel` 1.1.0 differs from `python/fi_instrumentation`
-only in shutdown handling (log calls instead of `print`, a lock, and its
-exporters also calling the base `shutdown()`) and one extra provider enum
-value.
+from the releases that `requirements.txt` installs.
 
 The opt-in test runs the published releases instead. Add
 `GRADIO_RECIPE_PUBLISHED_PINS=1` after `env -u PYTHONPATH` in the command
-above. On 2026-10-05 it passed on Python 3.10, 3.11, 3.12 and 3.13; pip
-resolved `wrapt` 1.17.3, `anyio` 4.15.1 and OpenTelemetry 1.45.0 (API, SDK,
-OTLP/HTTP exporter) with `opentelemetry-instrumentation` 0.66b0. Run it
-again when `requirements.txt` changes.
+above. On 2027-01-01 all tests, this one included, passed on Python 3.10,
+3.11, 3.12, 3.13 and 3.14; pip resolved `fi-instrumentation-otel` 1.5.3,
+`traceAI-openai` 0.1.17, `wrapt` 1.17.3, `anyio` 4.17.0 (4.16.0 on Python
+3.10) and OpenTelemetry 1.45.3 (API, SDK, OTLP/HTTP exporter) with
+`opentelemetry-instrumentation` 0.66b3. Run it again when `requirements.txt`
+changes.
 
 No CI job runs this example. Re-run the command above when Gradio, anyio or
 the OpenAI instrumentor changes.

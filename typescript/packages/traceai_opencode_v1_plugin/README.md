@@ -16,7 +16,7 @@ Create an API key and secret key on the [Future AGI keys page](https://app.futur
 npx @traceai/agents setup opencode-v1 --project coding-agents
 ```
 
-Enter your keys in the masked terminal prompts. Setup checks the destination, stores credentials in an owner-only file, and adds `@traceai/opencode-v1-plugin@0.1.0` to OpenCode's `plugin` array without replacing other settings. Restart OpenCode; its native plugin loader installs the package.
+Enter your keys in the masked terminal prompts. Setup checks the destination, stores credentials in an owner-only file, and adds `@traceai/opencode-v1-plugin`, with the version that this setup uses, to OpenCode's `plugin` array without replacing other settings. Restart OpenCode; its native plugin loader installs the package.
 
 Content capture is on by default. Prompts, assistant output and tool input/output may include file text and secrets the agent reads. To keep only structure and usage, add `--no-capture-content` to setup.
 

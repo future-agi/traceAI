@@ -56,7 +56,7 @@ With the fallback off, a trace that has no session at all is kept only when it c
 
 ### Before You Run the Examples
 
-- **Versions:** contact sampling needs a release after `fi-instrumentation-otel` 1.5.2, `@traceai/fi-core` 1.4.2 and `traceai-java-core` 1.4.1.
+- **Versions:** contact sampling needs `fi-instrumentation-otel` 1.5.3, `@traceai/fi-core` 1.4.3 or `traceai-java-core` 1.5.0, or a later version.
 - **TypeScript packages:** `npm install @traceai/fi-core @opentelemetry/api@~1.9.0 @opentelemetry/sdk-trace-node@^2.12.1 @opentelemetry/exporter-trace-otlp-http@~0.223.2`. The programs are ES modules: save them as `.mts`, or set `"type": "module"` in `package.json`.
 - **First check:** `contact-1` has bucket 7527, so at a rate of 1% its traces reach only Jaeger. To see a trace in Future AGI, use the contact `c8` (bucket 20), or set the rate to `1.0` (option A: `FI_SAMPLE_BUCKET_MAX=9999` for the collector).
 - **Shutdown:** the batch processors send every few seconds. Shut the provider down when your application stops, or the last spans are lost. The Java and TypeScript programs do it in their last line; in Python the provider does it when the interpreter exits.

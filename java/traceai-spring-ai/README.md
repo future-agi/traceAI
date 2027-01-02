@@ -2,11 +2,11 @@
 
 Use Spring AI's native Micrometer observations and Spring Boot's OpenTelemetry pipeline. `SpringAIObservationFilter` enriches model, embedding, and tool spans for Future AGI. Pair it with `SpringAITracingObservationHandler` to preserve error privacy and avoid reporting incomplete chat operations as successful, using the same native spans and OpenTelemetry provider/exporter.
 
-> The adapter in this source tree is not in the old Maven Central `1.0.0` artifact, which targeted Spring AI `1.0.0-M4`. Until the next Java SDK release, build this checkout locally with `mvn -f java/pom.xml -pl traceai-spring-ai -am install`. Do not install the M4 artifact into a modern Spring AI application.
+> The adapter needs version `1.0.2` or later of the traceAI Java SDK. Do not install `1.0.0` or `1.0.1` into a modern Spring AI application.
 
 ## Configure Spring Boot
 
-Keep your existing Spring AI model configuration. Add `com.futureagi:traceai-spring-ai` at the version built from this checkout, `spring-boot-starter-actuator`, `micrometer-tracing-bridge-otel`, and `opentelemetry-exporter-otlp`. Let your Boot BOM manage Micrometer and OpenTelemetry. Boot 4.1 also needs `org.springframework.boot:spring-boot-micrometer-tracing-opentelemetry` for its native tracing auto-configuration.
+Keep your existing Spring AI model configuration. Add `com.futureagi:traceai-spring-ai` at version `1.0.2` or later, `spring-boot-starter-actuator`, `micrometer-tracing-bridge-otel`, and `opentelemetry-exporter-otlp`. Let your Boot BOM manage Micrometer and OpenTelemetry. Boot 4.1 also needs `org.springframework.boot:spring-boot-micrometer-tracing-opentelemetry` for its native tracing auto-configuration.
 
 Register the maintained filter and handler below. The handler replaces Boot's generic `DefaultTracingObservationHandler`; if you already define that handler yourself, replace it rather than registering both. For handled tool failures, also wire the exception decorator at the [tool manager construction point](#tool-execution-failures); do not replace application processor beans.
 
@@ -138,7 +138,7 @@ For a wrapper stream subscribed on another thread, bind an explicit parent and T
 
 ## Tool call spans for callers without native tracing
 
-`TracedToolCallback` wraps a `ToolCallback` and records one `execute_tool <tool name>` span per call, for both `call(String)` and `call(String, ToolContext)`: an INTERNAL span, child of the current span and current while the tool runs, with `fi.span.kind=TOOL`, `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.description`, the arguments as `input.value` and the result as `output.value`. Spring AI does not give a callback its call id, so `gen_ai.tool.call.id` is not set. A failure is recorded with status `ERROR`, the type and the message of the exception (no stack trace), and the original exception is rethrown.
+`TracedToolCallback` needs version `1.5.0` or later. It wraps a `ToolCallback` and records one `execute_tool <tool name>` span per call, for both `call(String)` and `call(String, ToolContext)`: an INTERNAL span, child of the current span and current while the tool runs, with `fi.span.kind=TOOL`, `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.tool.description`, the arguments as `input.value` and the result as `output.value`. Spring AI does not give a callback its call id, so `gen_ai.tool.call.id` is not set. A failure is recorded with status `ERROR`, the type and the message of the exception (no stack trace), and the original exception is rethrown.
 
 ```java
 List<ToolCallback> callbacks = TracedToolCallback.wrapAll(

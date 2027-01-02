@@ -3,8 +3,10 @@
 OpenTelemetry instrumentation for [Oracle Open Agent Spec](https://github.com/oracle/agent-spec)
 (`pyagentspec`, import `pyagentspec`).
 
+Install it from this repository:
+
 ```bash
-pip install traceAI-agentspec
+pip install "traceAI-agentspec @ git+https://github.com/future-agi/traceAI.git#subdirectory=python/frameworks/agentspec"
 ```
 
 ```python

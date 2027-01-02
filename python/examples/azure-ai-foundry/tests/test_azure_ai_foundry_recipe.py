@@ -55,7 +55,7 @@ SOURCE_COMMAND = """env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \\
 PUBLISHED_COMMAND = """env -u PYTHONPATH PYTHONDONTWRITEBYTECODE=1 \\
   PYTHONPATH="python/examples/azure-ai-foundry/src:python/tests" \\
   uv run --no-project --python 3.11 \\
-  --with 'openai==3.24.0' --with 'traceAI-openai==0.1.10' --with 'fi-instrumentation-otel==1.1.0' \\
+  --with 'openai==3.24.0' --with 'traceAI-openai>=0.1.17' --with 'fi-instrumentation-otel>=1.5.3' \\
   --with httpx --with 'wrapt<2' --with pytest \\
   pytest python/examples/azure-ai-foundry/tests -q -p no:cacheprovider --noconftest -o addopts= -rfEs"""
 
@@ -593,7 +593,7 @@ def test_readme_and_requirement_pins():
     assert "Requires Python 3.10 or later" in readme
     assert "Azure hosts must use `https://`" in readme
     assert "`FI_HIDE_INPUTS` does not cover" in readme
-    assert "published `traceAI-openai==0.1.10` and `fi-instrumentation-otel==1.1.0`" in readme
+    assert "published `traceAI-openai>=0.1.17` and `fi-instrumentation-otel>=1.5.3`" in readme
     exports = dict(re.findall(r'^export (\w+)="([^"]*)"$', readme, re.MULTILINE))
     assert exports["FI_API_KEY"] == FI_KEY
     assert exports["FI_SECRET_KEY"] == FI_SECRET
@@ -602,5 +602,5 @@ def test_readme_and_requirement_pins():
     for forbidden in ("prepared environment", "sk-", "all models", "every call"):
         assert forbidden not in readme
     assert (RECIPE / "requirements.txt").read_text().splitlines()[1:] == [
-        "openai==3.24.0", "traceAI-openai==0.1.10", "fi-instrumentation-otel==1.1.0",
+        "openai==3.24.0", "traceAI-openai>=0.1.17", "fi-instrumentation-otel>=1.5.3",
     ]

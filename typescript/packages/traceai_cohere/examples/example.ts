@@ -6,7 +6,7 @@
  *
  * Prerequisites:
  * 1. Set environment variables (see .env.example)
- * 2. Install dependencies: pnpm install
+ * 2. Install dependencies: npm install
  * 3. Run: npx ts-node example.ts
  */
 
@@ -150,10 +150,12 @@ async function main() {
       model: "embed-english-v3.0",
       inputType: "search_document",
     });
-    console.log("Embeddings count:", embedResponse.embeddings.length);
-    if (Array.isArray(embedResponse.embeddings[0])) {
-      console.log("First embedding dimensions:", embedResponse.embeddings[0].length);
-      console.log("First embedding (first 5 values):", embedResponse.embeddings[0].slice(0, 5));
+    // Without embeddingTypes the answer is a list of float vectors.
+    if (Array.isArray(embedResponse.embeddings)) {
+      const [first] = embedResponse.embeddings;
+      console.log("Embeddings count:", embedResponse.embeddings.length);
+      console.log("First embedding dimensions:", first?.length);
+      console.log("First embedding (first 5 values):", first?.slice(0, 5));
     }
     console.log();
 
@@ -169,7 +171,9 @@ async function main() {
       model: "embed-multilingual-v3.0",
       inputType: "search_document",
     });
-    console.log("Multilingual embeddings count:", multilingualEmbedResponse.embeddings.length);
+    if (Array.isArray(multilingualEmbedResponse.embeddings)) {
+      console.log("Multilingual embeddings count:", multilingualEmbedResponse.embeddings.length);
+    }
     console.log();
 
     // === Test Case 8: Rerank ===
