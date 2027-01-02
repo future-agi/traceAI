@@ -643,6 +643,18 @@ class _AdapterCallWrapper(_WithTracer):
         return response
 
 
+def _record_error(span: trace_api.Span, exception: BaseException) -> None:
+    """Fail the span as start_as_current_span does; FITracer applies hide_error_details."""
+    try:
+        description = f"{type(exception).__name__}: {exception}"
+    except Exception:
+        description = type(exception).__name__
+    try:
+        span.record_exception(exception)
+    finally:
+        span.set_status(StatusCode.ERROR, description)
+
+
 class _EmbedderCallWrapper(_WithTracer):
     """Supplement DSPy's callback-free embedding API, sharing sync/async policy."""
 
@@ -669,9 +681,7 @@ class _EmbedderCallWrapper(_WithTracer):
                 yield span
             except BaseException as exception:
                 # asyncio.CancelledError is not an Exception on supported Python.
-                # FITracer still applies the configured error-detail policy.
-                span.record_exception(exception)
-                span.set_status(StatusCode.ERROR)
+                _record_error(span, exception)
                 raise
             else:
                 span.set_status(StatusCode.OK)
