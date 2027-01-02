@@ -259,7 +259,7 @@ export class TogetherInstrumentation extends InstrumentationBase {
     ] as const;
     let available = 0;
     for (const [ResourceConstructor, wrapper] of candidates) {
-      const resource = ResourceConstructor?.prototype;
+      const resource = findCreateOwner(ResourceConstructor?.prototype);
       if (!resource || typeof resource.create !== "function") continue;
       available++;
       // A second instrumentor or a CJS/ESM alias must not double-wrap the same resource.
@@ -499,13 +499,34 @@ export class TogetherInstrumentation extends InstrumentationBase {
   ) {
     const Together = (moduleExports.Together ?? moduleExports.default ?? moduleExports) as TogetherExports;
     for (const constructor of [Together.Chat?.Completions, Together.Completions, Together.Embeddings]) {
-      const resource = constructor?.prototype;
+      const resource = findCreateOwner(constructor?.prototype);
       if (resource && this._resources.delete(resource)) {
         this._unwrap(resource, "create");
         patchedResources.delete(resource);
       }
     }
   }
+}
+
+/** SDK 1.x names the resource on its base class, for example ["chat", "completions"]. */
+function resourceKey(prototype: object): unknown {
+  return (prototype.constructor as { _key?: unknown } | undefined)?._key;
+}
+
+/**
+ * The prototype to patch. SDK 1.x defines create() on a base class, and its stream() helper
+ * calls that base class directly, so a wrapper on the subclass would miss it.
+ * Only a base class of the same resource qualifies: one shared by several resources would mislabel them.
+ */
+function findCreateOwner(prototype: Resource | undefined): Resource | undefined {
+  let owner: Resource | undefined;
+  for (let current = prototype; current; current = Object.getPrototypeOf(current) as Resource | undefined) {
+    if (current !== prototype && (!resourceKey(current) || resourceKey(current) !== resourceKey(prototype!))) break;
+    // An application override may sit above an existing patch: keep that patch, do not add another.
+    if (patchedResources.has(current)) return current;
+    if (!owner && Object.prototype.hasOwnProperty.call(current, "create")) owner = current;
+  }
+  return owner ?? prototype;
 }
 
 /**
