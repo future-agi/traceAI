@@ -433,6 +433,25 @@ func CredentialAttributeKey(name string) bool {
 	return credentialNameRule(name, textRule.Load())
 }
 
+var pathStart = regexp.MustCompile(`^(?:[\\/~.]|[A-Za-z]:[\\/])`)
+
+// SecretVariable reports whether the value of an environment variable is a
+// secret. A vocabulary word (pwd, pass, pin, ...) counts only as the last word
+// of the name, and never for a path: DB_PASS and MYSQL_PWD hold a secret,
+// SINGLE_PASS_MODE does not, and PWD is the name every shell gives the current
+// folder.
+func SecretVariable(name, value string) bool {
+	if !CredentialAttributeKey(name) {
+		return false
+	}
+	p := privacyRules
+	if len(pathParts(name)) > p.Limits.Depth || p.pattern(p.normalize(name)) {
+		return true
+	}
+	words := strings.FieldsFunc(name, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.Is(unicode.Nd, c) })
+	return len(words) > 0 && vocabulary(words[len(words)-1]) && !pathStart.MatchString(value)
+}
+
 // credentialName is CredentialAttributeKey inside an export: a name of more
 // than limits.max_depth components raises pathBudgetExceeded.
 // words is as in credentialNameRule.

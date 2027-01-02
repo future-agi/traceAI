@@ -1,4 +1,4 @@
-import { longEnoughSecret, isCredentialName, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
+import { longEnoughSecret, isSecretValue, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
 
 /** A redaction marker, alone or after a credential scheme word ("Bearer [REDACTED]"): it stands for a value already hidden. */
 const hiddenMarker = (value: unknown): boolean => isRedactionMarker(value) || isSchemeMarker(value);
@@ -73,5 +73,5 @@ export function markSecretDiscoveryFailed(): void {
 /** @internal Seed once at agent initialization, including credentials passed as code options. */
 export function seedSecrets(env: Record<string, string | undefined>, configured: readonly unknown[] = []): void {
   for (const value of configured) registerSecret(value);
-  for (const [name, value] of Object.entries(env)) if (isCredentialName(name, "environment")) registerSecret(value);
+  for (const [name, value] of Object.entries(env)) if (isSecretValue(name, value ?? "", "environment")) registerSecret(value);
 }

@@ -747,8 +747,18 @@ function swapOnce(input: string, from: string, to: string): string {
   if (input.split(from).length !== 2) throw new Error("Privacy oracle source boundary drift: " + JSON.stringify(from.slice(0, 90)));
   return input.replace(from, () => to);
 }
+// Which recorded values are remembered as secrets (isSecretValue, in the v4 section): the pinned sources asked for the name only.
+const DISCOVERY_RESTORE: [current: string, base: string][] = [
+  ["isSecretValue(pair.decodedName, pair.decodedValue, true)", "isCredentialName(pair.decodedName, true)"],
+  ["const secret = (text: string) => !exemptToken && isSecretValue(path, text, query);", "const credential = isCredentialName(path, query) && !exemptToken;"],
+  ["if (secret(value)) {", "if (credential) {"],
+  ["} else if (typeof value === \"number\" || typeof value === \"boolean\") { if (secret(String(value))) add(String(value)); }",
+   "} else if (credential && (typeof value === \"number\" || typeof value === \"boolean\")) add(String(value));"],
+  ["if (isSecretValue(name, value)) {", "if (isCredentialName(name)) {"],
+];
 function restoreV4(input: string): string {
   let out = replaceSection(input, V4_START, "export interface PrivacyBudget", "");
+  for (const [current, base] of DISCOVERY_RESTORE) out = swapOnce(out, current, base);
   for (const [, current, base] of V4_SWAPS) out = swapOnce(out, current, base);
   for (const [, current, base] of PY_SWAPS) out = swapOnce(out, current, base);
   for (const [, current, base] of R3_RESTORE) out = swapOnce(out, current, base);

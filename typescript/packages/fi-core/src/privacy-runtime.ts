@@ -963,6 +963,21 @@ function credentialName(name: string): boolean {
   return !javaExcluded(normalizePrivacyName(name));
 }
 const queryName = (name: string) => signed.has(normalizePrivacyName(name)) || credentialName(name);
+const PATH_START = /^(?:[\\/~.]|[A-Za-z]:[\\/])/;
+/** Whether the value under a name is a secret wherever it stands, so that it is replaced in all other text too. Under a name that
+ * is a credential name only because of a vocabulary word (pwd, pass, pin, ...) the word must be the last one of the name or of a
+ * component of it, and the value no path: DB_PASS and MYSQL_PWD hold a secret, SINGLE_PASS_MODE does not, and PWD is the name
+ * every shell gives the current folder. In recorded data a relative path under pwd is a folder as well. */
+export function isSecretValue(name: string, value: string, query: boolean | "environment" = false): boolean {
+  if (!isCredentialName(name, query)) return false;
+  const folded = normalizePrivacyName(name);
+  if (isPathOverBudget(name) || patterns.some(pattern => folded.includes(pattern)) || query === true && signed.has(folded)) return true;
+  if (PATH_START.test(value)) return false;
+  return components(name).some(part => {
+    const last = part.split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).at(-1) ?? "";
+    return vocabulary(last) && (query === "environment" || !/pwd$/i.test(last) || !/[\\/]/.test(value));
+  });
+}
 
 const PAIR_NAME_CHARS = new Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-[]");
 const PAIR_NAME_START = new Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_");
@@ -5130,7 +5145,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
       // A pair whose decoded value is a redaction marker, alone or after a scheme word, is not learned in either spelling
       // (`%5BREDACTED%5D` and `Bearer+[REDACTED]` are such spellings), nor one whose marker prose punctuation follows or a capped text
       // cuts (`[REDACTED],` and `%5BREDACTE` at the end of the text).
-      for (const pair of queryParts(url).pairs) if (pair.equals && isCredentialName(pair.decodedName, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue) && !isTrailedOrCutQueryMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
+      for (const pair of queryParts(url).pairs) if (pair.equals && isSecretValue(pair.decodedName, pair.decodedValue, true) && !isRedactionMarker(pair.decodedValue) && !isSchemeMarker(pair.decodedValue) && !isTrailedOrCutQueryMarker(pair.decodedValue)) { add(pair.value); add(pair.decodedValue); }
     };
     if (isURLValue(value, inspect)) visit(value);
     else {
@@ -5155,9 +5170,9 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
     const json = typeof value === "string" && jsonContainer(value);
     if (typeof value === "string" && json && value.length > MAX_DISCOVERY_BODY_BYTES) throw new Error("Privacy discovery body budget");
     charge(budget, depth, typeof value === "string" ? value.length : 0);
-    const credential = isCredentialName(path, query) && !exemptToken;
+    const secret = (text: string) => !exemptToken && isSecretValue(path, text, query);
     if (typeof value === "string") {
-      if (credential) {
+      if (secret(value)) {
         add(value);
         if (leaf(path).endsWith("authorization")) { inspect?.(value.length); add(value.replace(/^\S+\s+/, "")); }
       } else {
@@ -5168,7 +5183,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
           visit(parsed, "", depth + 1);
         }
       }
-    } else if (credential && (typeof value === "number" || typeof value === "boolean")) add(String(value));
+    } else if (typeof value === "number" || typeof value === "boolean") { if (secret(String(value))) add(String(value)); }
     else if (value && typeof value === "object" && !seen.has(value)) {
       seen.add(value);
       const items = entries(value); if (items.length > budget.nodes) throw new Error("Privacy discovery budget");
@@ -5183,7 +5198,7 @@ function discover(sources: Iterable<unknown>, entries = dataEntries, tokenParent
 }
 export function credentialSecrets(headers: Record<string, string>, configured: readonly string[] = []): string[] {
   const values = new Set(configured);
-  for (const [name, value] of Object.entries(headers)) if (isCredentialName(name)) {
+  for (const [name, value] of Object.entries(headers)) if (isSecretValue(name, value)) {
     values.add(value); if (leaf(name).endsWith("authorization")) values.add(value.replace(/^\S+\s+/, ""));
   }
   return [...values].filter(value => longEnoughSecret(value) && value !== replacement && !isRedactionMarker(value) && !isSchemeMarker(value)).sort((a, b) => b.length - a.length);

@@ -115,7 +115,7 @@ func (s *secretSnapshot) replace(text string) string {
 func seedSecrets(c Config) {
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
-		if wire.CredentialAttributeKey(name) {
+		if wire.SecretVariable(name, value) {
 			RegisterSecret(value)
 		}
 	}
