@@ -17,6 +17,29 @@ dotnet add package fi-instrumentation-otel
 Set `FI_API_KEY`, `FI_SECRET_KEY`, and `FI_PROJECT_NAME` in your environment before
 starting the application. Keep credentials outside source control.
 
+Spans go to `https://api.futureagi.com`, or to the address in `FI_BASE_URL`. When the
+trace collector has a different address, as on self-hosted Docker installs, set
+`FI_TRACES_URL`, with or without the path: it is used in place of `FI_BASE_URL`. A
+`/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`; a path in
+front of it and a query stay. An `Endpoint` set in code comes first. Write the address with `http://` or
+`https://`; `Register` stops with an error that names the variable when it cannot be read.
+
+When `FI_BASE_URL` is set but empty, no traces are sent, one line on the error output says so, and your
+application runs on. The same holds for an empty `FI_GRPC_URL` with `Transport.Grpc`. Remove the variable
+to send to the Future AGI cloud. An empty `FI_TRACES_URL` counts as not set.
+
+A redirect of the collector with HTTP 307 or 308 is followed on the same host, on any port, but never
+from `https://` to `http://`. Any other redirect is not followed, so your keys never go to another
+host; one line on the error output says why. Set the final address then.
+
+`OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` are for your other
+OpenTelemetry exporters: traceAI neither reads nor sends them.
+
+With `Transport.Grpc`, spans go to the address in `FI_GRPC_URL`. Set it whenever
+`FI_BASE_URL` or `FI_TRACES_URL` names another host than the default one: without it no
+spans are sent over gRPC, and one warning says so. HTTP, the default transport, needs no
+`FI_GRPC_URL`.
+
 ## Quick start
 
 ```csharp
@@ -43,7 +66,8 @@ Without it, `Register` and `RegisterFromEnvironment` use `ProjectType.Experiment
 This creates a manual span, not an LLM request. Provider SDKs and their credentials
 remain the application's responsibility. Use `TraceAI.Register` to configure
 tracing in code, and `TraceConfig` to control sensitive attribute capture.
-`TraceAI.Shutdown()` flushes pending telemetry when the application exits.
+`TraceAI.Shutdown()` flushes pending telemetry when the application exits. A tracer that is
+used after it runs your work without a span and writes one warning on the error output.
 
 `TraceAI.Register(options => options.Sampler = new OpenTelemetry.Trace.AlwaysOffSampler())`
 selects a custom OpenTelemetry sampler for the provider that registration creates.
@@ -107,13 +131,24 @@ narrower flags preserve sibling metadata and other content types.
 `FI_HIDE_EMBEDDING_VECTORS` hides embedding vectors, including indexed values.
 
 Error messages and stack traces can contain the same sensitive content. By
-default, enabling any of these input/output hiding flags also omits error details:
+default, enabling any of these input/output hiding flags, except
+`FI_HIDE_INPUT_IMAGES` and `FI_HIDE_EMBEDDING_VECTORS`, also omits error details:
 status descriptions, `error.message`, `exception.message`, and
 `exception.stacktrace`. Error status and exception types remain available.
 Set `FI_HIDE_ERROR_DETAILS=true` or call `.HideErrorDetails()` to hide error details
 without hiding inputs or outputs. An explicit `false` keeps error details even
 when content hiding is enabled; use that override only if those details are safe
 to export. Builder methods override their environment defaults.
+
+`FISpan.SetError` writes `<redacted>` in place of a credential in these error details:
+words with the form of a key (model provider, payment, code host, chat and cloud keys,
+JSON web tokens, private keys, `Bearer` values), and the values of the usual provider
+key variables, such as `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` or `COHERE_API_KEY`,
+whatever their form. The variables are read once and never logged. A value counts as a
+key when it has at least 16 characters, 8 different ones, a letter and a digit, and is
+not a URL, a file path or text with spaces; it is replaced where no letter or digit
+touches it, so placeholders such as `your-api-key-here` and longer words stay as they
+are. The exception your application receives is unchanged.
 
 These controls apply to the `FISpan` API and context attributes added by `FITracer`.
 Writing directly to its underlying

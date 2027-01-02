@@ -3,7 +3,7 @@ from abc import ABC
 from contextlib import contextmanager
 from copy import copy, deepcopy
 from enum import Enum
-from inspect import getattr_static, signature
+from inspect import getattr_static, iscoroutinefunction, signature
 from logging import getLogger
 from typing import (
     TYPE_CHECKING,
@@ -38,6 +38,7 @@ from opentelemetry import trace as trace_api
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor  # type: ignore
 from opentelemetry.trace import StatusCode
 from opentelemetry.util.types import AttributeValue
+from traceai_dspy._call_keys import error_texts, remember_keys
 from traceai_dspy._privacy import (
     capture_attributes, generation_parameters, lm_inputs, payload,
 )
@@ -109,12 +110,11 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
                 callback_classes,
                 callback_roots,
             )
+            from traceai_dspy._registry import register
 
-            # Check settings ownership before mutating global methods or hooks.
-            # Do not replace or mutate the application's callback list.
             callback = _DSPyCallback(self._tracer, self._config)
-            dspy.configure(callbacks=[*dspy.settings.callbacks, callback])
             self._callback = callback
+            self._patches.extend(register(callback))
 
             # Callbacks remain the sole span producers. Lexical guards restore
             # OTel context after DSPy's FIFO teardown of all user callbacks.
@@ -136,12 +136,30 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
             self._patch(
                 dspy.Retrieve, "forward", _RetrieverForwardWrapper, callback=callback
             )
+            self._patch_native_engine()
 
         # DSPy does not emit callbacks for these two components. Only these
         # supplemental patches produce spans on callback-capable releases.
         self._patch(getattr(dspy, "ColBERTv2", None), "__call__", _RetrieverModelCallWrapper)
         self._patch(getattr(dspy, "Embedder", None), "__call__", _EmbedderCallWrapper)
         self._patch(getattr(dspy, "Embedder", None), "acall", _AsyncEmbedderCallWrapper)
+
+    def _patch_native_engine(self) -> None:
+        """Read the token usage of the requests DSPy sends without LiteLLM."""
+        from traceai_dspy import _usage
+
+        for cls in _usage.native_engine_classes():
+            is_async = iscoroutinefunction(cls.complete)
+            self._patch(
+                cls,
+                "complete",
+                _usage.AsyncCompleteWrapper if is_async else _usage.CompleteWrapper,
+            )
+            self._patch(
+                cls,
+                "stream",
+                _usage.AsyncStreamWrapper if is_async else _usage.StreamWrapper,
+            )
 
     def _patch_callback_class(self, cls: type) -> None:
         from traceai_dspy._context import callback_methods
@@ -163,13 +181,13 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
         self._patches.append((cls, method, original, patched, owned))
 
     def _uninstrument(self, **kwargs: Any) -> None:
-        import dspy
-
         if callback := getattr(self, "_callback", None):
+            from traceai_dspy._registry import unregister
+
             # Captured callback lists (e.g. streamify / dspy.context) may outlive
             # registration. Disable new starts; in-flight calls still finish.
             callback.disable()
-            dspy.configure(callbacks=[c for c in dspy.settings.callbacks if c is not callback])
+            unregister(callback)
             self._callback = None
         for wrapper in getattr(self, "_wrappers", []):
             wrapper._enabled = False
@@ -246,6 +264,23 @@ class _WithTracer(ABC):
     def _attributes(self, attributes: Iterable[Tuple[str, Any]]) -> Dict[str, Any]:
         return capture_attributes(dict(attributes), self._config)
 
+    def _suppressed(self) -> bool:
+        return not self._enabled or bool(
+            context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY)
+        )
+
+    @contextmanager
+    def _start_span(self, name: str, attributes: Dict[str, Any]) -> Iterator[trace_api.Span]:
+        """``start_as_current_span``, with the error text of ``_record_error``."""
+        with self._tracer.start_as_current_span(
+            name, attributes=attributes, record_exception=False, set_status_on_exception=False
+        ) as span:
+            try:
+                yield span
+            except Exception as exception:
+                _record_error(span, exception, self._config)
+                raise
+
 
 class _LMCallWrapper(_WithTracer):
     """
@@ -259,7 +294,9 @@ class _LMCallWrapper(_WithTracer):
         args: Tuple[type, Any],
         kwargs: Mapping[str, Any],
     ) -> Any:
-        if not self._enabled or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._enabled:
+            remember_keys(getattr(instance, "kwargs", None), kwargs)
+        if self._suppressed():
             return wrapped(*args, **kwargs)
         span_name = instance.__class__.__name__ + ".__call__"
         attributes: Dict[str, AttributeValue] = {GEN_AI_SPAN_KIND: LLM}
@@ -290,7 +327,7 @@ class _LMCallWrapper(_WithTracer):
             # Attribute extraction must not prevent the application model call.
             # Do not include payloads or exception details in this diagnostic.
             logger.warning("Failed to extract model input attributes")
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=attributes,
         ) as span:
@@ -352,7 +389,7 @@ class _PredictForwardWrapper(_WithTracer):
         span_name = _get_predict_span_name(instance)
         arguments = _bind_arguments(wrapped, *args, **kwargs)
 
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -419,7 +456,7 @@ class _ModuleForwardWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
         span_name = instance.__class__.__name__ + ".forward"
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -436,9 +473,7 @@ class _ModuleForwardWrapper(_WithTracer):
                                 )
                             }
                             if (
-                                forward_method := getattr(
-                                    instance.__class__, "forward", None
-                                )
+                                forward_method := getattr(instance, "forward", None)
                             )
                             else {}
                         ),
@@ -501,7 +536,7 @@ class _RetrieverForwardWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
         span_name = instance.__class__.__name__ + ".forward"
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -521,12 +556,7 @@ class _RetrieverForwardWrapper(_WithTracer):
                 self._attributes(
                     _flatten(
                         {
-                            RETRIEVAL_DOCUMENTS: [
-                                {
-                                    DocumentAttributes.DOCUMENT_CONTENT: document_text,
-                                }
-                                for document_text in prediction.get("passages", [])
-                            ],
+                            RETRIEVAL_DOCUMENTS: _documents(prediction),
                             **dict(_raw_output(prediction)),
                         }
                     )
@@ -534,6 +564,28 @@ class _RetrieverForwardWrapper(_WithTracer):
             )
             span.set_status(StatusCode.OK)
         return prediction
+
+
+def _documents(results: Any) -> List[Dict[str, Any]]:
+    """The documents of a retriever, which answers with records, with texts or with predictions."""
+    documents: List[Dict[str, Any]] = []
+    for result in results if isinstance(results, (list, tuple)) else [results]:
+        if isinstance(result, str):
+            documents.append({DocumentAttributes.DOCUMENT_CONTENT: result})
+        elif isinstance(result, Mapping):
+            documents.append(
+                {
+                    DocumentAttributes.DOCUMENT_ID: result.get("pid"),
+                    DocumentAttributes.DOCUMENT_CONTENT: result.get("text"),
+                    DocumentAttributes.DOCUMENT_SCORE: result.get("score"),
+                }
+            )
+        elif hasattr(result, "get"):
+            documents.extend(
+                {DocumentAttributes.DOCUMENT_CONTENT: passage}
+                for passage in result.get("passages", None) or []
+            )
+    return documents
 
 
 class _RetrieverModelCallWrapper(_WithTracer):
@@ -553,7 +605,7 @@ class _RetrieverModelCallWrapper(_WithTracer):
         class_name = instance.__class__.__name__
         span_name = class_name + ".__call__"
         arguments = _bind_arguments(wrapped, *args, **kwargs)
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -572,14 +624,7 @@ class _RetrieverModelCallWrapper(_WithTracer):
                 self._attributes(
                     _flatten(
                         {
-                            RETRIEVAL_DOCUMENTS: [
-                                {
-                                    DocumentAttributes.DOCUMENT_ID: doc["pid"],
-                                    DocumentAttributes.DOCUMENT_CONTENT: doc["text"],
-                                    DocumentAttributes.DOCUMENT_SCORE: doc["score"],
-                                }
-                                for doc in retrieved_documents
-                            ],
+                            RETRIEVAL_DOCUMENTS: _documents(retrieved_documents),
                             **dict(_raw_output(retrieved_documents)),
                         }
                     )
@@ -601,7 +646,7 @@ class _AdapterCallWrapper(_WithTracer):
             return wrapped(*args, **kwargs)
         arguments = _bind_arguments(wrapped, *args, **kwargs)
         span_name = instance.__class__.__name__ + ".__call__"
-        with self._tracer.start_as_current_span(
+        with self._start_span(
             span_name,
             attributes=self._attributes(
                 _flatten(
@@ -626,6 +671,27 @@ class _AdapterCallWrapper(_WithTracer):
                 )
             )
         return response
+
+
+def _record_error(
+    span: trace_api.Span, exception: BaseException, config: TraceConfig
+) -> None:
+    """Fail the span as start_as_current_span does; FITracer applies hide_error_details."""
+    attributes = None
+    try:
+        description = f"{type(exception).__name__}: {exception}"
+        if texts := error_texts(exception, config):
+            description, stacktrace = texts
+            attributes = {"exception.message": description, "exception.stacktrace": stacktrace}
+            # For a status with a stack trace in it FITracer takes the message of the exception
+            # itself, where the key still is.
+            description = description.split("Traceback (most recent call last)")[0].rstrip()
+    except Exception:
+        description = type(exception).__name__
+    try:
+        span.record_exception(exception, attributes=attributes)
+    finally:
+        span.set_status(StatusCode.ERROR, description)
 
 
 class _EmbedderCallWrapper(_WithTracer):
@@ -654,19 +720,23 @@ class _EmbedderCallWrapper(_WithTracer):
                 yield span
             except BaseException as exception:
                 # asyncio.CancelledError is not an Exception on supported Python.
-                # FITracer still applies the configured error-detail policy.
-                span.record_exception(exception)
-                span.set_status(StatusCode.ERROR)
+                _record_error(span, exception, self._config)
                 raise
             else:
                 span.set_status(StatusCode.OK)
+
+    def _not_traced(self, instance, kwargs):
+        if self._enabled:
+            # Also of a call that is not traced: a step around it can fail with it.
+            remember_keys(getattr(instance, "default_kwargs", None), kwargs)
+        return self._suppressed()
 
     def _finish(self, span, response):
         if not self._config.hide_embedding_vectors:
             span.set_attributes(self._attributes(_get_embedding_output(response)))
 
     def __call__(self, wrapped, instance, args, kwargs):
-        if not self._enabled or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._not_traced(instance, kwargs):
             return wrapped(*args, **kwargs)
         with self._span(wrapped, instance, args, kwargs, "__call__") as span:
             response = wrapped(*args, **kwargs)
@@ -676,7 +746,7 @@ class _EmbedderCallWrapper(_WithTracer):
 
 class _AsyncEmbedderCallWrapper(_EmbedderCallWrapper):
     async def __call__(self, wrapped, instance, args, kwargs):
-        if not self._enabled or context_api.get_value(context_api._SUPPRESS_INSTRUMENTATION_KEY):
+        if self._not_traced(instance, kwargs):
             return await wrapped(*args, **kwargs)
         # Enter in the awaiting task, not when the coroutine is constructed.
         with self._span(wrapped, instance, args, kwargs, "acall") as span:
@@ -942,8 +1012,8 @@ def _embedder_model_name(embedder: Any) -> Iterator[Tuple[str, Any]]:
 
 JSON = FiMimeTypeValues.JSON.value
 TEXT = FiMimeTypeValues.TEXT.value
-LLM = FiSpanKindValues.LLM
-EMBEDDING = FiSpanKindValues.EMBEDDING
+LLM = FiSpanKindValues.LLM.value
+EMBEDDING = FiSpanKindValues.EMBEDDING.value
 GEN_AI_SPAN_KIND = SpanAttributes.GEN_AI_SPAN_KIND
 RETRIEVER = FiSpanKindValues.RETRIEVER
 CHAIN = FiSpanKindValues.CHAIN.value

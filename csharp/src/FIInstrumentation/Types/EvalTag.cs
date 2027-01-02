@@ -51,8 +51,8 @@ public class EvalTag
             result["model"] = Model.Value.ToValue();
         if (Config != null)
             result["config"] = Config;
-        if (CustomEvalName != null)
-            result["custom_eval_name"] = CustomEvalName;
+        // Always sent, with the evaluation name as the default, as the Python and TypeScript SDKs do.
+        result["custom_eval_name"] = string.IsNullOrEmpty(CustomEvalName) ? EvalNameValue : CustomEvalName;
         if (Mapping != null)
             result["mapping"] = Mapping;
 

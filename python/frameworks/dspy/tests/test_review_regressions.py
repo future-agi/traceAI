@@ -4,7 +4,6 @@ import asyncio
 import importlib.util
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -215,20 +214,18 @@ def test_all_native_callback_contexts_restore(setup, operation, placement):
 
 @callbacks_only
 def test_registration_failure_rolls_back_guards(setup):
-    settings_module = importlib.import_module(type(dspy.settings).__module__)
-    if not hasattr(settings_module, "config_owner_thread_id"):
-        pytest.skip("DSPy predates configure thread ownership")
     instrumentor, provider, _ = setup
     dspy.configure(callbacks=[])
     originals = {
         (cls, method): vars(cls).get(method)
-        for cls in (dspy.Module, dspy.Adapter, dspy.BaseLM)
+        # Before 2.5.23 there is no dspy.BaseLM.
+        for cls in (dspy.Module, dspy.Adapter, getattr(dspy, "BaseLM", dspy.LM))
         for method in ("__call__", "__init_subclass__")
     }
     try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with pytest.raises(RuntimeError, match="thread|task"):
-                pool.submit(instrumentor.instrument, tracer_provider=provider).result()
+        with patch("traceai_dspy._registry.register", side_effect=RuntimeError("refused")):
+            with pytest.raises(RuntimeError, match="refused"):
+                instrumentor.instrument(tracer_provider=provider)
         assert not instrumentor.is_instrumented_by_opentelemetry
         for (cls, method), original in originals.items():
             assert vars(cls).get(method) is original

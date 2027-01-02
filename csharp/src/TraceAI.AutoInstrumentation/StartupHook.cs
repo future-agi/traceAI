@@ -29,6 +29,13 @@ internal class StartupHook
                 var path=typeof(StartupHook).Assembly.Location;
                 var directory=Path.GetDirectoryName(path)!;
                 var diagnostics=SharedDiagnostics();
+                // From version 11 on, the package has no build for .NET 8 and 9: such an application loads its .NET Standard
+                // build, where the agent's OpenTelemetry does not find ActivityCreationOptions<T>.TraceState.
+                if(Environment.Version.Major<10 && diagnostics.GetName().Version!.Major>10)
+                {
+                    Console.Error.WriteLine($"[traceAI auto] Tracing is off: this .NET {Environment.Version.Major} application uses System.Diagnostics.DiagnosticSource {diagnostics.GetName().Version!.Major}, next to which the agent runs on .NET 10 only (on .NET 8 use DiagnosticSource 10 or earlier, for example with OpenTelemetry 1.20). The application continues without tracing.");
+                    return;
+                }
                 var context=new AgentLoadContext(directory,diagnostics);
                 var auto=context.LoadFromAssemblyPath(Path.Combine(directory,"TraceAI.AutoInstrumentation.Runtime.dll")).GetType("TraceAI.AutoInstrumentation.TraceAIAuto")!;
                 s_initialize=auto.GetMethod("Init",BindingFlags.Static|BindingFlags.Public)!;

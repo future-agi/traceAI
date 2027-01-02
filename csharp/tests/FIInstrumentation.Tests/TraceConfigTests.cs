@@ -86,25 +86,20 @@ public class TraceConfigTests
     }
 
     [Fact]
-    public void Mask_DropsInputMessages_WhenHideInputMessagesSet()
+    public void Mask_MarksHiddenMessages_AndDropsTheirSingleKeys()
     {
-        var config = TraceConfig.Builder()
-            .HideInputMessages()
-            .Build();
-
-        var result = config.Mask(SemanticConventions.GenAiInputMessages, "[{\"role\":\"user\"}]");
-        Assert.Null(result); // Python returns None for message keys under these flags
-    }
-
-    [Fact]
-    public void Mask_DropsInputMessages_WhenHideInputsSet()
-    {
-        var config = TraceConfig.Builder()
-            .HideInputs()
-            .Build();
-
-        var result = config.Mask(SemanticConventions.GenAiInputMessages, "[{\"role\":\"user\"}]");
-        Assert.Null(result); // Python returns None for message keys under these flags
+        foreach (var config in new[] { TraceConfig.Builder().HideInputMessages().Build(), TraceConfig.Builder().HideInputs().Build() })
+        {
+            Assert.Equal(TraceConfig.RedactedValue, config.Mask(SemanticConventions.GenAiInputMessages, "[{\"role\":\"user\"}]"));
+            Assert.Null(config.Mask(SemanticConventions.GenAiInputMessages + ".0.message.role", "user"));
+            Assert.Equal("[]", config.Mask(SemanticConventions.GenAiOutputMessages, "[]"));
+        }
+        foreach (var config in new[] { TraceConfig.Builder().HideOutputMessages().Build(), TraceConfig.Builder().HideOutputs().Build() })
+        {
+            Assert.Equal(TraceConfig.RedactedValue, config.Mask(SemanticConventions.GenAiOutputMessages, "[{\"role\":\"assistant\"}]"));
+            Assert.Null(config.Mask(SemanticConventions.GenAiOutputMessages + ".0.message.role", "assistant"));
+            Assert.Equal("[]", config.Mask(SemanticConventions.GenAiInputMessages, "[]"));
+        }
     }
 
     [Fact]

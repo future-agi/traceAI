@@ -552,6 +552,12 @@ module TraceAI
           Auto.register_secret(value.sub(/\A\S+\s+/, '')) if leaf(key).end_with?('authorization')
         end
       end
+      # Text that only starts with a square bracket: one or more closed brackets that hold a few words or numbers, and text
+      # behind them, such as "[1] Paris", "[x] done", "[[ ## answer ## ]] Paris" or "[Paris](https://example.com)". No JSON
+      # goes on behind its closing bracket. It is read as the same text is behind a word. Cut or broken JSON and the
+      # printed form of an object, a pair or a list are not such text, and neither is a bracket with `[`, `{`, `#<` or a
+      # quoted pair right behind it. A name in front of them, as in "[INFO] Header(...)", is a word like any other.
+      BRACKETED_PROSE = /\A\s*+(?:(?:\[(?:[\s\d.,+-]*+|[^\[\]"'`(){}<>\\,]*+)\]|\[\[[^\[\]"'`(){}<>\\,]*+\]\])\s*+)++(?=[^\s{\[])(?!\(\s*+["']|#<)/
       # `policy` is set only by scrub_provider_response, for the parsed provider
       # response it was given. Nested JSON strings never inherit it.
       # `hinted` says that `hints` already hold the media context of this value's own siblings, read from the attributes as
@@ -621,7 +627,7 @@ module TraceAI
             return replacement
           end
           structured = false
-          if value.lstrip.start_with?('{', '[')
+          if value.lstrip.start_with?('{', '[') && !BRACKETED_PROSE.match?(value)
             # Preserve S1's fail-closed policy for partial/malformed JSON strings.
             parsed, duplicates = Codec.parse_members(value)
             context = media_context(path, media, audio, hints)

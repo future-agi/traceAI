@@ -41,8 +41,10 @@ without `bundle exec` is traced only if the script itself runs
 warning at exit only when a Future AGI key pair is set (without keys it prints
 nothing about Bundler). In a directory without a `Gemfile`, `ruby app.rb` works as is.
 
-With Bundler you can also add the gem to the application's `Gemfile` and keep the
-same `RUBYOPT`. Use `require: false`, so that `RUBYOPT` stays the switch:
+With Bundler you can also add the gem to the application's `Gemfile`. Keep the same
+`RUBYLIB` and `RUBYOPT`: Ruby loads the agent before Bundler reads the `Gemfile`, and
+stops with a `LoadError` when it does not find it. Use `require: false`, so that
+`RUBYOPT` stays the switch:
 
 ```ruby
 gem 'traceai-auto', path: '/path/to/traceAI/ruby', require: false
@@ -214,6 +216,7 @@ content, and a file that does not exist prints nothing.
 | --- | --- |
 | `FI_API_KEY`, `FI_SECRET_KEY` | Future AGI credentials. Used only as a complete pair from one source. |
 | `FI_BASE_URL` | Collector base URL. A `base_url` in the config file is used only when the key pair comes from the same file. |
+| `FI_TRACES_URL` | The trace collector, when its address is not `FI_BASE_URL`, with or without the `/tracer/v1/traces` path. It is used in place of `FI_BASE_URL`; a `base_url` in code comes first. |
 | `FI_ALLOW_INSECURE_HTTP` | Exactly `1` allows keys over plaintext `http://` to a non-loopback, non-Future-AGI `FI_BASE_URL`. Future AGI hosts always require `https://`. |
 | `FI_PROJECT_NAME`, `FI_PROJECT_TYPE`, `FI_PROJECT_VERSION_NAME` | Project routing. The default name is `OTEL_SERVICE_NAME`, then the working directory name. |
 | `FI_INSTRUMENTATIONS`, `FI_DISABLED_INSTRUMENTATIONS` | Allow or deny integrations. `wire` covers both transports; `net_http` or `httpx` alone enables the wire layer for that transport only; `rack` controls server spans. `ruby_llm` controls the RubyLLM spans. An allowlist must name every integration you want, for example `wire,rack,ruby_llm`. |

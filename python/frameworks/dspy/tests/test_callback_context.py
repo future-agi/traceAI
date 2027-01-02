@@ -44,6 +44,9 @@ def test_user_callback_context_is_restored(placement, operation, fail):
 
     if operation == "async_module" and not hasattr(dspy.Module, "acall"):
         pytest.skip("DSPy has no acall")
+    needed = {"tool": "Tool", "custom_lm": "BaseLM"}.get(operation)
+    if needed and not hasattr(dspy, needed):
+        pytest.skip(f"this DSPy release has no {needed}")
     if operation == "tool" and placement == "instance":
         pytest.skip("DSPy Tool has no instance-level callbacks API")
 

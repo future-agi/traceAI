@@ -12,9 +12,9 @@ using Xunit;
 namespace TraceAI.AutoInstrumentation.Tests;
 
 /// <summary>
-/// The Future AGI route the agent builds is decided in one place (FiKeyTransport.Decide) before any key header is attached: loopback may be
-/// plaintext; a Future AGI host is TLS only; an ambiguous host is refused; another host in plaintext needs FI_ALLOW_INSECURE_HTTP=1 and then
-/// goes direct, never through a proxy; no key-carrying request follows a redirect (either transport the agent uses).
+/// The Future AGI route the agent builds is decided in one place (FiKeyTransport.Decide) before any key header is attached: a Future AGI host is
+/// TLS only; an ambiguous host is refused; any other host may be plaintext, with one warning unless it is loopback; loopback is reached
+/// without a proxy; no key-carrying request follows a redirect (either transport the agent uses).
 /// </summary>
 public class KeyTransportAutoTests : InitIsolation
 {
@@ -29,15 +29,15 @@ public class KeyTransportAutoTests : InitIsolation
         HttpClient.DefaultProxy = _proxy; Console.SetError(_error); ResetWarning();
     }
     private static void ResetWarning() => typeof(FiKeyTransport).GetField("s_warned", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, 0);
-    private static AutoConfig Config(string? baseUrl, bool? allow = null, BaseExporter<Activity>? exporter = null) => new(new AutoOptions {
-        ApiKey = "synthetic-fi-key-0001", SecretKey = "synthetic-fi-secret-0001", BaseUrl = baseUrl, AllowInsecureHttp = allow, Exporter = exporter,
+    private static AutoConfig Config(string? baseUrl, bool? allow = null, BaseExporter<Activity>? exporter = null, string? project = null) => new(new AutoOptions {
+        ProjectName = project, ApiKey = "synthetic-fi-key-0001", SecretKey = "synthetic-fi-secret-0001", BaseUrl = baseUrl, AllowInsecureHttp = allow, Exporter = exporter,
         ConfigFile = Path.Combine(WireFixtureTests.Repo, "csharp", "absent.toml") });
 
     private sealed class Sink : IDisposable
     {
         private readonly HttpListener _listener = new();
         public readonly int Port;
-        public int Count; public string? FirstApiKey; public string? FirstSecretKey;
+        public int Count; public string? FirstApiKey; public string? FirstSecretKey; public string? FirstProject;
         public Sink(string? redirectTo = null, int redirectStatus = 302, string hostPrefix = "127.0.0.1")
         {
             using var probe = new TcpListener(IPAddress.Loopback, 0); probe.Start(); Port = ((IPEndPoint)probe.LocalEndpoint).Port; probe.Stop();
@@ -49,7 +49,7 @@ public class KeyTransportAutoTests : InitIsolation
                     HttpListenerContext c;
                     try { c = await _listener.GetContextAsync(); } catch { return; }
                     using (var drain = new MemoryStream()) await c.Request.InputStream.CopyToAsync(drain);
-                    if (Interlocked.Increment(ref Count) == 1) { FirstApiKey = c.Request.Headers["X-Api-Key"]; FirstSecretKey = c.Request.Headers["X-Secret-Key"]; }
+                    if (Interlocked.Increment(ref Count) == 1) { FirstApiKey = c.Request.Headers["X-Api-Key"]; FirstSecretKey = c.Request.Headers["X-Secret-Key"]; FirstProject = c.Request.Headers["fi-project-name"]; }
                     if (redirectTo != null) { c.Response.StatusCode = redirectStatus; c.Response.Headers["Location"] = redirectTo; } else c.Response.StatusCode = 200;
                     c.Response.Close();
                 }
@@ -109,13 +109,34 @@ public class KeyTransportAutoTests : InitIsolation
     }
 
     [Theory]
-    [InlineData("http://api.futureagi.com")]
-    [InlineData("http://api.futureagi.com./")]
-    [InlineData("http://EU.FutureAGI.com:8080")]
-    public void APlaintextFutureAgiHostIsRefusedWithAndWithoutTheOptIn(string baseUrl)
+    [InlineData("support <a>", "support <a>")]
+    [InlineData("Prüfung 😀", "Pr%C3%BCfung%20%F0%9F%98%80")]
+    [InlineData("项目", "%E9%A1%B9%E7%9B%AE")]
+    [InlineData("two\nlines", "two%0Alines")]
+    [InlineData("search, chat", "search%2C%20chat")]
+    public void TheSpansOfEveryProjectNameArrive(string project, string header)
     {
         try
         {
+            foreach (var compatibility in new[] { false, true })
+            {
+                using var sink = new Sink();
+                Send(Config($"http://127.0.0.1:{sink.Port}", project: project), compatibility);
+                Assert.Equal(1, sink.Count); Assert.Equal(header, sink.FirstProject);
+            }
+        }
+        finally { Restore(); }
+    }
+
+    [Theory]
+    [InlineData("http://api.futureagi.com:8080")]
+    [InlineData("http://api.futureagi.com.:4318/")]
+    [InlineData("http://EU.FutureAGI.com:8080")]
+    public void APlaintextFutureAgiHostOnAnotherPortIsRefusedWithAndWithoutTheOptIn(string baseUrl)
+    {
+        try
+        {
+            Assert.Equal("https://api.futureagi.com/tracer/v1/traces", Agent.FiRouteOptions(Config("http://api.futureagi.com")).Endpoint.ToString());
             Assert.Equal("FI_PLAINTEXT_FI_HOST", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config(baseUrl))).Code);
             Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
             Assert.Equal("FI_PLAINTEXT_FI_HOST", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config(baseUrl))).Code);
@@ -147,21 +168,21 @@ public class KeyTransportAutoTests : InitIsolation
         try
         {
             Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
-            Assert.Throws<ArgumentException>(() => Agent.FiRouteOptions(Config(baseUrl, allow: true)));
+            var refused = Assert.Throws<CollectorAddressException>(() => Agent.FiRouteOptions(Config(baseUrl, allow: true)));
+            Assert.DoesNotContain("collector.example", refused.Message);
         }
         finally { Restore(); }
     }
 
     [Fact]
-    public void ASelfHostedPlaintextBaseUrlIsRefusedUnlessTheOptInIsSet()
+    public void ASelfHostedPlaintextBaseUrlWorksWithOneWarningAndCanBeRefused()
     {
         try
         {
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
             Assert.Equal("FI_PLAINTEXT_NOT_ALLOWED", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("http://collector.example:4318"))).Code);
-            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "true");
-            Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("http://collector.example:4318")));
-            var errors = new StringWriter(); Console.SetError(errors);
-            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "1");
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", null);
+            var errors = new StringWriter(); Console.SetError(errors); ResetWarning();
             Agent.FiRouteOptions(Config("http://collector.example:4318"));
             Agent.FiRouteOptions(Config("http://other.example:4318"));
             var warnings = errors.ToString().Split('\n').Where(l => l.Contains("FI_ALLOW_INSECURE_HTTP")).ToArray();
@@ -173,14 +194,15 @@ public class KeyTransportAutoTests : InitIsolation
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ThePlaintextOptInGoesDirectWhenAProxyIsConfigured(bool compatibility)
+    public void ASelfHostedPlaintextRouteIsReachedThroughTheConfiguredProxy(bool compatibility)
     {
         try
         {
-            using var sink = new Sink(); using var proxy = new Listener();
+            using var proxy = new Listener();
             HttpClient.DefaultProxy = new WebProxy($"http://127.0.0.1:{proxy.Port}", BypassOnLocal: false);
-            Send(Config($"http://127.1:{sink.Port}", allow: true), compatibility);
-            Assert.Equal(1, sink.Count); Assert.Equal(0, proxy.Connections);
+            Send(Config("http://collector.invalid:4318", allow: true), compatibility);
+            Assert.True(proxy.Connections >= 1);
+            lock (proxy.FirstLines) Assert.Contains(proxy.FirstLines, l => l.StartsWith("POST http://collector.invalid:4318/"));
         }
         finally { Restore(); }
     }
@@ -286,67 +308,58 @@ public class KeyTransportAutoTests : InitIsolation
         finally { Restore(); }
     }
 
-    [Fact]
-    public void AnotherVendorsCredentialInTheAmbientHeadersDoesNotRefuseTheSuppliedExporter()
-    {
-        try
-        {
-            Environment.SetEnvironmentVariable("X_VENDOR_API_KEY", "vendor-key-synthetic-0002");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-vendor-team=vendor-key-synthetic-0002");
-            using var agent = new Agent(Config(null, exporter: new NullExporter()));
-            // A value the wire layer happened to observe on a request is not a Future AGI secret either.
-            KnownSecrets.Register("wire-observed-synthetic-0009");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-vendor-team=wire-observed-synthetic-0009");
-            using var second = new Agent(Config(null, exporter: new NullExporter()));
-        }
-        finally { Environment.SetEnvironmentVariable("X_VENDOR_API_KEY", null); Restore(); }
-    }
-
-    [Fact]
-    public void AFutureAgiKeyValueInTheAmbientHeadersRefusesTheSuppliedExporter()
-    {
-        try
-        {
-            Environment.SetEnvironmentVariable("FI_SECRET_KEY", "synthetic-fi-secret-0001");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace-token=synthetic-fi-secret-0001");
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-            Environment.SetEnvironmentVariable("FI_SECRET_KEY", null);
-            // The same value supplied through the options, not the environment.
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-        }
-        finally { Restore(); }
-    }
-
     private sealed class NullExporter : BaseExporter<Activity> { public override ExportResult Export(in Batch<Activity> batch) => ExportResult.Success; }
 
     [Theory]
-    [InlineData("x-api-key=ambient-key-synthetic-0001")]
-    [InlineData("X-Secret-Key=ambient-secret-synthetic-0001,authorization=Bearer%20x")]
-    public void AnExporterTheCallerSuppliesIsRefusedWhenTheAmbientHeadersCarryAKeyHeader(string headers)
+    [InlineData("x-api-key=other-tool-key-synthetic-0001")]
+    [InlineData("X-Secret-Key=other-tool-secret-synthetic-0001,authorization=Bearer%20x")]
+    [InlineData("x%2Dapi%2Dkey=other-tool-key-synthetic-0001")]
+    [InlineData("x-api-key=synthetic-fi-key-0001,x-secret-key=synthetic-fi-secret-0001")]
+    [InlineData("x-trace=synthetic-fi-secret-0001")]
+    [InlineData("authorization: Bearer abc")]
+    [InlineData("%E0%A4%A,k%3D,=,nameless")]
+    public async Task TheHeaderVariablesOfAnotherToolDoNotChangeTheExport(string headers)
     {
         try
         {
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", headers);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", null);
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_HEADERS", headers);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
+            await using var server = new MockServer([], "application/json");
+            foreach (var compatibility in new[] { false, true })
+            {
+                var before = server.ExportHeaders.Count;
+                Send(Config(server.Url.TrimEnd('/')), compatibility);
+                foreach (var variable in new[] { "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS" })
+                {
+                    Environment.SetEnvironmentVariable(variable, headers);
+                    Send(Config(server.Url.TrimEnd('/')), compatibility);
+                    // An exporter the application supplies has its own headers.
+                    using (new Agent(Config(null, exporter: new NullExporter()))) { }
+                    Environment.SetEnvironmentVariable(variable, null);
+                }
+                var sent = server.ExportHeaders.Skip(before).Select(all => string.Join("\n", all.Where(h => h.Key is not ("Content-Length" or "traceparent"))
+                    .OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase).Select(h => $"{h.Key}: {h.Value}"))).ToArray();
+                Assert.Equal(3, sent.Length);
+                Assert.Contains("synthetic-fi-key-0001", sent[0]);
+                Assert.All(sent, one => Assert.Equal(sent[0], one));
+            }
         }
         finally { Restore(); }
     }
 
     [Fact]
-    public void AKnownSecretInAnAmbientHeaderRefusesTheSuppliedExporterAndAnUnrelatedHeaderDoesNot()
+    public void TheTracesUrlMayHoldTheFullAddressAndIsNamedWhenItIsRefused()
     {
+        var traces = Environment.GetEnvironmentVariable("FI_TRACES_URL");
         try
         {
-            TraceAIAuto.RegisterSecret("registered-secret-synthetic-0004");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace-token=registered-secret-synthetic-0004");
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null, exporter: new NullExporter()))).Code);
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20other-backend-token");
-            using var agent = new Agent(Config(null, exporter: new NullExporter()));
+            Environment.SetEnvironmentVariable("FI_TRACES_URL", "http://127.0.0.1:4318/otel/v1/traces?tenant=a");
+            Assert.Equal("http://127.0.0.1:4318/otel/tracer/v1/traces?tenant=a", Agent.FiRouteOptions(Config(null)).Endpoint.ToString());
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
+            Environment.SetEnvironmentVariable("FI_TRACES_URL", "http://collector.example:4318/v1/traces");
+            var refused = Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config(null)));
+            Assert.StartsWith("FI_TRACES_URL: ", refused.Message); Assert.DoesNotContain("collector.example", refused.Message);
+            Assert.DoesNotContain("FI_TRACES_URL", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("http://collector.example:4318"))).Message);
         }
-        finally { Restore(); }
+        finally { Environment.SetEnvironmentVariable("FI_TRACES_URL", traces); Restore(); }
     }
 
     [Fact]
@@ -354,6 +367,7 @@ public class KeyTransportAutoTests : InitIsolation
     {
         try
         {
+            Environment.SetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP", "0");
             var errors = new StringWriter(); Console.SetError(errors);
             TraceAIAuto.Init(o => { o.ApiKey = "synthetic-fi-key-0001"; o.SecretKey = "synthetic-fi-secret-0001"; o.BaseUrl = "http://collector.example:4318"; o.ConfigFile = Path.Combine(WireFixtureTests.Repo, "csharp", "absent.toml"); });
             var text = errors.ToString();
@@ -407,41 +421,6 @@ public class KeyTransportAutoTests : InitIsolation
             Send(Config($"http://{(host.Contains(':') ? "[" + host + "]" : host)}:{target.Port}"), compatibility);
             Assert.Equal(0, proxy.Connections);
             Assert.True(target.Count >= 1, "the request reached the target directly");
-        }
-        finally { Restore(); }
-    }
-
-    [Theory]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=ambient-key-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "X-Secret-Key=ambient-secret-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x%2Dapi%2Dkey=ambient-key-synthetic-0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace%3Dsynthetic%2Dfi%2Dkey%2D0001")]
-    [InlineData("OTEL_EXPORTER_OTLP_HEADERS", "x-trace=synthetic-fi-secret-0001")]
-    public void TheAgentsOwnFutureAgiRouteIsRefusedWhenTheAmbientHeadersCarryAKey(string variable, string headers)
-    {
-        try
-        {
-            Environment.SetEnvironmentVariable(variable, headers);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("https://collector.example:4318"))).Code);
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => new Agent(Config(null))).Code);
-            Environment.SetEnvironmentVariable(variable, "authorization=Bearer%20other-backend-token");
-            using var agent = new Agent(Config(null));
-        }
-        finally { Restore(); }
-    }
-
-    [Fact]
-    public void ARegisteredSecretInTheAmbientHeadersRefusesTheAgentsOwnRouteAndInitContinuesWithoutTracing()
-    {
-        try
-        {
-            TraceAIAuto.RegisterSecret("registered-secret-synthetic-0004");
-            Environment.SetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS", "x-trace=registered-secret-synthetic-0004");
-            Assert.Equal("FI_AMBIENT_KEY_HEADERS", Assert.Throws<FiKeyRefusedException>(() => Agent.FiRouteOptions(Config("https://collector.example:4318"))).Code);
-            var errors = new StringWriter(); Console.SetError(errors);
-            TraceAIAuto.Init(o => { o.ApiKey = "synthetic-fi-key-0001"; o.SecretKey = "synthetic-fi-secret-0001"; o.ConfigFile = Path.Combine(WireFixtureTests.Repo, "csharp", "absent.toml"); });
-            Assert.Contains("OTEL_EXPORTER_OTLP_HEADERS", errors.ToString());
-            Assert.DoesNotContain("registered-secret", errors.ToString()); Assert.DoesNotContain("synthetic", errors.ToString());
         }
         finally { Restore(); }
     }

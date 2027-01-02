@@ -87,14 +87,14 @@ Azure SDK client, not only AI clients).
 
 | Application runtime | Shared DiagnosticSource | Notes |
 | --- | --- | --- |
-| .NET 8 LTS | Runtime 8.x, or application-provided 9.x/10.x | Tested with real child processes, including a stock console application and an application that ships an older OpenTelemetry. |
-| .NET 10 | Runtime 10.x | Same tests. |
+| .NET 8 LTS | Runtime 8.x, or application-provided 9.x/10.x | Tested with real child processes, including a stock console application and an application that ships an older OpenTelemetry. Next to DiagnosticSource 11, which OpenTelemetry 1.21 and later bring, the agent does not start: it prints one line and the application runs without tracing. |
+| .NET 10 | Runtime 10.x, or application-provided 11.x | Same tests. |
 | .NET 9, .NET Framework, .NET 6/7 or earlier | — | Not supported or tested. |
 | NativeAOT, trimmed/single-file deployments, browser/WASM | — | Not supported; do not assume startup-hook availability. |
 
 The payload is managed code built for `net8.0`, with no native profiler; it runs in
 .NET 8 and .NET 10 processes. Continuous integration runs the tests on macOS and
-Linux. DiagnosticSource majors outside 8–11 fail open with a warning rather than
+Linux. Other DiagnosticSource majors (outside 8–10 on .NET 8 and 8–11 on .NET 10) fail open with a warning rather than
 creating conflicting Activity types. The hook never upgrades the app's chosen
 DiagnosticSource.
 
@@ -192,10 +192,12 @@ debug = false
 | Environment | Default / meaning |
 | --- | --- |
 | `FI_API_KEY`, `FI_SECRET_KEY` | Complete pair required for the default collector; optional with a supplied exporter or provider. |
-| `FI_BASE_URL` | `https://api.futureagi.com`; OTLP HTTP/protobuf at `/tracer/v1/traces`. Future AGI keys go to a Future AGI host only over TLS and to a literal loopback host (`localhost`, `127.0.0.1`, `::1`) in plaintext. |
-| `FI_ALLOW_INSECURE_HTTP` | Unset. `1` (exactly) or `AutoOptions.AllowInsecureHttp` lets the keys go in plaintext to a self-hosted collector that is not a Future AGI host, with one warning naming the setting and the origin; a plaintext request that carries the keys, loopback included, goes direct and never through a proxy (https keeps the normal proxy behaviour). Key-carrying requests do not follow redirects. |
+| `FI_BASE_URL` | `https://api.futureagi.com`; OTLP HTTP/protobuf at `/tracer/v1/traces`. Future AGI hosts are always sent to over `https://`. |
+| `FI_ALLOW_INSECURE_HTTP` | Unset: an `http://` collector works, with one warning that keys and traces travel without encryption (none for literal `localhost`, `127.0.0.1` and `::1`); a later version may refuse it, so use `https://` whenever your collector supports it. `1` or `AutoOptions.AllowInsecureHttp` hides the warning, `0` refuses `http://`. Requests keep the normal proxy behaviour, except to loopback, which is reached directly. Key-carrying requests do not follow redirects. |
+| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | For your other OpenTelemetry exporters: the agent neither reads nor sends them. |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, working directory name, then `DEFAULT_PROJECT_NAME`. |
 | `FI_PROJECT_TYPE` | `observe`; alternatively `experiment`. |
+| `FI_TRACES_URL` | Unset. The trace collector, when its address is not `FI_BASE_URL`, with or without the path: a `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`, and a path in front of it and a query stay. It comes before `FI_BASE_URL` and the config file, and after `AutoOptions.BaseUrl`. Write it with `http://` or `https://`: when it cannot be used, the agent does not start, one line on standard error names the variable, and the application keeps running untraced. |
 | `FI_CONFIG_FILE` | `./futureagi.toml`. |
 | `FI_INSTRUMENTATIONS` | All integrations; otherwise a comma-separated allowlist. |
 | `FI_DISABLED_INSTRUMENTATIONS` | Empty; denylist takes priority. `wire` disables HTTP capture. |
@@ -210,7 +212,7 @@ would be the less cautious reading. What a blank value means for each key:
 
 | Key | A blank value means |
 | --- | --- |
-| `FI_BASE_URL` | The agent does not start, even when the file sets `base_url` or the default would apply: it prints one line that names `FI_BASE_URL` and says traces are off, and the application keeps running untraced. Does not apply when `AutoOptions.BaseUrl`, `Exporter` or `Provider` is supplied. |
+| `FI_BASE_URL` | The agent does not start, even when the file sets `base_url` or the default would apply: it prints one line that names `FI_BASE_URL` and says traces are off, and the application keeps running untraced. Does not apply when `FI_TRACES_URL` is set, or `AutoOptions.BaseUrl`, `Exporter` or `Provider` is supplied. |
 | `FI_CONFIG_FILE` | No config file is read, not even `./futureagi.toml`. When it is unset, `./futureagi.toml` is read. |
 | `FI_WIRE_CAPTURE` | Off, even when the file sets `wire_capture = true`. |
 | `FI_API_KEY`, `FI_SECRET_KEY` | Not set for the environment: the file's pair is used. An incomplete pair is ignored with one warning. |
@@ -551,7 +553,7 @@ replacing it). Just before the host builds its container, that assembly wraps ev
 - Registrations of open generic types and keyed services are left as registered. An instance the application registers stays the application's to dispose. A type registration (`AddSingleton<IChatClient, MyChat>()`, `AddScoped<AIAgent, MyAgent>()`) becomes a factory with the same lifetime: it builds `MyChat` with `ActivatorUtilities` constructor rules (mark the intended constructor with `[ActivatorUtilitiesConstructor]`), wraps it, and returns a small object the container owns. When the container (or scope) is disposed that object releases the wrapper and `MyChat` exactly once: `DisposeAsync` when `MyChat` is `IAsyncDisposable` and the container is disposed asynchronously, otherwise `Dispose`. This is done by the hook itself because the library's agent wrapper (`OpenTelemetryAgent`) does not dispose the agent it wraps. No descriptor is added and no keyed service is used, so it works on any DI container; your own registrations of `MyChat` are neither used nor changed and `MyChat` does not become resolvable. The container no longer validates that constructor at build time; an unsatisfiable constructor fails when the service is first resolved. A factory registration (`AddSingleton<AIAgent>(sp => new MyAgent(...))`) takes the same path. An `IAsyncDisposable`-only implementation disposed synchronously is released by blocking on `DisposeAsync` (run on the thread pool, so it never captures a synchronization context). A host without dynamic code support leaves these registrations untraced. If the hook cannot build its ownership object for a registration, that registration is built as registered and is not traced (`FI_AUTO_DEBUG=true` prints a `left a registration untraced` line).
 - The startup adds the assembly to `ASPNETCORE_HOSTINGSTARTUPASSEMBLIES` in the process environment, so child processes the application starts inherit it. An ASP.NET Core child process that runs without the hook cannot find the assembly and logs a hosting-startup load error; start such children with the variable removed.
 - Not covered: applications that are not ASP.NET Core hosts, clients built directly (`new ChatClientBuilder(...).Build()`) and keyed registrations. They call `UseOpenTelemetry()` as before.
-- The agent loads next to `System.Diagnostics.DiagnosticSource` 8 through 11 (`Microsoft.Extensions.AI` 11 ships version 11).
+- The agent loads next to `System.Diagnostics.DiagnosticSource` 8 through 11 on .NET 10, and 8 through 10 on .NET 8 (`Microsoft.Extensions.AI` 11 brings version 10 there).
 
 ## Wire behavior and coverage limits
 
@@ -818,7 +820,7 @@ production has no reset or reconfiguration API.
 ## Shared privacy catalog (S6)
 
 `Wire/privacy.json` and `Wire/privacy-fixtures.json` ship byte-identical to
-`spec/auto-instrumentation/` (catalog version 3); `sync.py` checks both. The runtime
+`spec/auto-instrumentation/` (catalog version 4); `sync.py` checks both. The runtime
 embeds the catalog, so startup-hook deployment does not depend on a source checkout
 or an external privacy file. `PrivacyCatalog.CredentialName` is the one normalized,
 path-aware credential predicate, shared by transport headers/query/body harvesting
@@ -828,7 +830,7 @@ token-timing exclusions (`time_to_first_token`, `tokens_per_second`, ...) apply 
 to their component, not independent credentials. Credential value shapes apply to
 every exported string after registered secrets.
 
-Catalog version 3 has no contextual logprob exemption: at generic sites a logprob
+The catalog has no contextual logprob exemption: at generic sites a logprob
 `token` is a credential name like any other. Wire spans export parsed messages, not
 provider response bodies, so the catalog's `logprob_tokens` provider-response paths
 are not used by this agent.

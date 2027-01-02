@@ -83,7 +83,7 @@ def public_lm(monkeypatch, tmp_path):
         (dspy.LM, "__call__"), (dspy.Predict, "forward"),
         (dspy.Retrieve, "forward"), (dspy.Module, "__call__"),
         (dspy.ColBERTv2, "__call__"), (dspy.Adapter, "__call__"),
-        (dspy.Embedder, "__call__"),
+        *([(dspy.Embedder, "__call__")] if hasattr(dspy, "Embedder") else []),
         *((cls, "forward") for cls in dspy.Predict.__subclasses__()),
     ]
     originals = [(cls, name, vars(cls).get(name, missing)) for cls, name in targets]
