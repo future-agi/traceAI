@@ -69,6 +69,7 @@ _HOSTS = {
     "api.perplexity.ai": "perplexity",
     "api.parallel.ai": "parallel",
     "api.orcarouter.ai": "orcarouter",
+    "api.aiapi.network": "aiapi-network",
     "api.anannas.ai": "anannas",
     "anannas.ai": "anannas",
     "api.doubleword.ai": "doubleword",
