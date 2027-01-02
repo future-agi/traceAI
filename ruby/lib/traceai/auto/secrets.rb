@@ -6,6 +6,13 @@ module TraceAI
     class SecretRegistry
       CAPACITY = 1024
       ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH/i
+      PATH_START = %r{\A(?:[\\/~.]|[A-Za-z]:[\\/])}
+      # A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query.
+      PLAIN_VALUE = %r{\A(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::\d+)?|https?://[^\s/\\?#@]+/?)\z}i
+      # A variable that names a file or folder, when it holds a path: SSH_AUTH_SOCK, SSL_KEY_FILE.
+      PLACE_NAME = /(?:_(?:sock|socket|file|dir|directory|folder)|\Agoogle_application_credentials)\z/i
+      # Ordinary words with a credential word in them; the rest of the name decides (MONKEY_API_KEY is a secret).
+      ORDINARY_WORD = /(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])/i
       class Unavailable < StandardError; end
 
       def initialize
@@ -54,13 +61,19 @@ module TraceAI
       def seed(config, env = ENV)
         # A locale-tagged name with non-ASCII bytes is not a valid string for a
         # regular expression until it is read as UTF-8.
-        env.each { |name, value| register(value) if ENV_NAME.match?(Config.utf8(name)) }
+        env.each { |name, value| register(value) if secret_variable?(Config.utf8(name), Config.utf8(value)) }
         # Resolution selects a pair for authentication, not for privacy. Every FI
         # value read from a recognized source remains a secret, including ignored
         # halves and complete lower-priority pairs. Config owns immutable copies.
         config.credential_values.each { |value| register(value) }
       rescue StandardError
         @failed = true
+      end
+
+      def secret_variable?(name, value)
+        return false if PLAIN_VALUE.match?(value) || (PLACE_NAME.match?(name) && PATH_START.match?(value))
+
+        ENV_NAME.match?(name.gsub(ORDINARY_WORD, ''))
       end
 
       def snapshot
@@ -72,7 +85,7 @@ module TraceAI
 
       def inspect = '#<TraceAI::Auto::SecretRegistry>'
 
-      private :remember
+      private :remember, :secret_variable?
     end
 
     SECRET_REGISTRY = SecretRegistry.new

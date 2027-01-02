@@ -20,6 +20,20 @@ class SecretRegistryTest < Minitest::Test
     refute_includes registry.inspect, '12345678'
   end
 
+  # The cases all agents share. This agent does not read the vocabulary words (pwd, pass, pin, ...) in the name of a variable.
+  def test_only_the_value_of_a_secret_environment_variable_is_registered
+    cases = JSON.parse(File.read(File.expand_path('../../spec/auto-instrumentation/environment-variables.json', __dir__), encoding: 'UTF-8'))
+    {'secret' => true, 'not_secret' => false}.each do |kind, secret|
+      rows = cases.fetch(kind).reject { |row| row['vocabulary'] }
+      refute_empty rows
+      rows.each do |row|
+        registry = A::SecretRegistry.new
+        registry.seed(A::Config.new({}, env: {}), {row['name'] => row['value']})
+        assert_equal(secret ? [row['value']] : [], registry.snapshot, "#{row['name']}=#{row['value']}")
+      end
+    end
+  end
+
   # Under LANG=C, Ruby tags environment names and values as US-ASCII even when
   # they hold UTF-8. The registry reads both as UTF-8, so the value can match
   # exported text and an unusual name cannot stop every export.

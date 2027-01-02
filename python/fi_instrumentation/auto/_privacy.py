@@ -119,6 +119,18 @@ _SCHEME = re.compile(r"https?://", re.I)
 _AUTHORITY_END = re.compile(r"[/?#]")
 _PARTS = re.compile(r"[.\[\]]+")
 _URL_SAFE = str.maketrans("-_", "+/")
+# Environment variables that hold no secret although their name has a credential word.
+_PATH_START = re.compile(r"[\\/~.]|[A-Za-z]:[\\/]")
+# A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query.
+_PLAIN_VALUE = re.compile(
+    r"production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::[0-9]+)?"
+    r"|https?://[^\s/\\?#@]+/?", re.I)
+# A variable that names a file or folder, when it holds a path: SSH_AUTH_SOCK, SSL_KEY_FILE.
+_PLACE_NAME = re.compile(
+    r"(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)\Z", re.I)
+# Ordinary words with a credential pattern in them; the rest of the name decides (MONKEY_API_KEY is a secret).
+_ORDINARY_WORD = re.compile(
+    r"(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])", re.I)
 # For JSON-like text that does not parse.
 _SPACE = re.compile(r"[ \t\r\n]*")
 _STRUCTURE = re.compile(r"[\"'{}\[\]]")
@@ -1496,6 +1508,24 @@ class _Catalog:
 
     def query_name(self, name: str) -> bool:
         return self.normalize(name) in self.signed or self.credential_name(name)
+
+    def secret_variable(self, name: str, value: str) -> bool:
+        """Whether the value of an environment variable is a secret.
+
+        A vocabulary word (``pwd``, ``pass``, ``pin``, ...) counts only as the last word of the name, and never for a
+        path: ``DB_PASS`` and ``MYSQL_PWD`` hold a secret, ``SINGLE_PASS_MODE`` does not, and ``PWD`` is the name every
+        shell gives the current folder.
+        """
+        if _PLAIN_VALUE.fullmatch(value) or (_PLACE_NAME.search(name) and _PATH_START.match(value)):
+            return False
+        name = _ORDINARY_WORD.sub("", name)
+        if not self.credential_name(name):
+            return False
+        folded = self.normalize(name)
+        if any(pattern in folded for pattern in self.patterns):
+            return True
+        last = (re.findall(r"[^\W_]+", name) or [""])[-1]
+        return self.vocabulary(last) and not _PATH_START.match(value)
 
     # Media -------------------------------------------------------------------------------------
 
@@ -3635,7 +3665,7 @@ def seed_known_secrets(
         catalog = _catalog()
         for name, value in list(os.environ.items()):
             try:
-                credential = catalog.credential_name(name)
+                credential = catalog.secret_variable(name, value)
             except _PathBudget:
                 # A name of more than max_depth components is not read: its value is registered (fail closed).
                 credential = True

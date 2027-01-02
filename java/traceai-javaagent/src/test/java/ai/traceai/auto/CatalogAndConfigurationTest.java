@@ -41,7 +41,7 @@ class CatalogAndConfigurationTest {
     }
     @Test void s5EnvironmentSeedingRemainsBroadDespiteTelemetryNameExclusions() {
         var registry = new KnownSecrets();
-        registry.seed(null, Map.of("MONKEY", "ENV_KEY_SUBSTRING_81973264", "MAX_TOKENS", "ENV_TOKEN_SUBSTRING_81973264", "AUTHOR_NAME", "ENV_AUTH_SUBSTRING_81973264"));
+        registry.seed(null, Map.of("KEY_NAME", "ENV_KEY_SUBSTRING_81973264", "MAX_TOKENS", "ENV_TOKEN_SUBSTRING_81973264", "AUTH_TYPE", "ENV_AUTH_SUBSTRING_81973264"));
         for (String value : List.of("ENV_KEY_SUBSTRING_81973264", "ENV_TOKEN_SUBSTRING_81973264", "ENV_AUTH_SUBSTRING_81973264")) assertEquals("<redacted>", registry.snapshot().scrub(value));
         assertFalse(PrivacyCatalog.INSTANCE.credentialName("max_tokens"));
     }

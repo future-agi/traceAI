@@ -1,4 +1,4 @@
-import { longEnoughSecret, isCredentialName, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
+import { longEnoughSecret, isSecretValue, PATH_START, isRedactionMarker, isSchemeMarker } from "./privacy-runtime";
 
 /** A redaction marker, alone or after a credential scheme word ("Bearer [REDACTED]"): it stands for a value already hidden. */
 const hiddenMarker = (value: unknown): boolean => isRedactionMarker(value) || isSchemeMarker(value);
@@ -70,8 +70,19 @@ export function markSecretDiscoveryFailed(): void {
     fail() {},
   }) });
 }
+/** A setting, whatever its name: a switch, the kind of environment, this machine, or a web address without user, path and query. */
+const PLAIN_VALUE = /^(?:production|development|disabled|required|optional|undefined|(?:localhost|127\.0\.0\.1)(?::\d+)?|https?:\/\/[^\s\/\\?#@]+\/?)$/i;
+/** A variable that names a file or folder, when it holds a path: SSH_AUTH_SOCK, SSL_KEY_FILE. */
+const PLACE_NAME = /(?:_(?:sock|socket|file|dir|directory|folder)|^google_application_credentials)$/i;
+/** Ordinary words with a credential pattern in them; the rest of the name decides (MONKEY_API_KEY is a secret). */
+const ORDINARY_WORD = /(?<![a-z0-9])(?:keyboard|monkey|keywords?|tokenizers?|authors?|xauthority)(?![a-z0-9])/gi;
+/** Whether the value of an environment variable is a secret. */
+function isSecretVariable(name: string, value: string): boolean {
+  if (PLAIN_VALUE.test(value) || PLACE_NAME.test(name) && PATH_START.test(value)) return false;
+  return isSecretValue(name.replace(ORDINARY_WORD, ""), value, "environment");
+}
 /** @internal Seed once at agent initialization, including credentials passed as code options. */
 export function seedSecrets(env: Record<string, string | undefined>, configured: readonly unknown[] = []): void {
   for (const value of configured) registerSecret(value);
-  for (const [name, value] of Object.entries(env)) if (isCredentialName(name, "environment")) registerSecret(value);
+  for (const [name, value] of Object.entries(env)) if (isSecretVariable(name, value ?? "")) registerSecret(value);
 }

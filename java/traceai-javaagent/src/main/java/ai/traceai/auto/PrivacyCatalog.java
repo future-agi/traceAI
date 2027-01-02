@@ -224,7 +224,7 @@ final class PrivacyCatalog {
     private boolean credentialName(String name, boolean words, boolean environmentSeed) {
         // S5 initialization deliberately seeds all credential-marked environment names, including
         // names that S6 excludes as telemetry metrics/identifiers. Recognition still uses this
-        // same catalog; no second environment vocabulary or request/export whitelist exists.
+        // same catalog; KnownSecrets.secretVariable first leaves out folders and plain settings.
         if (environmentSeed) { String folded = normalize(name); return credentialPatterns.stream().anyMatch(folded::contains); }
         boolean excluded = false; StringBuilder context = new StringBuilder();
         for (String part : path(name, false)) {
