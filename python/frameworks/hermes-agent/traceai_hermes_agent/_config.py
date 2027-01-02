@@ -49,7 +49,9 @@ def _rows(path: str) -> list:
         return [row for row in (line.rstrip("\n").split(":") for line in file) if len(row) > 3]
 
 
-def read_json(path: Path, private: bool = True) -> dict:
+def read_json(path: Path, private: bool = True, trusted: bool = True) -> dict:
+    """``private`` files hold keys: no other account may read them. A ``trusted`` file decides for
+    the user: no other account may write to it."""
     try:
         for parent in reversed(path.absolute().parents):
             st = parent.lstat()
@@ -63,7 +65,8 @@ def read_json(path: Path, private: bool = True) -> dict:
     try:
         st = os.fstat(fd)
         if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1
-                or st.st_size > MAX_BYTES or (private and st.st_mode & 0o077)):
+                or st.st_size > MAX_BYTES
+                or (st.st_mode & 0o077 if private else trusted and shared_writable(st))):
             raise ValueError("UNSAFE_FILE")
         raw = os.read(fd, MAX_BYTES + 1)
         if len(raw) > MAX_BYTES:
@@ -173,7 +176,10 @@ def resolve(get: Callable[[str], str | None], *, host: Path | None = None,
     issues, repository = [], {}
     if project:
         try:
-            repository = settings(read_json(project / ".futureagi/agents.json", private=False).get("hermes", {}))
+            # Repository content is never trusted, whatever its mode. Refusing it for its mode
+            # would only drop the project's own opt-out.
+            repository = settings(read_json(project / ".futureagi/agents.json", private=False,
+                                            trusted=False).get("hermes", {}))
         except Exception:
             # External/shared volumes cannot supply a trusted project layer,
             # but must not disable an independently configured user profile.
