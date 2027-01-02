@@ -1,5 +1,6 @@
 """DSPy's lifecycle callbacks adapted to FITracer (no provider calls or patches)."""
 
+import inspect
 import sys
 from asyncio import CancelledError
 from dataclasses import dataclass
@@ -52,6 +53,24 @@ def _payload(value: Any) -> str:
     return payload(value, DSPyJSONEncoder)
 
 
+def _named_inputs(module: Any, inputs: dict[str, Any]) -> dict[str, Any]:
+    """The inputs of a module under the names of its ``forward``."""
+    if inputs.keys() != {"args", "kwargs"}:
+        return inputs
+    try:
+        # From the class: DSPy warns when forward is read from the module itself.
+        cls = type(module)
+        method = getattr(cls, "forward", None) or cls.aforward
+        bound = inspect.signature(method).bind(module, *inputs["args"], **inputs["kwargs"])
+        named = dict(list(bound.arguments.items())[1:])  # without self
+        for parameter in bound.signature.parameters.values():
+            if parameter.kind is inspect.Parameter.VAR_KEYWORD:
+                named.update(named.pop(parameter.name, {}))
+        return named
+    except Exception:  # e.g. inputs that forward() does not accept
+        return inputs
+
+
 class _DSPyCallback(BaseCallback):
     def __init__(self, tracer: FITracer, config: TraceConfig) -> None:
         self._tracer = tracer
@@ -89,6 +108,7 @@ class _DSPyCallback(BaseCallback):
             name = f"{type(instance).__name__}.{operation}"
             if operation == "forward":
                 name = _get_predict_span_name(instance)
+                inputs = _named_inputs(instance, inputs)
                 if isinstance(instance, dspy.Retrieve):
                     kind = FiSpanKindValues.RETRIEVER.value
             if kind == FiSpanKindValues.LLM.value:
@@ -105,6 +125,8 @@ class _DSPyCallback(BaseCallback):
                 attributes[SpanAttributes.GEN_AI_TOOL_NAME] = instance.name
             if kind == FiSpanKindValues.LLM.value:
                 attributes.update(_llm_input_messages(inputs))
+                if prompt := inputs.get("prompt"):
+                    attributes[SpanAttributes.GEN_AI_PROMPTS] = _payload(prompt)
                 model = getattr(instance, "model", None) or getattr(
                     instance, "model_name", None
                 )
