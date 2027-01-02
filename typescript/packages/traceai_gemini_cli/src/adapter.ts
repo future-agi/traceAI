@@ -17,7 +17,7 @@ import {
 import { EVENTS } from "./mapper.js";
 import { systemPolicyConflict } from "./host-policy.js";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const TESTED_HOST = "0.67.0";
 const prefix = "futureagi-gemini-";
 const exec = promisify(execFile);

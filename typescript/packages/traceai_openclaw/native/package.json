@@ -1,7 +1,11 @@
 {
   "name": "@traceai/futureagi-openclaw",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Lifecycle-only flush bridge for @traceai/openclaw (no model instrumentation or hooks)",
-  "openclaw": { "extensions": ["./index.cjs"] }
+  "openclaw": {
+    "extensions": [
+      "./index.cjs"
+    ]
+  }
 }

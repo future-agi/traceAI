@@ -23,7 +23,7 @@ logger.addHandler(logging.NullHandler())
 _MODULE_V04_AGENTS = "autogen_agentchat.agents"
 _MODULE_V04_TEAMS = "autogen_agentchat.teams"
 _MODULE_V04_TOOLS = "autogen_core.tools"
-__version__ = "0.2.2"  # x-release-please-version
+__version__ = "0.2.3"  # x-release-please-version
 
 _instruments = ("autogen-agentchat>=0.4.0",)
 

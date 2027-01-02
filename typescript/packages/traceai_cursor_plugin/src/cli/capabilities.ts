@@ -1,4 +1,4 @@
-export const CURSOR_CLI_VERSION = "0.1.0"; // x-release-please-version
+export const CURSOR_CLI_VERSION = "0.1.1"; // x-release-please-version
 /** Actual binary installed and inspected in isolated Linux E2B; not a model/hook qualification. */
 export const INSPECTED_CLI_VERSION = "2026.11.05-86047df";
 /** Shared-hook schema observed in the qualified macOS CLI capture. */

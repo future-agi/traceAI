@@ -273,7 +273,8 @@ jobs:
       && needs.plan.outputs.publish_typescript == 'true'
     runs-on: ubuntu-latest
     environment: npm-publish
-    timeout-minutes: 180
+    # npm serves a new version about 4 minutes after its upload, and the packages go out one after another.
+    timeout-minutes: 355
     permissions:
       contents: write
       id-token: write
@@ -541,8 +542,8 @@ jobs:
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.plan.result == 'success'
     runs-on: ubuntu-latest
-    # release-please reads the files of every commit back to bootstrap-sha, about 7 minutes per 1000.
-    timeout-minutes: 45
+    # release-please reads the files of every commit back to bootstrap-sha, about 8 minutes per 1000, and 6000 at most.
+    timeout-minutes: 90
     permissions:
       contents: write
       pull-requests: write

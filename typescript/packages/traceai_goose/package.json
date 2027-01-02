@@ -1,6 +1,6 @@
 {
   "name": "@traceai/goose",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Daemon-free Future AGI tracing through Goose's native lifecycle hooks",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

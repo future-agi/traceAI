@@ -1,6 +1,6 @@
 {
   "name": "@traceai/cursor-sdk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "OpenTelemetry tracing for the Cursor TypeScript SDK (@cursor/sdk) agent runs",
   "main": "./dist/src/index.js",
   "module": "./dist/esm/index.js",

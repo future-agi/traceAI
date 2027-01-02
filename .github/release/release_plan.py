@@ -12,6 +12,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -344,15 +345,34 @@ def coverage_problems(root: Path, packages: list[dict]) -> list[str]:
     return problems + pending_go_problems(root)
 
 
+ASK_ATTEMPTS = 4
+ASK_PAUSE = 5  # seconds, times the number of the attempt
+
+
+def _ask(req, read):
+    """``read(response)`` for ``req``, or None for 404.
+
+    The plan asks about 200 questions, so one time-out or server error is asked again. Any other
+    answer, and the last failure, is raised: authentication failures, rate limits and server
+    errors must never mean 'not published'.
+    """
+    for attempt in range(1, ASK_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return read(r)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code < 500 or attempt == ASK_ATTEMPTS:
+                raise
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            if attempt == ASK_ATTEMPTS:
+                raise
+        time.sleep(ASK_PAUSE * attempt)
+
+
 def _get_json(url: str) -> dict | list[dict] | None:
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "traceAI-release-plan"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        raise  # Authentication failures, rate limits and server errors must never mean 'not published'.
+    return _ask(urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "traceAI-release-plan"}), json.load)
 
 
 def published_versions(p: dict, *, strict: bool = True) -> set[str] | None:
@@ -382,13 +402,7 @@ def published_versions(p: dict, *, strict: bool = True) -> set[str] | None:
         # next reactor version.
         def on_central(artifact):
             url = f"https://repo.maven.apache.org/maven2/{p['group'].replace('.', '/')}/{artifact}/{p['version']}/{artifact}-{p['version']}.pom"
-            try:
-                with urllib.request.urlopen(url, timeout=30):
-                    return True
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
-                    return False
-                raise
+            return _ask(url, lambda r: True) is True
         parent, *modules = p["artifacts"]  # other_packages lists the reactor parent first
         if not on_central(parent):
             return None

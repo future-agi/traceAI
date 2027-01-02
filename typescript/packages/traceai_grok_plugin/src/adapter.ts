@@ -17,7 +17,7 @@ import {
 } from "@traceai/agent-core";
 import { HOOKS } from "./events.js";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const HOST_VERSION = "1.0.77";
 export const HOST_RANGE = ">=1.0.77 <2.0.0";
 export function supportedHostVersion(version?: string): boolean {

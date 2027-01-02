@@ -1,6 +1,6 @@
 {
   "name": "@traceai/claude-code",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One-command Claude Code transcript tracing for Future AGI",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

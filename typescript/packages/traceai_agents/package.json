@@ -1,6 +1,6 @@
 {
   "name": "@traceai/agents",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unified setup and diagnosis for Future AGI coding-agent integrations",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

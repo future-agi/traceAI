@@ -17,7 +17,7 @@ Add these dependencies. Both are on Maven Central.
 <dependency>
     <groupId>com.futureagi</groupId>
     <artifactId>traceai-java-weaviate</artifactId>
-    <version>1.4.1</version> <!-- x-release-please-version -->
+    <version>1.5.0</version> <!-- x-release-please-version -->
 </dependency>
 <dependency>
     <groupId>io.weaviate</groupId>
