@@ -1,5 +1,6 @@
 """Release notes list a release's commits when its package has no changelog section. All offline: fake gh."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -128,6 +129,15 @@ class ReleaseCommitsTests(unittest.TestCase):
             self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
         self.assertEqual(gh.call_count, 2)
 
+    def test_range_that_just_fits_the_pages_is_listed(self):
+        compare = [[[f'c{p}-{i}', '2026-12-03T00:00:00Z', f'feat: {p}-{i}'] for i in range(100)]
+                   for p in range(github_release.COMMIT_PAGES)]
+        with patch.object(github_release, '_gh_api', side_effect=self._gh(compare)) as gh:
+            since, commits = github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None)
+        self.assertEqual((since, len(commits)), ('a-v1.1.0', 500))
+        self.assertEqual((commits[0], commits[-1]), ('feat: 4-99', 'feat: 0-0'))
+        self.assertEqual(gh.call_count, 1 + github_release.COMMIT_PAGES)
+
     def test_diverged_or_behind_compare_gives_nothing(self):
         with patch.object(github_release, '_gh_api', side_effect=self._gh([[]], status='diverged', total_commits=1)):
             self.assertEqual(github_release.release_commits('o/r', 'a-v1.2.0', '1.2.0', 'f' * 40, None), (None, None))
@@ -174,6 +184,13 @@ class CreateReleaseTests(unittest.TestCase):
     def test_draft_left_by_an_error_is_removed_first(self):
         self._run(('create', 1, 'HTTP 500'), ('view', 0, 'true\n'), ('delete', 0, ''), ('create', 0, ''))
 
+    def test_broken_connection_is_tried_again(self):
+        for words in ('Post "https://api.github.com/repos/o/r/releases": EOF', 'unexpected EOF',
+                      'dial tcp 127.0.0.1:443: connect: connection refused', 'read: connection reset by peer',
+                      'net/http: TLS handshake timeout', 'error connecting to api.github.com'):
+            with self.subTest(words=words):
+                self._run(('create', 1, words), ('view', 1, 'release not found'), ('create', 0, ''))
+
     def test_refusal_is_not_tried_again(self):
         with self.assertRaises(SystemExit):
             self._run(('create', 1, 'HTTP 403: Resource not accessible by integration'), ('view', 1, ''))
@@ -190,6 +207,33 @@ class CreateReleaseTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def _main(self, *answers):
+        """The gh commands of main() when gh gives these answers, one after the other."""
+        with tempfile.TemporaryDirectory() as d:
+            env = {'TAG': 'a-v1.2.0', 'NAME': 'a', 'VERSION': '1.2.0', 'RUNNER_TEMP': d, 'GITHUB_SHA': 'f' * 40}
+            with patch.dict(os.environ, env), patch.object(sys, 'argv', ['script', '--install', 'pip install a']), \
+                 patch.object(github_release, 'release_commits', return_value=(None, None)), patch('sys.stdout'), \
+                 patch('subprocess.run', side_effect=answers) as run:
+                try:
+                    github_release.main()
+                finally:
+                    self.calls = run.call_args_list
+                    self.assertEqual(len(self.calls), len(answers))
+        return [c.args[0][1:4] for c in self.calls]
+
+    def test_draft_of_a_stopped_run_is_replaced(self):
+        commands = self._main(Mock(returncode=0, stdout='true\n'), Mock(returncode=0), Mock(returncode=0))
+        self.assertEqual(commands, [['release', word, 'a-v1.2.0'] for word in ('view', 'delete', 'create')])
+        self.assertNotIn('--cleanup-tag', self.calls[1].args[0], 'the tag stays')
+
+    def test_draft_that_cannot_be_removed_stops_the_release(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self._main(Mock(returncode=0, stdout='true\n'), subprocess.CalledProcessError(1, 'gh'))
+        self.assertTrue(self.calls[1].kwargs['check'])
+
+    def test_public_release_is_left_alone(self):
+        self.assertEqual(self._main(Mock(returncode=0, stdout='false\n')), [['release', 'view', 'a-v1.2.0']])
+
     def _run(self, release_commits):
         with tempfile.TemporaryDirectory() as d:
             env = {'TAG': 'a-v1.2.0', 'NAME': 'a', 'VERSION': '1.2.0', 'RUNNER_TEMP': d, 'GITHUB_SHA': 'f' * 40,

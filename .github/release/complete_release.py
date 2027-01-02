@@ -71,7 +71,7 @@ def main():
     if not pending:
         return
     releases = gh_json("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100")
-    tags = {r["tag_name"] for page in releases for r in page}
+    tags = {r["tag_name"] for page in releases for r in page if not r.get("draft")}
     skip = load_config().get("skip", {})
     packages = python_packages(REPO_ROOT) + typescript_packages(REPO_ROOT) + other_packages(REPO_ROOT)
     complete = []

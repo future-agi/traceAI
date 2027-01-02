@@ -66,7 +66,8 @@ class ReleaseFollowupTests(unittest.TestCase):
         self.assertFalse(private.keys() & {p['dir'] for p in release_plan.typescript_packages(root)})
         p = {'ecosystem': 'python', 'name': 'a', 'version': '1.0.0', 'tag': 'a-v1.0.0', 'dir': 'python/a'}
         pending = [{'number': 7, 'headRefName': 'release-please--branches--main', 'mergeCommit': {'oid': 'm'}}]
-        for released, done in (([{'tag_name': 'a-v1.0.0'}], True), ([], False)):
+        for released, done in (([{'tag_name': 'a-v1.0.0'}], True), ([{'tag_name': 'a-v1.0.0', 'draft': False}], True),
+                               ([{'tag_name': 'a-v1.0.0', 'draft': True}], False), ([], False)):
             with patch.dict(os.environ, {'GITHUB_REPOSITORY': 'owner/repo'}), \
                  patch.object(complete_release, 'gh_json', side_effect=[pending, [released]]), \
                  patch.object(complete_release, 'changed_release_paths', return_value={'python/a': '1.0.0', **private}), \

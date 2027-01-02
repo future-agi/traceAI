@@ -19,7 +19,7 @@ COMMIT_PAGES = 5
 CREATE_ATTEMPTS = 5
 CREATE_PAUSE = 15  # seconds, times the number of the attempt: 2.5 minutes in all
 # gh's words for a server error or a broken connection. A refusal (4xx) is not tried again.
-GITHUB_FAILED = re.compile(r"HTTP 5\d\d|error connecting|connection reset|timeout|unexpected EOF", re.I)
+GITHUB_FAILED = re.compile(r"HTTP 5\d\d|error connecting|connection (?:reset|refused)|timeout|\bEOF\b", re.I)
 
 
 def _version_key(version: str) -> tuple[int, int, int] | None:
