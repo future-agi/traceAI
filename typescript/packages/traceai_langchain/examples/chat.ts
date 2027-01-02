@@ -21,13 +21,6 @@ const main = async () => {
     process.exit(1);
   }
 
-  // Log environment variables for debugging
-  console.log("Environment variables:");
-  console.log("FI_BASE_URL:", process.env.FI_BASE_URL);
-  console.log("FI_COLLECTOR_ENDPOINT:", process.env.FI_COLLECTOR_ENDPOINT);
-  console.log("FI_API_KEY:", fiApiKey);
-  console.log("FI_SECRET_KEY:", fiSecretKey);
-
   // 1. Register FI Core TracerProvider (sets up exporter)
   const tracerProvider = register({
     projectName: "langchain-chat-example",

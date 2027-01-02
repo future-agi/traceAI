@@ -21,7 +21,6 @@ var baseUrl = Environment.GetEnvironmentVariable("FI_BASE_URL") ?? "http://local
 
 Console.WriteLine("=== FIInstrumentation C# E2E Verification ===");
 Console.WriteLine($"Backend: {baseUrl}");
-Console.WriteLine($"Google API Key: {googleApiKey[..8]}...");
 Console.WriteLine();
 
 // ─── Register Tracer ────────────────────────────────────────────────
