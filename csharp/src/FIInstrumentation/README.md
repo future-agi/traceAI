@@ -17,6 +17,25 @@ dotnet add package fi-instrumentation-otel
 Set `FI_API_KEY`, `FI_SECRET_KEY`, and `FI_PROJECT_NAME` in your environment before
 starting the application. Keep credentials outside source control.
 
+Spans go to `https://api.futureagi.com`, or to the address in `FI_BASE_URL`. When the
+trace collector has a different address, as on self-hosted Docker installs, set
+`FI_TRACES_URL`, with or without the path: it is used in place of `FI_BASE_URL`. A
+`/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`; a path in
+front of it and a query stay. An `Endpoint` set in code comes first. Write the address with `http://` or
+`https://`; `Register` stops with an error that names the variable when it cannot be read.
+
+A redirect of the collector with HTTP 307 or 308 is followed on the same host, on any port, but never
+from `https://` to `http://`. Any other redirect is not followed, so your keys never go to another
+host; one line on the error output says why. Set the final address then.
+
+`OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` are for your other
+OpenTelemetry exporters: traceAI neither reads nor sends them.
+
+With `Transport.Grpc`, spans go to the address in `FI_GRPC_URL`. Set it whenever
+`FI_BASE_URL` or `FI_TRACES_URL` names another host than the default one: without it no
+spans are sent over gRPC, and one warning says so. HTTP, the default transport, needs no
+`FI_GRPC_URL`.
+
 ## Quick start
 
 ```csharp

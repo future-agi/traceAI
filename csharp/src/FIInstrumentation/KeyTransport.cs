@@ -5,7 +5,7 @@ namespace FIInstrumentation;
 /// <summary>A request that carries Future AGI keys was refused. The message names no value and no host.</summary>
 public sealed class FiKeyRefusedException : InvalidOperationException
 {
-    /// <summary>FI_HOST_MISMATCH, FI_EMPTY_AUTHORITY, FI_TARGET_UNREADABLE, FI_PLAINTEXT_FI_HOST, FI_PLAINTEXT_NOT_ALLOWED or FI_AMBIENT_KEY_HEADERS.</summary>
+    /// <summary>FI_HOST_MISMATCH, FI_EMPTY_AUTHORITY, FI_TARGET_UNREADABLE, FI_PLAINTEXT_FI_HOST or FI_PLAINTEXT_NOT_ALLOWED.</summary>
     public string Code { get; }
     internal FiKeyRefusedException(string code, string message) : base(message) => Code = code;
 }
@@ -13,8 +13,8 @@ public sealed class FiKeyRefusedException : InvalidOperationException
 /// <summary>What <see cref="FiKeyTransport.Decide"/> decided for one request.</summary>
 /// <param name="Keys">The request carries Future AGI keys.</param>
 /// <param name="Tls">The request is encrypted.</param>
-/// <param name="PlaintextOptIn">A plaintext request that carries keys to a non-loopback host was allowed by FI_ALLOW_INSECURE_HTTP or the option.</param>
-/// <param name="Endpoint">The endpoint to use: the target, with the scheme made https for a Future AGI gRPC host.</param>
+/// <param name="PlaintextOptIn">The request carries keys in plaintext to a host that is not loopback.</param>
+/// <param name="Endpoint">The endpoint to use: the target, with the scheme made https for a Future AGI host.</param>
 public sealed record FiKeyDecision(bool Keys, bool Tls, bool PlaintextOptIn, bool FiHost, string Endpoint, string Origin);
 
 /// <summary>
@@ -22,10 +22,10 @@ public sealed record FiKeyDecision(bool Keys, bool Tls, bool PlaintextOptIn, boo
 /// transport will connect to (the two must agree), before any key header is attached:
 /// <list type="bullet">
 /// <item>a literal loopback host (localhost, 127.0.0.1, ::1, exactly as written) may use plaintext;</item>
-/// <item>a Future AGI host (*.futureagi.com, one trailing dot allowed) always uses TLS: gRPC is made https, plaintext HTTP is refused;</item>
+/// <item>a Future AGI host (*.futureagi.com, one trailing dot allowed) always uses TLS: gRPC, and HTTP on the default port, are made https; plaintext HTTP on another port is refused;</item>
 /// <item>a target whose written and parsed host disagree is refused: a backslash or %5C in the authority, an @ in the path, query or fragment, an empty authority, or a host name whose Host and IdnHost differ (non-ASCII letters, full-width dots);</item>
-/// <item>any other host over plaintext is refused unless FI_ALLOW_INSECURE_HTTP is exactly 1 or the option is set, with one warning per process;</item>
-/// <item>a plaintext request that carries keys is sent with proxies off (loopback or opted in), and no key-carrying request follows a redirect (see <see cref="CreateHttpClient"/>).</item>
+/// <item>any other host may use plaintext, with one warning per process; FI_ALLOW_INSECURE_HTTP=1 or the option leaves the warning out, FI_ALLOW_INSECURE_HTTP=0 refuses plaintext;</item>
+/// <item>a request to loopback is sent with proxies off, every other one keeps the normal proxy behaviour, and no redirect takes the keys to another host (see <see cref="CreateHttpClient"/> and <see cref="CollectorRedirects"/>).</item>
 /// </list>
 /// </summary>
 public static class FiKeyTransport
@@ -39,8 +39,15 @@ public static class FiKeyTransport
     private const string EmptyAuthorityMessage = "The endpoint has an empty host, so no Future AGI key is sent to it. Write the endpoint as scheme://host[:port]/path.";
     private const string UnreadableMessage = "The endpoint is not an http or https URL, so no Future AGI key is sent to it. Write the endpoint as scheme://host[:port]/path.";
     private const string PlaintextFiMessage = "Future AGI keys are sent only over TLS: use an https:// endpoint for a Future AGI host.";
-    private const string PlaintextNotAllowedMessage = "Future AGI keys are sent over a plaintext channel only to loopback. For a self-hosted collector without TLS, set FI_ALLOW_INSECURE_HTTP=1, RegisterOptions.AllowInsecureHttp or AutoOptions.AllowInsecureHttp.";
-    private const string AmbientMessage = "OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_TRACES_HEADERS carries a Future AGI key header or a known credential, so no exporter is created for this collector. Remove it from those variables, or send the traces to Future AGI.";
+    private const string PlaintextNotAllowedMessage = "FI_ALLOW_INSECURE_HTTP switches http:// off, so no Future AGI key is sent to this endpoint. Use https://, or for a self-hosted collector without TLS set FI_ALLOW_INSECURE_HTTP=1, RegisterOptions.AllowInsecureHttp or AutoOptions.AllowInsecureHttp.";
+    private const string PlaintextWarning = "starts with http://, so your Future AGI keys and traces travel without encryption. Use https:// if your collector supports it; a later version may refuse http://. Set FI_ALLOW_INSECURE_HTTP=1 (or AllowInsecureHttp in the options) to hide this warning, or =0 to refuse http://.";
+    private const string FutureAgiHttpWarning = "The Future AGI address starts with http://. It is used as https://, so the keys and traces are encrypted. Write https:// in your settings.";
+
+    /// <summary>Whether <paramref name="projectName"/> can stand in a header as it is: printable ASCII without a comma, which separates the headers in OtlpExporterOptions.Headers.</summary>
+    internal static bool IsPlainHeaderText(string projectName) => projectName.All(c => c is >= ' ' and <= '~' and not ',');
+
+    /// <summary>The percent-encoded name for OtlpExporterOptions.Headers. It is encoded twice, because the exporter decodes that text once; the resource of the spans has the name as it is.</summary>
+    internal static string EncodedHeaderText(string projectName) => Uri.EscapeDataString(Uri.EscapeDataString(projectName));
 
     /// <summary>Whether <paramref name="host"/> (any case, one trailing dot allowed) is futureagi.com or one of its subdomains.</summary>
     public static bool IsFiHostName(string host) => FiHost.IsMatch(Comparable(host));
@@ -122,40 +129,48 @@ public static class FiKeyTransport
         var endpoint = target;
         if (fiParsed)
         {
-            // A Future AGI host always uses TLS: gRPC is made https, plaintext HTTP is refused and no option changes that.
-            if (!tls && !grpc) throw new FiKeyRefusedException("FI_PLAINTEXT_FI_HOST", PlaintextFiMessage);
+            // A Future AGI host always uses TLS and no option changes that: gRPC, and HTTP on the default port, are made https.
+            if (!tls && !grpc)
+            {
+                if (!uri.IsDefaultPort) throw new FiKeyRefusedException("FI_PLAINTEXT_FI_HOST", PlaintextFiMessage);
+                WarnOnce(FutureAgiHttpWarning);
+            }
             if (!tls) { endpoint = new UriBuilder(uri) { Scheme = Uri.UriSchemeHttps, Port = uri.IsDefaultPort ? -1 : uri.Port }.Uri.ToString(); tls = true; origin = $"https://{Comparable(uri.Host)}:{(uri.IsDefaultPort ? 443 : uri.Port)}"; }
             return new FiKeyDecision(true, true, false, true, endpoint, origin);
         }
         if (tls) return new FiKeyDecision(true, true, false, false, endpoint, origin);
         if (IsLiteralLoopback(target, uri)) return new FiKeyDecision(true, false, false, false, endpoint, origin);
-        if (!allowInsecureHttp && Environment.GetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP") != "1") throw new FiKeyRefusedException("FI_PLAINTEXT_NOT_ALLOWED", PlaintextNotAllowedMessage);
-        WarnOnce(origin);
+        if (!allowInsecureHttp)
+        {
+            var setting = Environment.GetEnvironmentVariable("FI_ALLOW_INSECURE_HTTP")?.Trim().ToLowerInvariant();
+            if (setting is "0" or "false" or "no" or "off") throw new FiKeyRefusedException("FI_PLAINTEXT_NOT_ALLOWED", PlaintextNotAllowedMessage);
+            if (setting != "1") WarnOnce($"The trace collector address {origin} {PlaintextWarning}");
+        }
         return new FiKeyDecision(true, false, true, false, endpoint, origin);
     }
 
-    private static void WarnOnce(string origin)
+    private static void WarnOnce(string message)
     {
         lock (Gate)
         {
             if (s_warned == 1) return;
             s_warned = 1;
         }
-        try { Console.Error.WriteLine($"[traceAI] Sending Future AGI keys in plaintext to {origin} because FI_ALLOW_INSECURE_HTTP, RegisterOptions.AllowInsecureHttp or AutoOptions.AllowInsecureHttp is set."); } catch { }
+        try { Console.Error.WriteLine("[traceAI] " + message); } catch { }
     }
 
     /// <summary>
     /// An HTTP client for a request that carries keys: it never follows a redirect (a 3xx answer is a failed export and nothing
-    /// goes to the redirect target) and, for a plaintext request sent under the opt-in, it never uses a proxy.
+    /// goes to the redirect target) and, for a plaintext request to loopback, it uses no proxy.
     /// </summary>
     public static HttpClient CreateHttpClient(FiKeyDecision decision) => new(CreateHandler(decision), disposeHandler: true);
 
-    /// <summary>The handler behind <see cref="CreateHttpClient"/>: no redirect, and no proxy for any plaintext request that carries keys. An https request keeps the normal proxy behaviour.</summary>
+    /// <summary>The handler behind <see cref="CreateHttpClient"/>: no redirect, and no proxy for a plaintext request to loopback. Any other request keeps the normal proxy behaviour.</summary>
     internal static SocketsHttpHandler CreateHandler(FiKeyDecision decision)
     {
         var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
-        // No plaintext request that carries keys goes through a proxy, loopback or not, with or without the opt-in.
-        if (decision.Keys && !decision.Tls) handler.UseProxy = false;
+        // A proxy cannot reach the loopback of this machine.
+        if (decision.Keys && !decision.Tls && !decision.PlaintextOptIn) handler.UseProxy = false;
         return handler;
     }
 
@@ -169,48 +184,4 @@ public static class FiKeyTransport
         client.Timeout = TimeSpan.FromMilliseconds(timeoutMilliseconds);
         return client;
     };
-
-    /// <summary>
-    /// An exporter for a collector that is not Future AGI would merge OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS into what
-    /// it sends. Refuse when they carry an x-api-key or x-secret-key header name, or a header value that contains a Future AGI key or another
-    /// known secret (<paramref name="knownSecrets"/>, and FI_API_KEY / FI_SECRET_KEY from the environment).
-    /// </summary>
-    public static void AssertNoFiKeysInAmbientHeaders(IEnumerable<string>? knownSecrets = null)
-    {
-        var raw = new[] { Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_HEADERS"), Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_TRACES_HEADERS") }
-            .Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!).ToArray();
-        if (raw.Length == 0) return;
-        var secrets = new HashSet<string>(knownSecrets ?? Array.Empty<string>(), StringComparer.Ordinal);
-        foreach (var name in new[] { "FI_API_KEY", "FI_SECRET_KEY" })
-            if (Environment.GetEnvironmentVariable(name) is { } v && v.Trim().Length >= 8) secrets.Add(v);
-        secrets.RemoveWhere(secret => secret.Length < 8);
-        var values = new List<string>();
-        foreach (var text in raw)
-        {
-            // The exporter unescapes the whole string and then splits it, so both views are screened: the text as written, and the text
-            // with every percent escape resolved. A pair counts as Future AGI if either view says so.
-            var views = new List<string> { text };
-            try { views.Add(Uri.UnescapeDataString(text)); }
-            // A string that cannot be unescaped is refused when there is a Future AGI key to protect.
-            catch (UriFormatException) when (secrets.Count > 0) { throw new FiKeyRefusedException("FI_AMBIENT_KEY_HEADERS", AmbientMessage); }
-            catch (UriFormatException) { }
-            foreach (var view in views)
-            {
-                values.Add(view);
-                foreach (var pair in view.Split(',', StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var split = pair.IndexOf('=');
-                    if (split <= 0) continue;
-                    var name = pair[..split].Trim();
-                    if (name.Equals("x-api-key", StringComparison.OrdinalIgnoreCase) || name.Equals("x-secret-key", StringComparison.OrdinalIgnoreCase))
-                        throw new FiKeyRefusedException("FI_AMBIENT_KEY_HEADERS", AmbientMessage);
-                    var value = pair[(split + 1)..].Trim();
-                    values.Add(value);
-                    try { values.Add(Uri.UnescapeDataString(value)); } catch (UriFormatException) { }
-                }
-            }
-        }
-        foreach (var secret in secrets)
-            if (values.Any(value => value.Contains(secret, StringComparison.Ordinal))) throw new FiKeyRefusedException("FI_AMBIENT_KEY_HEADERS", AmbientMessage);
-    }
 }

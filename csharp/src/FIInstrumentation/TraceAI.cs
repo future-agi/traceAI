@@ -29,9 +29,10 @@ public static class TraceAI
     /// <summary>
     /// Primary entry point. Creates a TracerProvider, configures exporters, and returns an FITracer.
     /// </summary>
-    /// <exception cref="FiKeyRefusedException">The keys may not go to the endpoint (see <see cref="FiKeyTransport.Decide"/>), or
-    /// <c>OTEL_EXPORTER_OTLP_HEADERS</c> or <c>OTEL_EXPORTER_OTLP_TRACES_HEADERS</c> carries an <c>x-api-key</c> or <c>x-secret-key</c> header,
-    /// or a value that contains one of the Future AGI keys. The message names the setting to change and no value; nothing is sent and no provider is created.</exception>
+    /// <remarks><c>OTEL_EXPORTER_OTLP_HEADERS</c> and <c>OTEL_EXPORTER_OTLP_TRACES_HEADERS</c> are for the application's other OpenTelemetry
+    /// exporters: traceAI neither reads nor sends them.</remarks>
+    /// <exception cref="FiKeyRefusedException">The keys may not go to the endpoint (see <see cref="FiKeyTransport.Decide"/>). The message names the
+    /// setting to change and no value; nothing is sent and no provider is created.</exception>
     public static FITracer Register(Action<RegisterOptions>? configure = null)
     {
         lock (s_lock)
@@ -47,7 +48,7 @@ public static class TraceAI
     }
 
     /// <summary>
-    /// Initialize from environment variables only (FI_BASE_URL, FI_API_KEY, etc.).
+    /// Initialize from environment variables only (FI_TRACES_URL or FI_BASE_URL, FI_API_KEY, etc.).
     /// </summary>
     public static FITracer RegisterFromEnvironment()
     {
@@ -55,7 +56,6 @@ public static class TraceAI
         {
             opts.ProjectName = Settings.GetProjectName();
             opts.ProjectVersionName = Settings.GetProjectVersionName();
-            opts.Endpoint = Settings.GetCollectorEndpoint();
             opts.ApiKey = Settings.GetApiKey();
             opts.SecretKey = Settings.GetSecretKey();
         });
@@ -110,19 +110,24 @@ public static class TraceAI
         // Build auth headers
         var headers = BuildHeaders(options);
 
-        // The destination of the keys is decided before anything is attached to a request: loopback may be plaintext, a Future AGI host is TLS
-        // only, another host in plaintext needs FI_ALLOW_INSECURE_HTTP=1 (or the option), and the client follows no redirect.
+        // The destination of the keys is decided before anything is attached to a request: a Future AGI host is TLS only, another host may be
+        // plaintext with one warning unless FI_ALLOW_INSECURE_HTTP=0 refuses it, and no redirect takes the keys to another host.
         var carriesKeys = headers.Any(h => (h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase)) && !string.IsNullOrEmpty(h.Value));
         var target = options.Endpoint
-            ?? (options.Transport == Transport.Grpc ? Settings.GetGrpcEndpoint() : Settings.GetCollectorEndpoint());
-        var decision = FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : target.TrimEnd('/') + "/tracer/v1/traces",
-            options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
-
-        // The exporter merges OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TRACES_HEADERS into what it sends: refuse when they carry a Future AGI
-        // key header or a value that contains one of the keys this registration uses.
-        FiKeyTransport.AssertNoFiKeysInAmbientHeaders(headers
-            .Where(h => h.Key.Equals("X-Api-Key", StringComparison.OrdinalIgnoreCase) || h.Key.Equals("X-Secret-Key", StringComparison.OrdinalIgnoreCase))
-            .Select(h => h.Value));
+            ?? (options.Transport == Transport.Grpc ? Settings.FindGrpcEndpoint() : Settings.GetCollectorEndpoint());
+        // Null when another host is named and its gRPC address is not: the spans then go nowhere, never to a host nobody named.
+        FiKeyDecision? decision;
+        try
+        {
+            decision = target == null ? null : FiKeyTransport.Decide(options.Transport == Transport.Grpc ? target : Settings.TracesAddress(target),
+                options.Transport == Transport.Grpc, carriesKeys, options.AllowInsecureHttp);
+        }
+        catch (FiKeyRefusedException refused) when (options.Endpoint == null && options.Transport != Transport.Grpc && Settings.GetTracesUrl() != null)
+        {
+            // The address came from this variable, so the message says where to change it.
+            throw new FiKeyRefusedException(refused.Code, "FI_TRACES_URL: " + refused.Message);
+        }
+        if (decision == null) WarnNoGrpcAddress();
 
         // Build TracerProvider
         var builder = Sdk.CreateTracerProviderBuilder()
@@ -134,10 +139,14 @@ public static class TraceAI
 
         // Add exporter based on transport
         var endpoint = options.Transport == Transport.Grpc
-            ? decision.Endpoint
+            ? decision?.Endpoint
             : target;
 
-        if (options.Transport == Transport.Grpc)
+        if (endpoint == null || decision == null)
+        {
+            // No exporter: see WarnNoGrpcAddress.
+        }
+        else if (options.Transport == Transport.Grpc)
         {
             builder.AddOtlpExporter(exporterOptions =>
             {
@@ -167,7 +176,8 @@ public static class TraceAI
             // HTTP — use OTLP HTTP exporter
             builder.AddOtlpExporter(exporterOptions =>
             {
-                exporterOptions.Endpoint = new Uri(endpoint.TrimEnd('/') + "/tracer/v1/traces");
+                // The target with the traces path; the decision makes the http:// address of a Future AGI host https://.
+                exporterOptions.Endpoint = new Uri(decision.Endpoint);
                 exporterOptions.Protocol = OtlpExportProtocol.HttpProtobuf;
                 if (headers.Count > 0)
                     exporterOptions.Headers = string.Join(",", headers.Select(h => $"{h.Key}={h.Value}"));
@@ -185,7 +195,7 @@ public static class TraceAI
                     exporterOptions.ExportProcessorType = ExportProcessorType.Simple;
                 }
                 // Last, so the client carries the exporter's own timeout (a custom factory replaces the default one that sets it).
-                exporterOptions.HttpClientFactory = FiKeyTransport.HttpClientFactory(decision, exporterOptions.TimeoutMilliseconds);
+                exporterOptions.HttpClientFactory = CollectorRedirects.HttpClientFactory(decision, exporterOptions.TimeoutMilliseconds);
             });
         }
 
@@ -198,9 +208,24 @@ public static class TraceAI
         s_tracer = new FITracer(s_activitySource, traceConfig);
 
         if (options.Verbose)
-            Console.WriteLine($"[FI] Tracer registered for project '{projectName}' -> {endpoint}");
+            Console.WriteLine($"[FI] Tracer registered for project '{projectName}' -> {endpoint?.Split('?')[0] ?? "no export"}");
 
         return s_tracer;
+    }
+
+    private static readonly HashSet<string> s_warnedGrpcHosts = [];
+
+    /// <summary>One line per host and process, in the words of the Python and TypeScript packages.</summary>
+    private static void WarnNoGrpcAddress()
+    {
+        var host = Settings.OtherHost() ?? "";
+        if (!s_warnedGrpcHosts.Add(host)) return;
+        try
+        {
+            Console.Error.WriteLine($"[traceAI] gRPC export is off: FI_BASE_URL or FI_TRACES_URL names another host ({host}) and FI_GRPC_URL is not set. "
+                + "No spans are sent over gRPC. Set FI_GRPC_URL to the gRPC address of your Future AGI server, or use HTTP export, which works without it.");
+        }
+        catch { }
     }
 
     private static Dictionary<string, string> BuildHeaders(RegisterOptions options)
@@ -225,7 +250,7 @@ public static class TraceAI
 
         // Project name header
         var projectName = options.ProjectName ?? Settings.GetProjectName();
-        headers["fi-project-name"] = projectName;
+        headers["fi-project-name"] = FiKeyTransport.IsPlainHeaderText(projectName) ? projectName : FiKeyTransport.EncodedHeaderText(projectName);
 
         return headers;
     }
@@ -254,7 +279,7 @@ public class RegisterOptions
     public Sampler? Sampler { get; set; }
     public bool Verbose { get; set; } = true;
     public bool EnableConsoleExporter { get; set; }
-    /// <summary>Allows the Future AGI keys to go in plaintext to a self-hosted collector that is not a Future AGI host (FI_ALLOW_INSECURE_HTTP=1 does the same).
+    /// <summary>Says that a self-hosted collector with an http:// address is intended, which leaves out the warning (FI_ALLOW_INSECURE_HTTP=1 does the same).
     /// Loopback needs no setting and a Future AGI host is always TLS.</summary>
     public bool AllowInsecureHttp { get; set; }
 }

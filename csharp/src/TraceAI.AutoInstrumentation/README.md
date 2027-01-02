@@ -192,10 +192,12 @@ debug = false
 | Environment | Default / meaning |
 | --- | --- |
 | `FI_API_KEY`, `FI_SECRET_KEY` | Complete pair required for the default collector; optional with a supplied exporter or provider. |
-| `FI_BASE_URL` | `https://api.futureagi.com`; OTLP HTTP/protobuf at `/tracer/v1/traces`. Future AGI keys go to a Future AGI host only over TLS and to a literal loopback host (`localhost`, `127.0.0.1`, `::1`) in plaintext. |
-| `FI_ALLOW_INSECURE_HTTP` | Unset. `1` (exactly) or `AutoOptions.AllowInsecureHttp` lets the keys go in plaintext to a self-hosted collector that is not a Future AGI host, with one warning naming the setting and the origin; a plaintext request that carries the keys, loopback included, goes direct and never through a proxy (https keeps the normal proxy behaviour). Key-carrying requests do not follow redirects. |
+| `FI_BASE_URL` | `https://api.futureagi.com`; OTLP HTTP/protobuf at `/tracer/v1/traces`. Future AGI hosts are always sent to over `https://`. |
+| `FI_ALLOW_INSECURE_HTTP` | Unset: an `http://` collector works, with one warning that keys and traces travel without encryption (none for literal `localhost`, `127.0.0.1` and `::1`); a later version may refuse it, so use `https://` whenever your collector supports it. `1` or `AutoOptions.AllowInsecureHttp` hides the warning, `0` refuses `http://`. Requests keep the normal proxy behaviour, except to loopback, which is reached directly. Key-carrying requests do not follow redirects. |
+| `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` | For your other OpenTelemetry exporters: the agent neither reads nor sends them. |
 | `FI_PROJECT_NAME` | `OTEL_SERVICE_NAME`, working directory name, then `DEFAULT_PROJECT_NAME`. |
 | `FI_PROJECT_TYPE` | `observe`; alternatively `experiment`. |
+| `FI_TRACES_URL` | Unset. The trace collector, when its address is not `FI_BASE_URL`, with or without the path: a `/tracer/v1/traces` or `/v1/traces` at the end is replaced by `/tracer/v1/traces`, and a path in front of it and a query stay. It comes before `FI_BASE_URL` and the config file, and after `AutoOptions.BaseUrl`. Write it with `http://` or `https://`: when it cannot be used, the agent does not start, one line on standard error names the variable, and the application keeps running untraced. |
 | `FI_CONFIG_FILE` | `./futureagi.toml`. |
 | `FI_INSTRUMENTATIONS` | All integrations; otherwise a comma-separated allowlist. |
 | `FI_DISABLED_INSTRUMENTATIONS` | Empty; denylist takes priority. `wire` disables HTTP capture. |
@@ -210,7 +212,7 @@ would be the less cautious reading. What a blank value means for each key:
 
 | Key | A blank value means |
 | --- | --- |
-| `FI_BASE_URL` | The agent does not start, even when the file sets `base_url` or the default would apply: it prints one line that names `FI_BASE_URL` and says traces are off, and the application keeps running untraced. Does not apply when `AutoOptions.BaseUrl`, `Exporter` or `Provider` is supplied. |
+| `FI_BASE_URL` | The agent does not start, even when the file sets `base_url` or the default would apply: it prints one line that names `FI_BASE_URL` and says traces are off, and the application keeps running untraced. Does not apply when `FI_TRACES_URL` is set, or `AutoOptions.BaseUrl`, `Exporter` or `Provider` is supplied. |
 | `FI_CONFIG_FILE` | No config file is read, not even `./futureagi.toml`. When it is unset, `./futureagi.toml` is read. |
 | `FI_WIRE_CAPTURE` | Off, even when the file sets `wire_capture = true`. |
 | `FI_API_KEY`, `FI_SECRET_KEY` | Not set for the environment: the file's pair is used. An incomplete pair is ignored with one warning. |

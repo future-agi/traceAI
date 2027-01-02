@@ -78,7 +78,7 @@ public static class TraceAIAuto
                 }
                 else if(!config.Disabled) Warn("credentials", "FI_API_KEY and FI_SECRET_KEY are required for the default collector; no exporter or provider was supplied, so auto-instrumentation is disabled.");
             }
-            catch(BlankBaseUrlException) { s_failed=true; Warn("base-url-blank","FI_BASE_URL is set but empty; the agent did not start and no traces are sent. Unset it or give it a URL."); }
+            catch(CollectorAddressException address) { s_failed=true; Warn("collector-address",address.Message); }
             catch (Exception error)
             {
                 s_failed=true;
@@ -233,15 +233,7 @@ internal sealed class Agent : IDisposable
             foreach(var integration in Integrations.Where(i=>config.Enabled(i.Name))) foreach(var prefix in integration.Sources) builder.AddSource(integration.Exact?prefix:prefix+"*");
         }
         BaseExporter<Activity>? exporter=null;
-        if(config.Options.Exporter!=null)
-        {
-            // A collector of the caller's own: the OTLP exporter it may be built on merges OTEL_EXPORTER_OTLP_(TRACES_)HEADERS, so those must carry no
-            // Future AGI key header and no known secret.
-            // "Known" here is a Future AGI key value (environment, options, config file) and a secret registered through RegisterSecret: another
-            // vendor's credential in the environment, or a value the wire layer observed, must not disable the agent for that vendor's collector.
-            FiKeyTransport.AssertNoFiKeysInAmbientHeaders(config.CredentialValues.Concat(KnownSecrets.Registered()));
-            exporter=new BorrowedExporter(config.Options.Exporter,privacy,_completion,exportBase);
-        }
+        if(config.Options.Exporter!=null) exporter=new BorrowedExporter(config.Options.Exporter,privacy,_completion,exportBase);
         else if(_ownsProvider) exporter=_otlp=new TrackingOtlpExporter(FiRouteOptions(config),privacy,_completion);
         if(exporter!=null)
         {
@@ -287,16 +279,16 @@ internal sealed class Agent : IDisposable
     }
     /// <summary>
     /// The options of the Future AGI route: the one decision (FiKeyTransport.Decide) is taken on the base URL before the keys are put in the headers, and the
-    /// route's HTTP client follows no redirect and, for a plaintext send under FI_ALLOW_INSECURE_HTTP, uses no proxy.
+    /// route's HTTP client follows no redirect and, for a plaintext send to loopback, uses no proxy.
     /// </summary>
     internal static OtlpExporterOptions FiRouteOptions(AutoConfig config)
     {
-        // The Future AGI exporter is built on the OTLP exporter, which merges OTEL_EXPORTER_OTLP_(TRACES_)HEADERS: those carry no key header and no known secret.
-        FiKeyTransport.AssertNoFiKeysInAmbientHeaders(config.CredentialValues.Concat(KnownSecrets.Registered()));
-        var decision=FiKeyTransport.Decide(config.Get("BASE_URL").TrimEnd('/')+"/tracer/v1/traces",grpc:false,keys:true,allowInsecureHttp:config.Options.AllowInsecureHttp==true);
+        FiKeyDecision decision;
+        try { decision=FiKeyTransport.Decide(FIInstrumentation.Settings.TracesAddress(config.Get("BASE_URL")),grpc:false,keys:true,allowInsecureHttp:config.Options.AllowInsecureHttp==true); }
+        catch(FiKeyRefusedException refused) when(config.FromTracesUrl) { throw new FiKeyRefusedException(refused.Code,"FI_TRACES_URL: "+refused.Message); }
         return new OtlpExporterOptions {
             Endpoint=new Uri(decision.Endpoint), Protocol=OtlpExportProtocol.HttpProtobuf,
-            Headers="X-Api-Key="+Uri.EscapeDataString(config.Get("API_KEY"))+",X-Secret-Key="+Uri.EscapeDataString(config.Get("SECRET_KEY"))+",fi-project-name="+Uri.EscapeDataString(config.Get("PROJECT_NAME")),
+            Headers="X-Api-Key="+Uri.EscapeDataString(config.Get("API_KEY"))+",X-Secret-Key="+Uri.EscapeDataString(config.Get("SECRET_KEY"))+",fi-project-name="+(FiKeyTransport.IsPlainHeaderText(config.Get("PROJECT_NAME"))?Uri.EscapeDataString(config.Get("PROJECT_NAME")):FiKeyTransport.EncodedHeaderText(config.Get("PROJECT_NAME"))),
             TimeoutMilliseconds=2000, HttpClientFactory=FiKeyTransport.HttpClientFactory(decision,2000)
         };
     }

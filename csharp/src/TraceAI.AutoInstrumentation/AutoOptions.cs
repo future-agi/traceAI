@@ -5,10 +5,12 @@ using System.Diagnostics;
 
 namespace TraceAI.AutoInstrumentation;
 
-/// <summary>FI_BASE_URL is set but blank: the agent does not start.</summary>
-internal sealed class BlankBaseUrlException : ArgumentException
+/// <summary>The collector address cannot be used: the agent does not start. The message is the line for the user; it names the setting, never its value.</summary>
+internal sealed class CollectorAddressException : ArgumentException
 {
-    internal BlankBaseUrlException() : base("FI_BASE_URL is set but empty") { }
+    private CollectorAddressException(string message) : base(message) { }
+    internal static CollectorAddressException Blank() => new("FI_BASE_URL is set but empty; the agent did not start and no traces are sent. Unset it or give it a URL.");
+    internal static CollectorAddressException Unusable(string setting) => new(setting+" is not an address the agent can use; the agent did not start and no traces are sent. It must start with http:// or https:// and hold no user name or password.");
 }
 
 /// <summary>Unset values inherit environment, then futureagi.toml, then defaults.</summary>
@@ -30,7 +32,7 @@ public sealed class AutoOptions
     public int? WireMaxBodyBytes { get; set; }
     public double? SampleRate { get; set; }
     public bool? Debug { get; set; }
-    /// <summary>Allows the Future AGI keys to go in plaintext to a self-hosted collector that is not a Future AGI host (FI_ALLOW_INSECURE_HTTP=1 does the same).
+    /// <summary>True says that a self-hosted collector with an http:// address is intended, which leaves out the warning (FI_ALLOW_INSECURE_HTTP=1 does the same).
     /// Loopback needs no setting and a Future AGI host is always TLS.</summary>
     public bool? AllowInsecureHttp { get; set; }
     /// <summary>Optional exporter for embedding or tests; otherwise OTLP HTTP/protobuf is used.</summary>
@@ -54,6 +56,8 @@ internal sealed class AutoConfig
     internal readonly Dictionary<string, string> Values;
     internal readonly AutoOptions Options;
     internal readonly bool HasSampleRate;
+    /// <summary>The collector address came from FI_TRACES_URL, which an error about it then names.</summary>
+    internal readonly bool FromTracesUrl;
     // Authentication chooses one complete pair, but privacy covers every FI value
     // supplied at initialization, including incomplete and overridden sources.
     internal readonly string[] CredentialValues;
@@ -97,7 +101,11 @@ internal sealed class AutoConfig
             else if(api&&selected==null) selected=(source.Api,source.Secret);
         }
         if(selected is {} resolvedPair) { Set("API_KEY",resolvedPair.Api); Set("SECRET_KEY",resolvedPair.Secret); }
-        Set("BASE_URL",options.BaseUrl);
+        // The agent only sends traces, so the collector's own address takes the place of the base URL; a base URL in code comes first.
+        var tracesUrl=FIInstrumentation.Settings.GetTracesUrl();
+        Values.Remove("FI_TRACES_URL");
+        FromTracesUrl=options.BaseUrl==null&&tracesUrl!=null;
+        Set("BASE_URL",options.BaseUrl??tracesUrl);
         Set("PROJECT_NAME",options.ProjectName); Set("PROJECT_TYPE",options.ProjectType);
         Set("PROJECT_VERSION_NAME",options.ProjectVersionName); Set("PROJECT_VERSION_ID",options.ProjectVersionId);
         Set("EVAL_TAGS",options.EvalTags==null?null:JsonSerializer.Serialize(options.EvalTags));
@@ -107,8 +115,8 @@ internal sealed class AutoConfig
         Set("WIRE_CAPTURE",options.WireCapture?.ToString()); Set("WIRE_MAX_BODY_BYTES",options.WireMaxBodyBytes?.ToString(CultureInfo.InvariantCulture));
         Set("SAMPLE_RATE",options.SampleRate?.ToString(CultureInfo.InvariantCulture)); Set("AUTO_DEBUG",options.Debug?.ToString());
         // A blank FI_BASE_URL stops the agent, whatever the file or the default says: the collector it names is unknown.
-        // It does not apply when the caller gave the URL, or supplied the exporter or provider that sends the spans.
-        if(blankBaseUrl && options.BaseUrl==null && options.Exporter==null && options.Provider==null && !Disabled) throw new BlankBaseUrlException();
+        // It does not apply when the caller or FI_TRACES_URL gave the URL, or the caller supplied the exporter or provider that sends the spans.
+        if(blankBaseUrl && options.BaseUrl==null && tracesUrl==null && options.Exporter==null && options.Provider==null && !Disabled) throw CollectorAddressException.Blank();
         Values.TryAdd("FI_BASE_URL",FIInstrumentation.Settings.DefaultBaseUrl);
         Values.TryAdd("FI_PROJECT_NAME",DefaultProjectName());
         Values.TryAdd("FI_PROJECT_VERSION_NAME",FIInstrumentation.Settings.DefaultProjectVersionName);
@@ -121,7 +129,8 @@ internal sealed class AutoConfig
         Values["FI_SAMPLE_RATE"]=SampleRate.ToString(CultureInfo.InvariantCulture);
         Values["FI_WIRE_MAX_BODY_BYTES"]=MaxBody.ToString(CultureInfo.InvariantCulture);
         if (Options.Exporter==null && Options.Provider==null &&
-            (!Uri.TryCreate(Get("BASE_URL"),UriKind.Absolute,out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo))) throw new ArgumentException("Invalid collector URL");
+            (!Uri.TryCreate(Get("BASE_URL"),UriKind.Absolute,out var uri) || uri.Scheme is not ("http" or "https") || !string.IsNullOrEmpty(uri.UserInfo)))
+            throw CollectorAddressException.Unusable(FromTracesUrl?"FI_TRACES_URL":"FI_BASE_URL (or AutoOptions.BaseUrl, or base_url in the config file)");
         if(Get("PROJECT_TYPE") is not ("observe" or "experiment"))
         {
             if(Options.Exporter==null && Options.Provider==null) throw new ArgumentException("Invalid project type");
