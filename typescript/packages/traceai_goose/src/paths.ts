@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { readProtected } from "@traceai/agent-core/files";
 import { parse } from "yaml";
 
-export const VERSION = "0.1.0"; // x-release-please-version
+export const VERSION = "0.1.1"; // x-release-please-version
 export const TESTED_HOST = "1.54.0";
 export const EVENTS = [
   "UserPromptSubmit",

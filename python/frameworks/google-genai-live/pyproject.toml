@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "traceAI-google-genai-live"
-version = "0.1.0"
+version = "0.1.1"
 description = "Future AGI tracing for Gemini Live sessions (google-genai client.aio.live.connect): one trace per session with turns, tool calls, interruptions and usage"
 authors = ["Future AGI <no-reply@futureagi.com>"]
 license = "Apache-2.0"

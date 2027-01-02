@@ -1,6 +1,6 @@
 {
   "name": "@traceai/agent-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Shared secure setup, lifecycle and finalized OTLP turn tracing for coding-agent integrations",
   "main": "./dist/src/index.js",
   "module": "./dist/esm/index.js",
