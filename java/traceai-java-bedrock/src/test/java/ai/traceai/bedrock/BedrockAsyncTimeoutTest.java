@@ -7,7 +7,7 @@ import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
 import io.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest;
 import io.opentelemetry.proto.trace.v1.Status;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -69,8 +69,9 @@ class BedrockAsyncTimeoutTest {
         });
         collector.start();
         AtomicReference<CompletableFuture<SdkResponse>> original = new AtomicReference<>();
-        try (var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(
-                OtlpHttpSpanExporter.builder().setEndpoint("http://127.0.0.1:" + collector.getAddress().getPort() + "/v1/traces").build())).build();
+        // SimpleSpanProcessor.forceFlush() may never complete (opentelemetry-java#8995).
+        try (var provider = SdkTracerProvider.builder().addSpanProcessor(BatchSpanProcessor.builder(
+                OtlpHttpSpanExporter.builder().setEndpoint("http://127.0.0.1:" + collector.getAddress().getPort() + "/v1/traces").build()).build()).build();
              var sdk = BedrockRuntimeAsyncClient.builder().region(Region.US_EAST_1)
                  .endpointOverride(URI.create("http://127.0.0.1:" + server.getAddress().getPort()))
                  .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("synthetic", "synthetic")))

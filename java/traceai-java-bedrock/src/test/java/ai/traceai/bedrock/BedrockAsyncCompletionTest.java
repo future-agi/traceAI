@@ -7,7 +7,7 @@ import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
 import io.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest;
 import io.opentelemetry.proto.trace.v1.Status;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.core.SdkBytes;
@@ -56,8 +56,9 @@ class BedrockAsyncCompletionTest {
             }
         });
         collector.start();
-        try (SdkTracerProvider provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(
-            OtlpHttpSpanExporter.builder().setEndpoint("http://127.0.0.1:" + collector.getAddress().getPort() + "/v1/traces").build())).build()) {
+        // SimpleSpanProcessor.forceFlush() may never complete (opentelemetry-java#8995).
+        try (SdkTracerProvider provider = SdkTracerProvider.builder().addSpanProcessor(BatchSpanProcessor.builder(
+            OtlpHttpSpanExporter.builder().setEndpoint("http://127.0.0.1:" + collector.getAddress().getPort() + "/v1/traces").build()).build()).build()) {
             FITracer tracer = new FITracer(provider.get("async-completion-test"), TraceConfig.builder()
                 .apiKey("offline").secretKey("offline").projectName("offline").hideErrorDetails(true).build());
             AtomicReference<Boolean> interrupt = new AtomicReference<>();

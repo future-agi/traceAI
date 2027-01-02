@@ -12,7 +12,7 @@ import io.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest;
 import io.opentelemetry.proto.trace.v1.Span;
 import io.opentelemetry.proto.trace.v1.Status;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -40,9 +40,10 @@ class CohereOtlpTest {
             exchange.close();
         });
         server.start();
-        try (var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(
+        // One span per request. SimpleSpanProcessor.forceFlush() may never complete (opentelemetry-java#8995).
+        try (var provider = SdkTracerProvider.builder().addSpanProcessor(BatchSpanProcessor.builder(
                 OtlpHttpSpanExporter.builder().setEndpoint("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/traces")
-                    .setTimeout(Duration.ofSeconds(5)).build())).build()) {
+                    .setTimeout(Duration.ofSeconds(5)).build()).setMaxExportBatchSize(1).build()).build()) {
             var transport = new FakeTransport(CHAT_RESPONSE);
             var config = TraceConfig.builder().hideInputs(hide).hideOutputs(hide).hideErrorDetails(hide).build();
             var traced = new TracedCohereClient(transport.client(), new FITracer(provider.get("cohere-wire"), config));
