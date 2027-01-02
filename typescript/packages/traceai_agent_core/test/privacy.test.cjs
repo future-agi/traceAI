@@ -1,6 +1,44 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { redact, redactStructured } = require("../dist/src/privacy.js");
+const { redact, redactEnvironment, redactStructured } = require("../dist/src/privacy.js");
+
+const sample = "sample-value-0123";
+test("environment values are hidden and the text around them stays", () => {
+  const env = { SAMPLE_SERVICE_TOKEN: sample }, hide = (text) => redactEnvironment(text, [], env);
+  for (const [text, expected] of [
+    [`NODE_ENV=staging\nSAMPLE_SERVICE_TOKEN=${sample}\nPORT=3000\nLOG_LEVEL=info`, "NODE_ENV=staging\n[REDACTED]\nPORT=3000\nLOG_LEVEL=info"],
+    [`service:\n  name: api\n  token: ${sample}\n  retries: 3\nregion: eu-west`, "service:\n  name: api\n  [REDACTED]\n  retries: 3\nregion: eu-west"],
+    [`GET /v1/items?token=${sample}&page=2 200\nPOST /v1/orders 500 error: timeout`, "GET /v1/items?[REDACTED] 200\nPOST /v1/orders 500 error: timeout"],
+    [`EDITOR=vim\nLANG=C.UTF-8\nSAMPLE_SERVICE_TOKEN=${sample}\nSHELL=/bin/bash\nTERM=dumb`, "EDITOR=vim\nLANG=C.UTF-8\n[REDACTED]\nSHELL=/bin/bash\nTERM=dumb"],
+    [`SAMPLE_SERVICE_TOKEN=${sample} npm test && echo result: ok`, "[REDACTED] npm test && echo result: ok"],
+    [`the value ${sample} was used, status: ok`, "the value [REDACTED] was used, status: ok"],
+  ]) {
+    assert.equal(hide(text), expected);
+    const json = JSON.parse(hide(JSON.stringify({ result: text, next: "stays: yes" })));
+    assert.deepEqual(json, { result: expected, next: "stays: yes" });
+  }
+});
+test("environment values are hidden in their JSON spelling, also when the JSON is cut", () => {
+  const env = { SAMPLE_SECRET: "first-line-0123\nsecond-line-0123", SAMPLE_PASSWORD: 'quote"slash\\0123' };
+  for (const value of Object.values(env))
+    for (const text of [value, JSON.stringify({ result: value }), JSON.stringify([{ inner: JSON.stringify({ result: value }) }]), JSON.stringify({ result: `${value}, then` }).slice(0, -3)]) {
+      const clean = redactEnvironment(`before ${text} after`, [], env);
+      assert.doesNotMatch(clean, /line-0123|slash/);
+      assert.match(clean, /^before .*\[REDACTED\].* after$/s);
+    }
+});
+test("environment values are chosen by name and length, and a changed environment counts at once", () => {
+  const names = ["SAMPLE_API_KEY", "STRIPE_KEY", "DB_PASS", "MYSQL_PWD", "NPM_AUTH", "WEBHOOK_SIGNATURE", "SAMPLE_CREDENTIAL"];
+  for (const name of names) assert.equal(redactEnvironment(`got ${sample} here`, [], { [name]: sample }), "got [REDACTED] here", name);
+  for (const name of ["PWD", "OLDPWD", "HOME", "GIT_AUTHOR_NAME", "SSH_AUTH_SOCK", "SAMPLE_PUBLIC_KEY", "MONKEY"])
+    assert.equal(redactEnvironment(`got ${sample} here`, [], { [name]: sample }), `got ${sample} here`, name);
+  assert.equal(redactEnvironment('{"port":3000,"id":12345678,"mode":"short"}', [], { A_TOKEN: "short", B_TOKEN: "12345678", C_TOKEN: "" }), '{"port":3000,"id":12345678,"mode":"short"}');
+  const env = { A_TOKEN: sample };
+  assert.equal(redactEnvironment("value-one-0123", [], env), "value-one-0123");
+  env.A_TOKEN = "value-one-0123";
+  assert.equal(redactEnvironment(`value-one-0123 ${sample}`, [], env), `[REDACTED] ${sample}`);
+  assert.equal(redactEnvironment(`FIRST=1\nOWN=${sample}\nLAST=2`, [undefined, sample], {}), "FIRST=1\nOWN=[REDACTED]\nLAST=2");
+});
 
 const KEY_LINES = ["Zq101MIIEvQIBADANBg", "Zq102MIIEvQIBADANBg"];
 const block = (label, separator = "\n") =>

@@ -124,6 +124,17 @@ test("known secret crossing the field cap is removed before truncation", () => {
   assert.ok(!v.includes("test"));
   assert.ok(v.endsWith("[RED"));
 });
+test("a credential of the environment is hidden in text and JSON, the working directory is not", (t) => {
+  process.env.SAMPLE_SERVICE_TOKEN = "sample-value-0123";
+  process.env.OLDPWD = "/work/sample-project";
+  t.after(() => { delete process.env.SAMPLE_SERVICE_TOKEN; delete process.env.OLDPWD; });
+  assert.equal(cleanText("got sample-value-0123 in /work/sample-project", config), "got [REDACTED] in /work/sample-project");
+  assert.deepEqual(JSON.parse(cleanText(JSON.stringify({ result: "sample-value-0123\nnext line" }), config)), { result: "[REDACTED]\nnext line" });
+  const lines = (first, second) => `NODE_ENV=staging\n${first}\n${second}\nPORT=3000\nREGION=eu-west`;
+  const output = lines("SAMPLE_SERVICE_TOKEN=sample-value-0123", "FI_API_KEY=test-fi-api");
+  assert.equal(cleanText(output, config), lines("[REDACTED]", "[REDACTED]"));
+  assert.deepEqual(JSON.parse(cleanText(JSON.stringify({ result: output }), config)), { result: lines("[REDACTED]", "[REDACTED]") });
+});
 test("parent usage does not become duplicate FI request usage; nested agent keeps parent", () => {
   const r = raw();
   r.attributes["gen_ai.operation.name"] = "invoke_agent";

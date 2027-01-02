@@ -3,7 +3,7 @@ import type { ReadableSpan } from "@opentelemetry/sdk-trace-base";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { SemanticConventions as SC } from "@traceai/fi-semantic-conventions";
 import {
-  redact,
+  redactEnvironment,
   TRANSPORT_CONTRACT,
   type ResolvedConfig,
 } from "@traceai/agent-core";
@@ -96,13 +96,10 @@ export function cleanText(
   config: ResolvedConfig,
 ): string | undefined {
   if (typeof value !== "string") return undefined;
-  let text = value;
-  for (const secret of [
+  return redactEnvironment(value, [
     config.credentials?.apiKey,
     config.credentials?.secretKey,
-  ])
-    if (secret) text = text.split(secret).join("[REDACTED]");
-  return redact(text).slice(0, CONTENT_LIMIT);
+  ]).slice(0, CONTENT_LIMIT);
 }
 function label(value: unknown, config: ResolvedConfig): string | undefined {
   if (
