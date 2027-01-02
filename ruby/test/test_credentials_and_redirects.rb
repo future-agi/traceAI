@@ -2,7 +2,8 @@
 require_relative 'test_agent_contract'
 
 class EndToEndTest
-  def test_partial_tool_json_fails_closed_without_changing_bytes_or_eof
+  # The arguments of a tool call that was cut are no JSON: they are read as text, and only the credential is hidden.
+  def test_partial_tool_json_hides_the_credential_without_changing_bytes_or_eof
     credential = 'TOOL_CREDENTIAL_12345678'
     arguments = '{"api_key":"' + credential + '"'
     event = "data: #{JSON.generate(id: 'partial', model: 'm', choices: [{index: 0, delta: {tool_calls: [{index: 0, id: 'call-1', function: {name: 'tool', arguments: arguments}}]}}])}\n\n"
@@ -32,7 +33,6 @@ class EndToEndTest
       if memory
         wire = memory.finished_spans.first
         abort 'wire missing' unless wire
-        abort 'wire leaked content to other exporter' if wire.attributes.keys.any? { |key| TraceAI::Auto::AttributeProjection.content_group(key, 'chat') && !TraceAI::Auto::AttributeProjection.protected_family(key) }
         abort 'wire leaked credential' if wire.attributes.values.any? { |value| value.to_s.include?(#{credential.inspect}) }
         abort 'safe outcome erased' unless wire.attributes['error.type'] == 'EOFError'
         abort 'arrival erased' unless wire.attributes.key?('gen_ai.response.time_to_first_text')
@@ -53,7 +53,7 @@ class EndToEndTest
       attributes = attrs(span.attributes)
       assert_equal 'EOFError', attributes['error.type']
       assert attributes.key?('gen_ai.response.time_to_first_text')
-      refute attributes.keys.any? { |key| TraceAI::Auto::AttributeProjection.content_group(key, 'chat') && !TraceAI::Auto::AttributeProjection.protected_family(key) }
+      assert_includes attributes.values.join, '<redacted>'
       assert_operator span.end_time_unix_nano, :>=, span.start_time_unix_nano
     end
   end
@@ -317,17 +317,17 @@ class EndToEndTest
 end
 
 class ExportBoundaryTest
-  def test_embedded_json_errors_fail_closed_per_snapshot_not_batch
+  def test_embedded_json_errors_are_read_as_text_and_keep_the_span
     credential = 'TOOL_CREDENTIAL_12345678'
     complete = JSON.generate(api_key: credential)
     original = record; original.attributes = {'output.value' => complete}
     assert_equal '<redacted>', JSON.parse(snapshot(original).attributes['output.value'])['api_key']
     [complete[0...-1], '[' * 70 + complete + ']' * 70].each do |bad|
       original = record
-      original.attributes = {'output.value' => bad, 'input.value' => 'PRIVATE_INPUT'}
+      original.attributes = {'output.value' => bad, 'input.value' => 'the question'}
       original.status = OpenTelemetry::Trace::Status.error('error')
       copy = snapshot(original)
-      assert_empty copy.attributes
+      assert_equal({'output.value' => bad.sub(credential, '<redacted>'), 'input.value' => 'the question'}, copy.attributes)
       assert_equal original.name, copy.name
       assert_equal original.span_id, copy.span_id
       assert_equal original.start_timestamp, copy.start_timestamp
@@ -336,7 +336,6 @@ class ExportBoundaryTest
       encoded = A::Protobuf.encode([copy, snapshot(record)])
       refute_empty encoded
       refute_includes encoded, credential
-      refute_includes encoded, 'PRIVATE_INPUT'
       assert_equal bad, original.attributes['output.value']
     end
   end

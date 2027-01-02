@@ -7,6 +7,8 @@ require_relative '../lib/traceai/auto/wire'
 
 class SanitizerFallbackTest < Minitest::Test
   A = TraceAI::Auto
+  # A value past the limits of one span: it cannot be read, so the span is exported from the fallback.
+  UNREADABLE = Array.new(A::Privacy::Budget::MAX_NODES + 1, 'text').freeze
   ANTHROPIC_EVENTS = [
     {type: 'message_start', message: {id: 'msg-ndjson', model: 'm', usage: {input_tokens: 5, cache_read_input_tokens: 3}}},
     {type: 'content_block_start', index: 0, content_block: {type: 'text', text: ''}},
@@ -43,7 +45,7 @@ class SanitizerFallbackTest < Minitest::Test
     span = host.tracer('app').start_span('safe-name SECRET_IDENTITY_12345678')
     span.finish
     original = span.to_span_data
-    original.attributes = {'output.value' => '{partial model JSON', 'gen_ai.usage.input_tokens' => 7}
+    original.attributes = {'output.value' => UNREADABLE, 'gen_ai.usage.input_tokens' => 7}
     original.resource = A::ExportResource.new({'service.name' => 'checkout', 'custom.identity' => 'keep-custom',
       'gen_ai.tool' => 'PRIVATE_TOOL', 'gen_ai.request' => 'PRIVATE_PARAMETERS', 'gen_ai.audio.transcript.text' => 'PRIVATE_TRANSCRIPT'})
     config = A::Config.new({}, env: {})
@@ -59,14 +61,14 @@ class SanitizerFallbackTest < Minitest::Test
 
     original.name = '{malformed name'
     copy = snapshot.call
-    assert_equal '', copy.name
+    assert_equal '{malformed name', copy.name # it only begins like JSON
     assert_equal 'checkout', copy.resource.attributes['service.name']
     original.name = 'x' * (A::Privacy::CATALOG['limits']['max_text_chars'] + 1)
     copy = snapshot.call
     assert_equal '', copy.name
     assert_equal 'checkout', copy.resource.attributes['service.name']
     original.name = 'safe-name'
-    original.resource = A::ExportResource.new({'service.name' => '{malformed identity'})
+    original.resource = A::ExportResource.new({'service.name' => UNREADABLE})
     copy = snapshot.call
     assert_equal 'safe-name', copy.name
     assert_empty copy.resource.attributes
@@ -79,7 +81,7 @@ class SanitizerFallbackTest < Minitest::Test
       assert_equal({'gen_ai.usage.input_tokens' => 7}, copy.attributes)
     end
     assert_equal 'PRIVATE_IDENTITY', original.resource.attributes['service.name']
-    assert_equal '{partial model JSON', original.attributes['output.value']
+    assert_same UNREADABLE, original.attributes['output.value']
   end
 
   # On an application's own tracer provider the span's resource is the
@@ -96,8 +98,8 @@ class SanitizerFallbackTest < Minitest::Test
       host = OpenTelemetry::SDK::Resources::Resource.create(
         'service.name' => service.b.force_encoding(encoding), 'service.namespace' => 'commerce',
         'custom.identity' => "\xFF".b.force_encoding(encoding))
-      ['safe text', '{partial model JSON'].each do |text|
-        label = "#{encoding.name}: #{text}"
+      ['safe text', UNREADABLE].each do |text|
+        label = "#{encoding.name}: #{text.class}"
         tracer = OpenTelemetry::SDK::Trace::TracerProvider.new(resource: host).tracer('app')
         span = tracer.start_span('chat', attributes: {'output.value' => text, 'gen_ai.usage.input_tokens' => 7})
         span.finish
@@ -131,7 +133,7 @@ class SanitizerFallbackTest < Minitest::Test
 
   def test_sanitizer_fallback_scrubs_known_credentials_in_protected_keys
     secrets = %w[wireObserved wireObserved783421 fixture-api-12345678]
-    values = {'output.value' => '{partial JSON', 'gen_ai.usage.input_tokens' => 7,
+    values = {'output.value' => UNREADABLE, 'gen_ai.usage.input_tokens' => 7,
               'traceai.capture.dropped_content_count' => 3,
               'gen_ai.usage.wireObserved783421.numeric' => 8,
               'gen_ai.usage.fixture-api-12345678.boolean' => true,
@@ -157,7 +159,7 @@ class SanitizerFallbackTest < Minitest::Test
   end
 
   def test_sanitizer_fallback_drops_unverifiable_protected_keys_without_registry
-    values = {'output.value' => '{partial JSON', 'gen_ai.usage.input_tokens' => 7,
+    values = {'output.value' => UNREADABLE, 'gen_ai.usage.input_tokens' => 7,
               'gen_ai.usage.output_tokens.reasoning' => 2, 'traceai.capture.dropped_content_count' => 3,
               'traceai.wire.incomplete' => true, 'gen_ai.usage.wireObserved783421' => 8,
               'gen_ai.usage.fixture-api-12345678' => false, 'gen_ai.usage.custom' => 9,
@@ -337,7 +339,7 @@ class EndToEndTest
         require 'traceai/auto/agent'
         TraceAI::Auto.init(hide_outputs: true)
       end
-      ['safe text', '{partial model JSON'].each do |text|
+      ['safe text', Array.new(16_385, 'text')].each do |text|
         host.tracer('app').in_span('safe-name resource-secret-12345678', attributes: {'gen_ai.span.kind' => 'CHAIN', 'output.value' => text, 'gen_ai.usage.input_tokens' => 7}) {}
       end
       abort 'flush failed' if ENV['TEST_AGENT'] == 'true' && !TraceAI::Auto.flush
@@ -386,7 +388,7 @@ class EndToEndTest
       request = Net::HTTP::Get.new('/credential-observation')
       request['x-access-token'] = 'wireObserved783421'
       response = Net::HTTP.start('127.0.0.1', #{@provider.port}) { |client| client.request(request) }
-      ['ordinary output', '{partial JSON'].each_with_index do |text, index|
+      ['ordinary output', Array.new(16_385, 'text')].each_with_index do |text, index|
         host.tracer('app').in_span('credential-key-' + index.to_s, attributes: {
           'gen_ai.span.kind' => 'CHAIN',
           'gen_ai.usage.wireObserved783421' => 7,

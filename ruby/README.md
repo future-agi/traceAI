@@ -368,41 +368,42 @@ contained one of those. Other spans on your provider (HTTP, database, queue and
 custom spans, and vendor spans that set only standard GenAI attributes) stay with
 your own exporters and are never sent to Future AGI.
 
-Content capture is on by default. Before export, every string is checked
-against the shared privacy catalog (`lib/traceai/auto/privacy.json`, a byte copy
-of `spec/auto-instrumentation/privacy.json`, version 4):
+Content capture is on by default. Before export, every string is checked for
+credentials, known secrets and media. What is replaced becomes `<redacted>`; the
+text around it, and every text without a credential, arrives as it was written,
+byte for byte. The rule is the same in every traceAI SDK. Its word lists are
+`lib/traceai/auto/credential-rule.json`, its examples
+`spec/auto-instrumentation/credential-rule-fixtures.jsonl`:
 
-- Credential-named keys, headers and URL query parameters are replaced with
-  `<redacted>`. A name is credential-named when it holds a catalog pattern
-  (`token`, `secret`, `key`, `auth`, `password`, ...) or when the whole name or
-  one of its segments is a vocabulary word (`pwd`, `pass`, `passphrase`, `passwd`,
-  `passcode`, `pin`), as in `db.pwd`, `user-pin` or `dbPass`. Token counts and
-  timing names such as `max_tokens` or `time_to_first_token` stay visible as
-  metrics.
-- In every exported string, the value of a credential-named pair is replaced up
-  to the true end of the value: `name=value`, `name: value`, `name%3Dvalue`,
-  quoted names (`"name": value` and `"name"=value`, also quoted with `'`, `\"` or
-  `&quot;`), `--name value` and `-name value` flags (also with the value at the
-  start of the next line), and the user information of
-  `scheme://user:password@host`. An unquoted value runs on to the next pair or the
-  end of the text, so the words after it in the same sentence are replaced too; a
-  quoted name's string, number, `true`, `false` or `null` value ends where it
-  ends. A `<redacted>` already in a value is no exception.
-- A pair name that cannot be read with certainty counts as credential-named, and
-  its value is replaced: a name longer than 128 characters, a gap before the
-  separator other than up to 8 spaces (a tab, other whitespace, or encoded
-  whitespace such as `%20` or `\t`), a percent-encoded name that still holds an
-  escape after one decode, and a name after a `?` that holds more than 8 `?`.
-- In URLs, credential-named pairs are replaced in the query, after `#`, after a
-  second `?` and in path segments (`/password=x/`, `/password%3Dx/`); the rest of
-  the URL keeps its text.
+- In attributes, objects, headers and URL queries, a name that holds a pattern of
+  the shared privacy catalog (`token`, `secret`, `key`, `auth`, `password`,
+  `session`, `signature`, ...) hides its value, whatever it is. Token counts and
+  timing names such as `max_tokens` or `time_to_first_token` stay visible.
+- Under `pass`, `pin`, `pwd`, `passphrase` and `passcode` the value decides:
+  `{"db_pass": "hunter2xyz9"}` is hidden, `{"pass": true, "score": 0.9}`,
+  `{"pass": "The answer is right."}` and `{"pin": 17}` stay. A `pass` beside a
+  user name is a password.
+- In text, the value of a pair (`name=value`, `name: value`, `"name": value`,
+  `--name value`, also with JSON, URL or HTML escapes) is hidden when it is a
+  credential, up to the end of that value. `DB_PASSWORD=hunter2xyz9` and
+  `api_key: Zq7Rt5Yp2Lm9Kd4X` are hidden; `Token: the smallest unit a model
+  reads`, `pass: 12 of 14` and `password: required` stay. One plain word after a
+  colon in a sentence (`password: swordfish`) stays too, because it looks like
+  `password: configured`: use a hide control or `register_secret` where such
+  text can occur.
+- In URLs, credentials are hidden in the query, after `#`, in path segments
+  (`/password=x/`) and in `scheme://user:password@host`; the rest of the URL keeps
+  its text.
+- JSON inside a string keeps its spacing, numbers and order. A string that begins
+  with `[` or `{` and is no JSON, such as a cut response, is read as text.
 - Object keys go through the same text rules. When two keys are the same after
   redaction, one key is kept, in the first one's place, with `<redacted>` as its
   value.
-- A key path or a pair name of more than 32 components makes the whole exported
-  value `<redacted>` (in a span's attributes, that attribute's value).
-- Credential-shaped values are redacted wherever they appear: long provider
-  keys, AWS access keys, JWTs, `Bearer` and `Basic` values and private keys.
+- A key path of more than 32 components makes the whole exported value
+  `<redacted>` (in a span's attributes, that attribute's value).
+- Credential-shaped values are hidden wherever they appear: keys of model
+  providers, GitHub, GitLab, Slack, Google, Stripe and AWS access keys, JWTs,
+  `Bearer` and `Basic` values and private keys.
 - Credentials the process has seen (FI keys, credential-like environment values,
   credential headers and query values on outgoing `Net::HTTP` and `HTTPX`
   requests, including requests made before the first AI request, and values
@@ -417,9 +418,12 @@ of `spec/auto-instrumentation/privacy.json`, version 4):
   `with_attributes`) is exported as set, so Future AGI can group a session's
   traces, also when the same request sends that id to the provider in its body,
 in a header such as `X-Session-Id`, in a query parameter, or after `Bearer`.
-  A registered secret or credential-shaped value inside it is still redacted,
-  and every other session-named field (`session_id`, session tokens, cookies) is
-  replaced with `<redacted>`.
+  A registered secret inside it is still redacted, and every other session-named
+  field (`session_id`, session tokens, cookies) is replaced with `<redacted>`.
+- A `session.id`, `user.id`, `gen_ai.conversation.id` or `conversation.id` that
+  holds a credential-shaped value becomes `<redacted:` and the first 12
+  hexadecimal digits of its SHA-256 and `>`: the key is hidden, and two sessions
+  stay two sessions.
 
 Logprob tokens in ordinary payloads are treated like any other token-named field.
 Code that holds a parsed OpenAI chat response can call
@@ -576,5 +580,5 @@ Several tests start child Ruby processes with an older pinned `json` gem, which 
 why `json` 2.6.3 is installed next to the bundle. The suite also runs under the
 POSIX locale (`LANG=C LC_ALL=C bundle exec rake test`). The privacy and wire tests read
 the shared specification in `spec/auto-instrumentation`; after the specification
-changes, copy `privacy.json`, `privacy-fixtures.json` and `wire-protocols.json`
-into `lib/traceai/auto` unchanged.
+changes, copy `privacy.json`, `privacy-fixtures.json`, `credential-rule.json` and
+`wire-protocols.json` into `lib/traceai/auto` unchanged.

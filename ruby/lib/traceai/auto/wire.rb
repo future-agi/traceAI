@@ -187,7 +187,7 @@ module TraceAI
                 part_len = last - start
                 if part_len > 65_536
                   raw_part = body.byteslice(start, [part_len, Privacy::RAW_DISCOVERY_MAX_BYTES].min)
-                  if session_id.nil? || !Privacy.credential?(name)
+                  if session_id.nil? || !Privacy.pattern_name?(name)
                     Privacy.observe_raw_body_credentials(raw_part, part_type.to_s, session_id)
                   elsif raw_part.force_encoding('UTF-8').scrub != session_id
                     Auto.register_secret(utf8(raw_part, 65_536))
