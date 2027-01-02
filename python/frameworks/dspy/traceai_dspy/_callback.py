@@ -31,6 +31,7 @@ from traceai_dspy._privacy import (
     lm_inputs,
     payload,
 )
+from traceai_dspy._usage import LMUsage
 
 
 @dataclass
@@ -39,6 +40,7 @@ class _Call:
     token: Any
     kind: str
     instance: Any = None
+    usage: LMUsage | None = None
 
 
 def _payload(value: Any) -> str:
@@ -112,8 +114,10 @@ class _DSPyCallback(BaseCallback):
             span = self._tracer.start_span(
                 name, attributes=capture_attributes(attributes, self._config)
             )
-            token = context.attach(trace.set_span_in_context(span))
-            self._calls[call_id] = _Call(span, token, kind, instance)
+            ctx = trace.set_span_in_context(span)
+            usage = LMUsage() if kind == FiSpanKindValues.LLM.value else None
+            token = context.attach(usage.attach_to(ctx) if usage else ctx)
+            self._calls[call_id] = _Call(span, token, kind, instance, usage)
 
     def _end(
         self, call_id: str, outputs: Any, exception: BaseException | None = None
@@ -123,6 +127,9 @@ class _DSPyCallback(BaseCallback):
         if call is None:
             return
         try:
+            if call.usage is not None:
+                # Also on a failed call: the requests before the failure were sent.
+                call.span.set_attributes(call.usage.attributes())
             # Older DSPy callbacks catch Exception rather than BaseException,
             # but still invoke the end handler in finally during cancellation.
             active_exception = sys.exc_info()[1]
