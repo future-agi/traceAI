@@ -2,6 +2,8 @@
 
 Evaluation Tags (EvalTags) enable automated AI evaluations on your traces. They run evaluators on span data to measure quality, safety, and accuracy.
 
+> **Server requirement:** Activating `eval_tags` passed via `register()` over Go collector HTTP/gRPC ingestion requires server `v1.69.0` or later. On earlier server releases, spans are stored without activating `eval_tags` — configure an evaluation task on the project in the app or API instead.
+
 ## Overview
 
 EvalTags are only available with `ProjectType.EXPERIMENT`. They allow you to:
