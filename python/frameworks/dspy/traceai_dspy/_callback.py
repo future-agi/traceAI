@@ -3,6 +3,7 @@
 import sys
 from asyncio import CancelledError
 from dataclasses import dataclass
+from functools import partial
 from threading import RLock
 from typing import Any
 
@@ -25,6 +26,7 @@ from traceai_dspy import (
     _llm_output_messages,
 )
 
+from traceai_dspy._context import current_call_scope
 from traceai_dspy._privacy import (
     capture_attributes,
     generation_parameters,
@@ -80,6 +82,9 @@ class _DSPyCallback(BaseCallback):
                 or context.get_value(context._SUPPRESS_INSTRUMENTATION_KEY)
             ):
                 return
+            scope = current_call_scope()
+            if scope is not None and scope.call_id is None:
+                scope.call_id = call_id
             name = f"{type(instance).__name__}.{operation}"
             if operation == "forward":
                 name = _get_predict_span_name(instance)
@@ -170,10 +175,18 @@ class _DSPyCallback(BaseCallback):
                     )
                 call.span.set_status(StatusCode.OK)
         finally:
-            # End callbacks execute in the same task/thread as their starts,
-            # including DSPy stream workers and coroutine cancellation.
-            context.detach(call.token)
-            call.span.end()
+            scope = current_call_scope()
+            if scope is not None and scope.call_id == call_id:
+                scope.finish = partial(self._finish, call)
+            else:
+                self._finish(call)
+
+    @staticmethod
+    def _finish(call: _Call) -> None:
+        # End callbacks execute in the same task/thread as their starts,
+        # including DSPy stream workers and coroutine cancellation.
+        context.detach(call.token)
+        call.span.end()
 
     def on_module_start(
         self, call_id: str, instance: Any, inputs: dict[str, Any]

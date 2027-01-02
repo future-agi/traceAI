@@ -60,13 +60,12 @@ class TestDSPyInstrumentor:
     def test_instrument(self, mock_get_tracer):
         """Keep the public entry point while using the supported lifecycle."""
         import dspy
+        callbacks = list(dspy.settings.get("callbacks", []))
         self.instrumentor._instrument()
         try:
             mock_get_tracer.assert_called_once()
-            if self.instrumentor._callback is not None:
-                assert self.instrumentor._callback in dspy.settings.callbacks
-            else:
-                assert self.instrumentor._patches
+            assert self.instrumentor._patches
+            assert dspy.settings.get("callbacks", []) == callbacks
         finally:
             self.instrumentor._uninstrument()
 

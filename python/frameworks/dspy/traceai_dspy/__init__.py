@@ -109,12 +109,11 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
                 callback_classes,
                 callback_roots,
             )
+            from traceai_dspy._registry import register
 
-            # Check settings ownership before mutating global methods or hooks.
-            # Do not replace or mutate the application's callback list.
             callback = _DSPyCallback(self._tracer, self._config)
-            dspy.configure(callbacks=[*dspy.settings.callbacks, callback])
             self._callback = callback
+            self._patches.extend(register(callback))
 
             # Callbacks remain the sole span producers. Lexical guards restore
             # OTel context after DSPy's FIFO teardown of all user callbacks.
@@ -181,13 +180,13 @@ class DSPyInstrumentor(BaseInstrumentor):  # type: ignore
         self._patches.append((cls, method, original, patched, owned))
 
     def _uninstrument(self, **kwargs: Any) -> None:
-        import dspy
-
         if callback := getattr(self, "_callback", None):
+            from traceai_dspy._registry import unregister
+
             # Captured callback lists (e.g. streamify / dspy.context) may outlive
             # registration. Disable new starts; in-flight calls still finish.
             callback.disable()
-            dspy.configure(callbacks=[c for c in dspy.settings.callbacks if c is not callback])
+            unregister(callback)
             self._callback = None
         for wrapper in getattr(self, "_wrappers", []):
             wrapper._enabled = False
