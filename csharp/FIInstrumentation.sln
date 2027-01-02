@@ -31,6 +31,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TraceAI.AutoInstrumentation
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TraceAI.AutoInstrumentation.HostingStartup.Tests", "tests\TraceAI.AutoInstrumentation.HostingStartup.Tests\TraceAI.AutoInstrumentation.HostingStartup.Tests.csproj", "{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D03}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TraceAI.AutoInstrumentation.DiagnosticSource11App", "tests\TraceAI.AutoInstrumentation.DiagnosticSource11App\TraceAI.AutoInstrumentation.DiagnosticSource11App.csproj", "{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D04}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -85,6 +87,10 @@ Global
 		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D03}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D03}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D03}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D04}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D04}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D04}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D04}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -98,6 +104,7 @@ Global
 		{9B78D4F4-16BF-486E-A7EC-FCF996A019C9} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D01} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D03} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D04} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{7D1C2A10-5B3E-4C71-9A52-3E8F1B6C4D02} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

@@ -87,14 +87,14 @@ Azure SDK client, not only AI clients).
 
 | Application runtime | Shared DiagnosticSource | Notes |
 | --- | --- | --- |
-| .NET 8 LTS | Runtime 8.x, or application-provided 9.x/10.x | Tested with real child processes, including a stock console application and an application that ships an older OpenTelemetry. |
-| .NET 10 | Runtime 10.x | Same tests. |
+| .NET 8 LTS | Runtime 8.x, or application-provided 9.x/10.x | Tested with real child processes, including a stock console application and an application that ships an older OpenTelemetry. Next to DiagnosticSource 11, which OpenTelemetry 1.21 and later bring, the agent does not start: it prints one line and the application runs without tracing. |
+| .NET 10 | Runtime 10.x, or application-provided 11.x | Same tests. |
 | .NET 9, .NET Framework, .NET 6/7 or earlier | — | Not supported or tested. |
 | NativeAOT, trimmed/single-file deployments, browser/WASM | — | Not supported; do not assume startup-hook availability. |
 
 The payload is managed code built for `net8.0`, with no native profiler; it runs in
 .NET 8 and .NET 10 processes. Continuous integration runs the tests on macOS and
-Linux. DiagnosticSource majors outside 8–11 fail open with a warning rather than
+Linux. Other DiagnosticSource majors (outside 8–10 on .NET 8 and 8–11 on .NET 10) fail open with a warning rather than
 creating conflicting Activity types. The hook never upgrades the app's chosen
 DiagnosticSource.
 
@@ -553,7 +553,7 @@ replacing it). Just before the host builds its container, that assembly wraps ev
 - Registrations of open generic types and keyed services are left as registered. An instance the application registers stays the application's to dispose. A type registration (`AddSingleton<IChatClient, MyChat>()`, `AddScoped<AIAgent, MyAgent>()`) becomes a factory with the same lifetime: it builds `MyChat` with `ActivatorUtilities` constructor rules (mark the intended constructor with `[ActivatorUtilitiesConstructor]`), wraps it, and returns a small object the container owns. When the container (or scope) is disposed that object releases the wrapper and `MyChat` exactly once: `DisposeAsync` when `MyChat` is `IAsyncDisposable` and the container is disposed asynchronously, otherwise `Dispose`. This is done by the hook itself because the library's agent wrapper (`OpenTelemetryAgent`) does not dispose the agent it wraps. No descriptor is added and no keyed service is used, so it works on any DI container; your own registrations of `MyChat` are neither used nor changed and `MyChat` does not become resolvable. The container no longer validates that constructor at build time; an unsatisfiable constructor fails when the service is first resolved. A factory registration (`AddSingleton<AIAgent>(sp => new MyAgent(...))`) takes the same path. An `IAsyncDisposable`-only implementation disposed synchronously is released by blocking on `DisposeAsync` (run on the thread pool, so it never captures a synchronization context). A host without dynamic code support leaves these registrations untraced. If the hook cannot build its ownership object for a registration, that registration is built as registered and is not traced (`FI_AUTO_DEBUG=true` prints a `left a registration untraced` line).
 - The startup adds the assembly to `ASPNETCORE_HOSTINGSTARTUPASSEMBLIES` in the process environment, so child processes the application starts inherit it. An ASP.NET Core child process that runs without the hook cannot find the assembly and logs a hosting-startup load error; start such children with the variable removed.
 - Not covered: applications that are not ASP.NET Core hosts, clients built directly (`new ChatClientBuilder(...).Build()`) and keyed registrations. They call `UseOpenTelemetry()` as before.
-- The agent loads next to `System.Diagnostics.DiagnosticSource` 8 through 11 (`Microsoft.Extensions.AI` 11 ships version 11).
+- The agent loads next to `System.Diagnostics.DiagnosticSource` 8 through 11 on .NET 10, and 8 through 10 on .NET 8 (`Microsoft.Extensions.AI` 11 brings version 10 there).
 
 ## Wire behavior and coverage limits
 
