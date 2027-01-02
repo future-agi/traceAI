@@ -168,7 +168,11 @@ public class FITracer
         // A head sampler may drop the span or request propagation only. Neither is
         // an application error, and neither should capture FI attributes or content.
         if (activity == null)
+        {
+            // Nobody listens: this is a mistake in the setup, not the decision of a sampler.
+            if (!_activitySource.HasListeners()) WarnNotSetUp();
             return new FISpan(new Activity(name) { IsAllDataRequested = false }, _config, recording: false);
+        }
         if (!activity.IsAllDataRequested)
             return new FISpan(activity, _config, recording: false);
 
@@ -211,6 +215,19 @@ public class FITracer
         new() { ["role"] = role, ["content"] = content };
 
     // ── Internal helpers ────────────────────────────────────────
+
+    private static int s_warnedNotSetUp;
+
+    private static void WarnNotSetUp()
+    {
+        if (Interlocked.Exchange(ref s_warnedNotSetUp, 1) == 1) return;
+        try
+        {
+            Console.Error.WriteLine("[traceAI] No spans are recorded: this tracer has no provider, for example because TraceAI.Shutdown() was called. "
+                + "Call TraceAI.Register() and use the tracer it returns.");
+        }
+        catch { }
+    }
 
     private void ApplyContextAttributes(Activity activity)
     {

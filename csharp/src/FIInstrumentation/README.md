@@ -62,7 +62,8 @@ Without it, `Register` and `RegisterFromEnvironment` use `ProjectType.Experiment
 This creates a manual span, not an LLM request. Provider SDKs and their credentials
 remain the application's responsibility. Use `TraceAI.Register` to configure
 tracing in code, and `TraceConfig` to control sensitive attribute capture.
-`TraceAI.Shutdown()` flushes pending telemetry when the application exits.
+`TraceAI.Shutdown()` flushes pending telemetry when the application exits. A tracer that is
+used after it runs your work without a span and writes one warning on the error output.
 
 `TraceAI.Register(options => options.Sampler = new OpenTelemetry.Trace.AlwaysOffSampler())`
 selects a custom OpenTelemetry sampler for the provider that registration creates.
