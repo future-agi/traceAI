@@ -157,7 +157,7 @@ def test_abandoned_partial_sdk_stream_finalizes_once(monkeypatch, telemetry):
     assert len(spans) == 1
     assert spans[0].status.status_code == StatusCode.UNSET
     assert spans[0].attributes["huggingface.stream.status"] == "abandoned"
-    assert json.loads(spans[0].attributes["output.value"])["generated_text"] == "private hello"
+    assert spans[0].attributes["output.value"] == "private hello"
     gc.collect()
     assert len(exporter.get_finished_spans()) == 1
 
@@ -243,9 +243,9 @@ def test_sdk_stream_lifetime_metadata_and_otlp(
         assert (
             attrs["gen_ai.output.messages.0.message.content"] == "private hello world"
         )
-        result = json.loads(attrs["output.value"])
+        assert attrs["output.value"] == "private hello world"
         if chat:
-            tools = result["choices"][0]["message"]["tool_calls"]
+            tools = json.loads(attrs["huggingface.tool_calls"])
             assert len(tools) == 2
             assert tools[0] == {
                 "id": "call-a",
@@ -256,15 +256,13 @@ def test_sdk_stream_lifetime_metadata_and_otlp(
                 },
             }
             assert tools[1]["function"]["arguments"] == '{"b":2}'
-            assert result["choices"][1]["message"]["content"] == "other answer"
+            assert attrs["gen_ai.output.messages.1.message.content"] == "other answer"
             assert (
                 attrs[
                     "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function.arguments"
                 ]
                 == '{"secret":"private argument"}'
             )
-        else:
-            assert result["generated_text"] == "private hello world"
     # Encode and decode the actual OTLP protobuf, not only a Python span mock.
     wire = encode_spans([span]).SerializeToString()
     decoded = ExportTraceServiceRequest.FromString(wire)

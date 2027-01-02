@@ -46,6 +46,61 @@ public final class AnnotatedApp {
                 try { service.laterFails().get(10, TimeUnit.SECONDS); System.out.println("NO_EXCEPTION"); }
                 catch (java.util.concurrent.ExecutionException expected) { System.out.println("CAUGHT=" + expected.getCause().getMessage()); }
             }
+            case "async_last_callback" -> {
+                // The program waits for its own callback, not for the future. Callbacks run in the reverse order of their registration, so this
+                // one runs before the agent's, and the agent's has not started when the program ends.
+                var answered = new java.util.concurrent.CountDownLatch(1);
+                service.later("q").whenComplete((value, error) -> {
+                    System.out.println("RESULT=" + value); answered.countDown();
+                    try { Thread.sleep(Long.parseLong(args[1])); } catch (InterruptedException ignored) { }
+                });
+                if (!answered.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("no answer");
+            }
+            case "flush_after_shutdown" -> {
+                service.count(1);
+                Class.forName("ai.traceai.auto.TraceAIAuto").getMethod("shutdown").invoke(null);
+                System.out.println("FLUSH=" + flushMillis());
+            }
+            // These six return before the flush below: the spans are sent by the end of the program alone.
+            case "flush_in_result" -> {
+                var answer = new CompletableFuture<Service.Flushing>();
+                service.answer(answer);
+                Thread worker = new Thread(() -> answer.complete(new Service.Flushing("late")));
+                worker.setDaemon(true); worker.start();
+                answer.get(10, TimeUnit.SECONDS);
+                System.out.println("DONE");
+                return;
+            }
+            case "flush_in_hook" -> {
+                service.count(1);
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                    try { Thread.sleep(300); System.out.println("FLUSH=" + flushMillis()); } catch (Exception e) { System.out.println(e); }
+                }));
+                System.out.println("DONE");
+                return;
+            }
+            case "async_hook" -> {
+                var open = new java.util.ArrayList<CompletableFuture<String>>();
+                for (int i = 0; i < Integer.parseInt(args[1]); i++) open.add(service.neverCompletes("q" + i));
+                Runtime.getRuntime().addShutdownHook(new Thread(() -> { for (var future : open) future.complete("late"); }));
+                System.out.println("DONE");
+                return;
+            }
+            case "async_one_by_one" -> {
+                var open = new java.util.ArrayDeque<CompletableFuture<String>>();
+                for (int i = 0; i < 5; i++) open.add(service.late());
+                service.asked(() -> { if (!open.isEmpty()) open.poll().complete("late"); });
+                System.out.println("DONE");
+                return;
+            }
+            case "async_minimal" -> { service.minimal(); System.out.println("RESULT=" + service.count(1)); System.out.println("DONE"); return; }
+            case "async_own_future" -> {
+                service.ownFuture();
+                service.ownFuture().complete("own");
+                System.out.println("RESULT=" + service.count(1));
+                System.out.println("DONE");
+                return;
+            }
             case "mono" -> System.out.println("RESULT=" + service.mono("m").block(java.time.Duration.ofSeconds(10)));
             case "flux" -> System.out.println("RESULT=" + service.flux(3).collectList().block(java.time.Duration.ofSeconds(10)));
             case "credential_text" -> System.out.println("RESULT=" + service.audit(new Account(), new KeyHolder(), new Csv(), new Wrapped(), new Quoted()) + service.audit(new BasicHolder(), new CharsHolder(), new ParenHolder(), new QuoteHolder(), new FlagHolder()));
@@ -121,6 +176,12 @@ public final class AnnotatedApp {
         try { auto = Class.forName("ai.traceai.auto.TraceAIAuto"); } catch (ClassNotFoundException ignored) { }
         if (auto != null) auto.getMethod("flush").invoke(null);
         System.out.println("DONE");
+    }
+
+    static long flushMillis() throws Exception {
+        long start = System.nanoTime();
+        Class.forName("ai.traceai.auto.TraceAIAuto").getMethod("flush").invoke(null);
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
     }
 
     public static class Service {
@@ -224,6 +285,40 @@ public final class AnnotatedApp {
 
         @Chain(name = "never_completes")
         public java.util.concurrent.CompletableFuture<String> neverCompletes(String q) { return new java.util.concurrent.CompletableFuture<>(); }
+
+        /** An open stage that offers only the methods of CompletionStage; its isDone throws. */
+        @Chain(name = "minimal")
+        public java.util.concurrent.CompletionStage<String> minimal() { return new CompletableFuture<String>().minimalCompletionStage(); }
+
+        /** A future the application defines, which cannot be compared or asked for its state. */
+        public static final class OwnFuture extends CompletableFuture<String> {
+            @Override public boolean isDone() { throw new IllegalStateException("isDone"); }
+            @Override public boolean equals(Object other) { throw new IllegalStateException("equals"); }
+            @Override public int hashCode() { throw new IllegalStateException("hashCode"); }
+        }
+        @Chain(name = "own_future")
+        public OwnFuture ownFuture() { return new OwnFuture(); }
+
+        /** A result that flushes the agent when it is read. */
+        public record Flushing(String text) {
+            public String text() {
+                try { Thread.sleep(100); flushMillis(); } catch (Exception e) { throw new IllegalStateException(e); }
+                return text;
+            }
+        }
+        @Chain(name = "answer")
+        public CompletableFuture<Flushing> answer(CompletableFuture<Flushing> answer) { return answer; }
+
+        /** A future that is open whenever it is asked, and does something then. */
+        public static final class Asked extends CompletableFuture<String> {
+            private final Runnable then;
+            public Asked(Runnable then) { this.then = then; }
+            @Override public boolean isDone() { then.run(); return false; }
+        }
+        @Chain(name = "asked")
+        public CompletableFuture<String> asked(Runnable then) { return new Asked(then); }
+        @Chain(name = "late_answer")
+        public CompletableFuture<String> late() { return new Asked(() -> { }); }
 
         @Span(kind = " ")
         public String blank() { return "b"; }

@@ -542,7 +542,7 @@ test("unsafe external-volume project config falls back to the protected user lay
       transport: { endpoint: "https://untrusted.invalid/traces" },
     }),
   );
-  await fs.chmod(volume, 0o775);
+  await fs.chmod(volume, 0o777);
   const config = await c.resolveConfig({ ...f.options, projectDir });
   assert.equal(config.enabled, true);
   assert.equal(config.captureContent, false);

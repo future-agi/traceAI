@@ -2,6 +2,8 @@ package ai.traceai.semantickernel;
 
 import ai.traceai.FISpanKind;
 import ai.traceai.SemanticConventions;
+import ai.traceai.privacy.CredentialText;
+import ai.traceai.privacy.ErrorEvents;
 import com.microsoft.semantickernel.Kernel;
 import com.microsoft.semantickernel.contextvariables.ContextVariableType;
 import com.microsoft.semantickernel.contextvariables.ContextVariableTypes;
@@ -573,7 +575,7 @@ final class NativeTelemetry {
             if (statusCode == StatusCode.ERROR && invocation.tracer().getConfig().isHideErrorDetails()) {
                 delegate.setStatus(StatusCode.ERROR);
             } else {
-                delegate.setStatus(statusCode, description);
+                delegate.setStatus(statusCode, CredentialText.replace(description));
             }
             return this;
         }
@@ -588,7 +590,7 @@ final class NativeTelemetry {
                 delegate.addEvent("exception", Attributes.of(
                     AttributeKey.stringKey("exception.type"), exception.getClass().getName()));
             } else {
-                delegate.recordException(exception, additionalAttributes);
+                ErrorEvents.record(delegate, exception, additionalAttributes);
             }
             return this;
         }

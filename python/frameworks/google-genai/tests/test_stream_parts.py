@@ -240,6 +240,40 @@ def test_empty_stream_finishes_without_output(tracing, asynchronous):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    "candidates, expected",
+    [(None, 5), (4, 9)],
+    ids=["thinking-only", "with-answer"],
+)
+def test_stream_includes_thinking_tokens_in_output(
+    tracing, asynchronous, candidates, expected
+):
+    provider, exporter = tracing
+    snapshots = [(None, 2, 5), (candidates, 5, 3 + expected)]
+    chunks = [
+        types.GenerateContentResponse(
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=3,
+                candidates_token_count=count,
+                thoughts_token_count=thoughts,
+                total_token_count=total,
+            )
+        )
+        for count, thoughts, total in snapshots
+    ]
+
+    span = provider.get_tracer(__name__).start_span("stream")
+    _consume(chunks, asynchronous, _WithSpan(span))
+
+    (result,) = exporter.get_finished_spans()
+    attrs = result.attributes
+    assert attrs[SpanAttributes.GEN_AI_USAGE_INPUT_TOKENS] == 3
+    assert attrs[SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == expected
+    assert attrs[SpanAttributes.GEN_AI_USAGE_OUTPUT_TOKENS_REASONING] == 5
+    assert attrs[SpanAttributes.GEN_AI_USAGE_TOTAL_TOKENS] == 3 + expected
+
+
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 def test_stream_keeps_candidate_indexes_separate(tracing, asynchronous):
     provider, exporter = tracing
     chunks = [

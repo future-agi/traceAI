@@ -61,8 +61,8 @@ it("preserves the baseline output for existing PII examples", () => {
 
 // Card runs are one token each: "0000 0000 0000 0000 0000" and
 // "4111 1111 1111 1111 999" are "<CREDIT_CARD>", with no trailing group left. 13
-// to 19 decimal digits that pass the Luhn checksum, joined by spaces, tabs or
-// hyphens, are a card here. Digits glued to an ASCII letter or underscore are not
+// to 19 decimal digits joined by spaces or hyphens are a card here; with tabs or
+// digits of other scripts they are one when they pass the Luhn checksum. Digits glued to an ASCII letter or underscore are not
 // a card ("ref_<13-19 zeros>x" stays). A number joined to a card run by a dot,
 // bracket or line break is covered by the card token. The SSN pass runs before
 // the card step. The SSN, IPv4 and phone rules read ASCII digits.
@@ -113,11 +113,11 @@ it("gives the exact output for strings of zeros in four scripts", () => {
   };
   for (let length = 1; length <= 40; length++) {
     const card = length >= 13 && length <= 19;
-    // Sample 0: ASCII zeros. Ten of them are a phone number; 13 to 19 are a card
-    // (all zeros pass the checksum); longer runs are neither.
+    // Sample 0: ASCII zeros. 13 to 19 are a card; the last ten of any other
+    // number are a phone number.
     const ascii = seededValue(length, 0, unused);
     expect([ascii, redactPiiInString(ascii)]).toEqual([
-      ascii, length === 10 ? "<PHONE_NUMBER>" : card ? "<CREDIT_CARD>" : ascii,
+      ascii, card ? "<CREDIT_CARD>" : length < 10 ? ascii : "0".repeat(length - 10) + "<PHONE_NUMBER>",
     ]);
     // Sample 1: Arabic-Indic zeros in text.
     const arabic = seededValue(length, 1, unused);

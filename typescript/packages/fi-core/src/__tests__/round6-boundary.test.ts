@@ -5,6 +5,7 @@ import { FITracer } from "../trace/trace-config/FITracer";
 import { privacyFilter } from "../export-privacy";
 import { registerSecret } from "../secrets";
 import { rememberProviderResponse } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
 import { REDACTED_VALUE } from "../trace/trace-config/constants";
 import { DROPPED_CONTENT_COUNT, projectAttributes, PROJECTION_METADATA } from "../attribute-projection";
 
@@ -39,7 +40,7 @@ test("B2 SDK value truncation cannot export a prefix of a registered library cre
   const exporter = new InMemorySpanExporter(), provider = new BasicTracerProvider({ spanLimits: { attributeValueLengthLimit: 12 }, spanProcessors: [new SimpleSpanProcessor(exporter)] });
   const tracer = new FITracer({ tracer: provider.getTracer("library") });
   const span = tracer.startSpan("credential", { attributes: { initial: secret, "session.id": "app-session" } }); span.setAttribute("later", secret); span.setAttributes({ many: [secret] }); span.end();
-  const result = exporter.getFinishedSpans()[0]; expect(result.attributes).toEqual({ initial: "<redacted>", later: "<redacted>", many: ["<redacted>"], "session.id": "app-session", "gen_ai.conversation.id": "app-session" });
+  const result = exporter.getFinishedSpans()[0]; expect(result.attributes).toEqual({ initial: "<redacted>", later: "<redacted>", many: ["<redacted>"], "session.id": "app-session" });
   expect(privacyFilter().span(result).attributes["session.id"]).toBe("<redacted>");
   expect(JSON.stringify(result.attributes)).not.toContain(secret.slice(0, 12));
   const late = "late-transport-credential-SYNTHETIC_PRIVATE";
@@ -52,6 +53,7 @@ test("escaped pairs are emitted from the detached span, not from SDK capture", a
   const eq = "\\" + "u003d", value = "log password" + eq + "TAILV";
   const exporter = new InMemorySpanExporter();
   const provider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  textRule.on = true;
   try {
     const tracer = new FITracer({ tracer: provider.getTracer("library") });
     const span = tracer.startSpan("example", { attributes: { note: value } });
@@ -61,7 +63,7 @@ test("escaped pairs are emitted from the detached span, not from SDK capture", a
     expect(native.attributes.note).toBe(value);
     expect(privacyFilter().span(native).attributes.note).toBe("log password" + eq + "<redacted>");
     expect(native.attributes.note).toBe(value);
-  } finally { await provider.shutdown(); }
+  } finally { textRule.on = false; await provider.shutdown(); }
 });
 
 test("provider vector hiding decides on the unswept response", () => {

@@ -28,6 +28,23 @@ class ConfigTest {
     }
 
     @Test
+    fun `the traces url names the collector`() {
+        fun config(url: String) = FutureAgiTelemetry.Config.fromEnv(
+            env("FI_TRACES_URL" to url, "FI_BASE_URL" to "http://localhost:8000", "FI_API_KEY" to "k",
+                "FI_SECRET_KEY" to "s", "FI_PROJECT_NAME" to "p"),
+        )
+        for (url in listOf("http://localhost:8100", "http://localhost:8100/tracer/v1/traces", "http://localhost:8100/v1/traces/")) {
+            assertEquals("http://localhost:8100/tracer/v1/traces", config(url).tracesEndpoint)
+        }
+        assertEquals("http://localhost:8100/otel/tracer/v1/traces?tenant=a",
+            config("http://localhost:8100/otel/v1/traces?tenant=a").copy(captureContent = true).tracesEndpoint)
+        for (url in listOf("collector:4318", "ftp://collector")) {
+            val message = assertFailsWith<IllegalArgumentException> { config(url) }.message.orEmpty()
+            assertTrue(message.startsWith("FI_TRACES_URL: ") && "FI_BASE_URL" !in message && "collector" !in message, message)
+        }
+    }
+
+    @Test
     fun `both keys and the project are required`() {
         assertFailsWith<IllegalArgumentException> { FutureAgiTelemetry.Config.fromEnv(env("FI_API_KEY" to "k", "FI_PROJECT_NAME" to "p")) }
         assertFailsWith<IllegalArgumentException> { FutureAgiTelemetry.Config.fromEnv(env("FI_SECRET_KEY" to "s", "FI_PROJECT_NAME" to "p")) }

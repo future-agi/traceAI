@@ -17,15 +17,11 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import NoOpTracer
 
-from ._exporter import GrafiExporter
+from ._exporter import GrafiExporter, _enabled
+from ._session import same_host_exporter
 
 __version__ = "0.1.0"  # x-release-please-version
 __all__ = ["GrafiExporter", "Handle", "configure", "create_tracer_provider"]
-_TRUE = {"1", "true", "yes", "on"}
-
-
-def _enabled(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in _TRUE
 
 
 def create_tracer_provider(
@@ -41,13 +37,13 @@ def create_tracer_provider(
 
     No global provider is registered. The caller must flush/shutdown this provider.
     FI_CAPTURE_CONTENT enables input/output only; capture_errors is a separate
-    explicit opt-in, with FI_HIDE_ERROR_DETAILS=true taking precedence.
+    explicit opt-in. The FI_HIDE_INPUT* and FI_HIDE_OUTPUT* switches take precedence
+    over both, and FI_HIDE_ERROR_DETAILS decides for error text when it is set.
     """
     project_name = project_name or os.getenv("FI_PROJECT_NAME") or "graphite-app"
     capture_content = (
         _enabled("FI_CAPTURE_CONTENT") if capture_content is None else capture_content
     )
-    capture_errors = capture_errors and not _enabled("FI_HIDE_ERROR_DETAILS")
     base_url = (
         base_url or os.getenv("FI_BASE_URL") or "https://api.futureagi.com"
     ).rstrip("/")
@@ -74,7 +70,8 @@ def create_tracer_provider(
     secret_key = secret_key or os.getenv("FI_SECRET_KEY")
     if not api_key or not secret_key:
         raise ValueError("Set both FI_API_KEY and FI_SECRET_KEY")
-    exporter = OTLPSpanExporter(
+    exporter = same_host_exporter(
+        OTLPSpanExporter,
         endpoint=base_url + "/tracer/v1/traces",
         headers={"X-Api-Key": api_key, "X-Secret-Key": secret_key},
         compression=Compression.NoCompression,

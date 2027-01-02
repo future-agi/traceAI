@@ -149,7 +149,7 @@ eval_tags = [
         value=EvalSpanKind.LLM,
         eval_name=EvalName.TOXICITY,
         custom_eval_name="toxicity_check",
-        mapping={"output": "raw.output"},
+        mapping={"input": "raw.output"},  # The text to check
         model=ModelChoices.TURING_SMALL
     ),
     EvalTag(

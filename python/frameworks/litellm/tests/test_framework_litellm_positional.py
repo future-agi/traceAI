@@ -191,8 +191,7 @@ def test_streaming_positional_request(positional_instrumentor, api_name, stream_
     spans = exporter.get_finished_spans()
     assert len(spans) == 1
     assert spans[0].attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-mini"
-    # input.value is the structured chat input: {"model": ..., "messages": [...]}.
-    assert json.loads(spans[0].attributes[SpanAttributes.INPUT_VALUE])["messages"] == args[1]
+    assert json.loads(spans[0].attributes[SpanAttributes.INPUT_VALUE]) == args[1]
 
 
 def test_non_json_positional_option_preserves_call(positional_instrumentor):
@@ -208,7 +207,7 @@ def test_non_json_positional_option_preserves_call(positional_instrumentor):
     assert calls == [(args, {})]
     attributes = exporter.get_finished_spans()[0].attributes
     assert attributes[SpanAttributes.GEN_AI_REQUEST_MODEL] == "gpt-4o-mini"
-    assert json.loads(attributes[SpanAttributes.INPUT_VALUE])["messages"] == args[1]
+    assert json.loads(attributes[SpanAttributes.INPUT_VALUE]) == args[1]
     assert json.loads(attributes[SpanAttributes.GEN_AI_REQUEST_PARAMETERS]) == {
         "stream": False,
     }

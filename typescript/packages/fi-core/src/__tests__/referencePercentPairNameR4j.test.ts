@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubAttribute, scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A pair whose name is a credential name only once its percent forms are read (tok%65n is token, pass%77ord is password) has its
 // value replaced, as a pair spelled plainly does: in prose, in query strings, after other pairs, as a quoted name, as a --flag, as a

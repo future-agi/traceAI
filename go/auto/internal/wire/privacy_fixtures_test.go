@@ -19,7 +19,7 @@ var privacyFixturesJSON []byte
 // functions as the typed OTel view on the walk's final native value.
 func privacyExportWalk(value any, path string, secrets []string, budget *privacyBudget, depth int, inherited mediaHint, hints privacyHints, framed bool) any {
 	base := privacyWalk(value, path, secrets, budget, depth, inherited, hints, framed)
-	return budget.emitRoot(base, orderedSecrets(secrets), false)
+	return budget.emitRoot(base, IndexKnownValues(orderedSecrets(secrets)), false)
 }
 
 type privacyFixture struct {
@@ -62,6 +62,7 @@ func readPrivacyFixtures(t *testing.T) []privacyFixture {
 }
 
 func TestPrivacyFixtures(t *testing.T) {
+	textRuleOn(t)
 	for _, fixture := range readPrivacyFixtures(t) {
 		t.Run(fixture.Name, func(t *testing.T) {
 			in := fixture.Input
@@ -139,6 +140,7 @@ func TestPrivacyEscapedSpellings(t *testing.T) {
 // when the generated bundle is installed. Each expected value is exported again (checkSpellingExport): the second export is
 // byte-identical.
 func TestPrivacyEscapedSpellingsJoined(t *testing.T) {
+	textRuleOn(t)
 	const r, bs = CredentialRedacted, `\`
 	const long, short = "ABCDEFGHIJ", "J0123456"
 	const pathURL = "https://h.invalid/ABCDEFGHIJ0123456/password=TAILP/b"
@@ -267,6 +269,7 @@ func checkSpellingExport(t *testing.T, input, expected any, secrets []string, fr
 }
 
 func TestSpellingOwnership(t *testing.T) {
+	textRuleOn(t)
 	const r, bs = CredentialRedacted, `\`
 	const url = `https:\/\/`
 	const name = "s" + bs + "u0076="
@@ -352,7 +355,7 @@ func TestSpellingReadBounds(t *testing.T) {
 	}
 	budget := newPrivacyBudget()
 	budget.bytes = len(s)
-	if got := budget.emitRoot(s, []string{"NOT-PRESENT"}, false); got != s || budget.bytes != 0 {
+	if got := budget.emitRoot(s, IndexKnownValues([]string{"NOT-PRESENT"}), false); got != s || budget.bytes != 0 {
 		t.Fatal("one mapped pass should fit the exact byte budget")
 	}
 	budget.bytes = len(s) - 1

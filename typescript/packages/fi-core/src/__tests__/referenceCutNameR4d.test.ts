@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { indexPrivacyHints, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A text that opens with a bracket and is not one complete JSON document: a known secret that takes out part of a credential name (or
 // the whole name with the delimiters after it) leaves nothing for the pair rule to read once the secret is replaced, so the value the

@@ -44,6 +44,25 @@ class FakeOpenAI(private val reference: String) : AutoCloseable {
     override fun close() = server.stop(0)
 }
 
+/** Refuses every request and repeats the key in the answer, as some providers do. */
+class RefusingOpenAI(key: String) : AutoCloseable {
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val baseUrl: String get() = "http://127.0.0.1:${server.address.port}"
+
+    init {
+        server.createContext("/") { ex ->
+            ex.requestBody.readBytes()
+            val bytes = """{"error":{"message":"Incorrect API key provided: $key","type":"invalid_request_error"}}""".encodeToByteArray()
+            ex.responseHeaders.add("Content-Type", "application/json")
+            ex.sendResponseHeaders(401, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+    }
+
+    override fun close() = server.stop(0)
+}
+
 /** Test stand-in for an OTLP/HTTP receiver: keeps path, headers and raw body of every request. */
 class RecordingOtlpReceiver : AutoCloseable {
     data class Request(val path: String, val headers: Map<String, String>, val body: ByteArray)

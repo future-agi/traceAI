@@ -29,7 +29,7 @@ def tracing():
 
 
 def test_public_dependency_floor():
-    assert InstructorInstrumentor().instrumentation_dependencies() == ("instructor >= 1.10.0",)
+    assert InstructorInstrumentor().instrumentation_dependencies() == ("instructor >= 1.0.0",)
 
 
 def test_objects_are_never_introspected():

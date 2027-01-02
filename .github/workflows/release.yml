@@ -541,7 +541,8 @@ jobs:
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.plan.result == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # release-please reads the files of every commit back to bootstrap-sha, about 7 minutes per 1000.
+    timeout-minutes: 45
     permissions:
       contents: write
       pull-requests: write

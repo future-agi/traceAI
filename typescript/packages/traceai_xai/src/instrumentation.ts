@@ -357,7 +357,7 @@ export class XAIInstrumentation extends InstrumentationBase {
         body: ChatCompletionRequest,
         options?: Record<string, unknown>,
       ) {
-        if (!instrumentation.isXAIRequest(this)) {
+        if (!body || !instrumentation.isXAIRequest(this)) {
           return original.apply(this, [body, options]);
         }
 
@@ -376,7 +376,7 @@ export class XAIInstrumentation extends InstrumentationBase {
                 JSON.stringify(invocationParameters),
               [SemanticConventions.LLM_PROVIDER]: LLMProvider.XAI,
               [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-              ...getChatInputMessagesAttributes(body),
+              ...readAttributes(() => getChatInputMessagesAttributes(body)),
               ...getToolsJSONSchema(body),
               [SemanticConventions.RAW_INPUT]: safelyJSONStringify(body) ?? "",
             },
@@ -407,8 +407,8 @@ export class XAIInstrumentation extends InstrumentationBase {
               [SemanticConventions.LLM_MODEL_NAME]: result.model,
               [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
               [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
-              [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c.finish_reason)) ?? "[]",
-              ...getChatOutputMessagesAttributes(result),
+              [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c?.finish_reason)) ?? "[]",
+              ...readAttributes(() => getChatOutputMessagesAttributes(result)),
               ...getUsageAttributes(result),
               [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
             });
@@ -416,6 +416,8 @@ export class XAIInstrumentation extends InstrumentationBase {
             span.end();
           } else if (isStreamResponse(result)) {
             return instrumentChatStream(result, span);
+          } else {
+            endWithUnknownAnswer(span, result);
           }
           return result;
         });
@@ -434,7 +436,7 @@ export class XAIInstrumentation extends InstrumentationBase {
         body: EmbeddingRequest,
         options?: Record<string, unknown>,
       ) {
-        if (!instrumentation.isXAIRequest(this)) {
+        if (!body || !instrumentation.isXAIRequest(this)) {
           return original.apply(this, [body, options]);
         }
 
@@ -477,8 +479,8 @@ export class XAIInstrumentation extends InstrumentationBase {
           span.setAttributes({
             [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-            [SemanticConventions.EMBEDDING_MODEL_NAME]: result.model,
-            ...getEmbeddingOutputAttributes(result),
+            [SemanticConventions.EMBEDDING_MODEL_NAME]: result?.model,
+            ...readAttributes(() => getEmbeddingOutputAttributes(result)),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -525,13 +527,32 @@ export class XAIInstrumentation extends InstrumentationBase {
   }
 }
 
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/xai: could not record part of a call", error);
+    return {};
+  }
+}
+
+/** Ends the span with the answer as it came. Without a known shape it is neither OK nor an error. */
+function endWithUnknownAnswer(span: Span, answer: unknown): void {
+  span.setAttributes({
+    [SemanticConventions.OUTPUT_VALUE]: safelyJSONStringify(answer) ?? "",
+    [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
+  });
+  span.end();
+}
+
 /**
  * Type guard for chat completion response
  */
 function isChatCompletionResponse(
   response: ChatCompletion | StreamResponse<ChatCompletion>,
 ): response is ChatCompletion {
-  return "choices" in response && Array.isArray((response as ChatCompletion).choices);
+  return Array.isArray((response as ChatCompletion | null)?.choices);
 }
 
 /**
@@ -540,21 +561,37 @@ function isChatCompletionResponse(
 function isStreamResponse<T>(
   response: T | StreamResponse<T>,
 ): response is StreamResponse<T> {
-  return typeof (response as StreamResponse<T>)[Symbol.asyncIterator] === "function";
+  return typeof (response as StreamResponse<T> | null)?.[Symbol.asyncIterator] === "function";
 }
 
 /** Preserve the SDK Stream instance (and its controller, tee and readable helpers).
- * Both v4 and v7 route these helpers through the instance's iterator factory.
- * Replacing only that factory records whichever consumption path the caller uses.
+ * SDK helpers use the instance's iterator factory or, in newer releases, a
+ * normalizing Symbol.asyncIterator installed on the instance. That iterator may
+ * read the factory or decode the response itself, so observe both and let the
+ * factory own the span whenever it is opened.
  */
 function instrumentChatStream<T extends StreamResponse<ChatCompletion>>(stream: T, span: Span): T {
-  const sdkStream = stream as T & { iterator?: () => AsyncIterator<ChatCompletion> };
+  const sdkStream = stream as T & {
+    iterator?: () => AsyncIterator<ChatCompletion>;
+    controller?: AbortController;
+  };
+  // The SDK ends an aborted stream without an error; do not report it as complete.
+  const cancelled = () => sdkStream.controller?.signal.aborted === true;
   if (typeof sdkStream.iterator === "function") {
     const originalIterator = sdkStream.iterator.bind(sdkStream);
-    sdkStream.iterator = () => wrapChatStream({ [Symbol.asyncIterator]: originalIterator }, span);
+    let factoryOpened = false;
+    sdkStream.iterator = () => {
+      factoryOpened = true;
+      return wrapChatStream({ [Symbol.asyncIterator]: originalIterator }, span, cancelled);
+    };
+    if (Object.prototype.hasOwnProperty.call(stream, Symbol.asyncIterator)) {
+      const publicIterator = stream[Symbol.asyncIterator].bind(stream);
+      stream[Symbol.asyncIterator] = () =>
+        wrapChatStream({ [Symbol.asyncIterator]: publicIterator }, span, cancelled, () => !factoryOpened);
+    }
   } else {
     const originalIterator = stream[Symbol.asyncIterator].bind(stream);
-    stream[Symbol.asyncIterator] = () => wrapChatStream({ [Symbol.asyncIterator]: originalIterator }, span);
+    stream[Symbol.asyncIterator] = () => wrapChatStream({ [Symbol.asyncIterator]: originalIterator }, span, cancelled);
   }
   return stream;
 }
@@ -565,6 +602,8 @@ function instrumentChatStream<T extends StreamResponse<ChatCompletion>>(stream: 
 async function* wrapChatStream(
   stream: StreamResponse<ChatCompletion>,
   span: Span,
+  cancelled: () => boolean,
+  ownsSpan: () => boolean = () => true,
 ): AsyncGenerator<ChatCompletion, void, unknown> {
   const allChunks: ChatCompletion[] = [];
   const messages = new Map<number, { role: string; content: string; tool_calls: Map<number, ToolCall> }>();
@@ -577,60 +616,70 @@ async function* wrapChatStream(
 
   try {
     for await (const chunk of stream) {
-      allChunks.push(chunk);
-      responseId = chunk.id || responseId;
-      responseModel = chunk.model || responseModel;
-      usage = chunk.usage || usage;
-      for (const choice of chunk.choices ?? []) {
-        const message = messages.get(choice.index) ?? { role: "assistant", content: "", tool_calls: new Map<number, ToolCall>() };
-        message.role = choice.delta?.role || message.role;
-        message.content += choice.delta?.content ?? "";
-        for (const fragment of choice.delta?.tool_calls ?? []) {
-          const tool = message.tool_calls.get(fragment.index) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
-          tool.id += fragment.id ?? "";
-          tool.function.name += fragment.function?.name ?? "";
-          tool.function.arguments += fragment.function?.arguments ?? "";
-          message.tool_calls.set(fragment.index, tool);
-        }
-        messages.set(choice.index, message);
-        if (choice.finish_reason) finishReasons.set(choice.index, choice.finish_reason);
+      if (!ownsSpan()) {
+        yield chunk;
+        continue;
       }
+      try {
+        allChunks.push(chunk);
+        responseId = chunk.id || responseId;
+        responseModel = chunk.model || responseModel;
+        usage = chunk.usage || usage;
+        for (const choice of chunk.choices ?? []) {
+          const message = messages.get(choice.index) ?? { role: "assistant", content: "", tool_calls: new Map<number, ToolCall>() };
+          message.role = choice.delta?.role || message.role;
+          message.content += choice.delta?.content ?? "";
+          for (const fragment of choice.delta?.tool_calls ?? []) {
+            const tool = message.tool_calls.get(fragment.index) ?? { id: "", type: "function" as const, function: { name: "", arguments: "" } };
+            tool.id += fragment.id ?? "";
+            tool.function.name += fragment.function?.name ?? "";
+            tool.function.arguments += fragment.function?.arguments ?? "";
+            message.tool_calls.set(fragment.index, tool);
+          }
+          messages.set(choice.index, message);
+          if (choice.finish_reason) finishReasons.set(choice.index, choice.finish_reason);
+        }
+      } catch { /* Collection must not change what the SDK delivers. */ }
       yield chunk;
     }
-    completed = true;
+    completed = !cancelled();
   } catch (error) {
     failed = true;
-    span.recordException(error as Error);
-    span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
+    if (ownsSpan()) {
+      span.recordException(error as Error);
+      span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
+    }
     throw error;
   } finally {
     // Async-generator return() lands here too; for-await forwards it to the
     // original stream, preserving SDK cancellation while retaining partial data.
-    const output = [...messages.entries()].sort(([a], [b]) => a - b).map(([, message]) => ({
-      role: message.role,
-      content: message.content,
-      ...(message.tool_calls.size ? { tool_calls: [...message.tool_calls.entries()].sort(([a], [b]) => a - b).map(([, tool]) => tool) } : {}),
-    }));
-    const attributes: Attributes = {
-      [SemanticConventions.OUTPUT_VALUE]: output.map(message => message.content).join(""),
-      [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
-      [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(output) ?? "[]",
-      [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(allChunks) ?? "",
-    };
-    if (responseId) attributes[SemanticConventions.GEN_AI_RESPONSE_ID] = responseId;
-    if (responseModel) {
-      attributes[SemanticConventions.LLM_MODEL_NAME] = responseModel;
-      attributes[SemanticConventions.GEN_AI_RESPONSE_MODEL] = responseModel;
+    if (ownsSpan()) {
+      const output = [...messages.entries()].sort(([a], [b]) => a - b).map(([, message]) => ({
+        role: message.role,
+        content: message.content,
+        ...(message.tool_calls.size ? { tool_calls: [...message.tool_calls.entries()].sort(([a], [b]) => a - b).map(([, tool]) => tool) } : {}),
+      }));
+      const attributes: Attributes = {
+        [SemanticConventions.OUTPUT_VALUE]: output.map(message => message.content).join(""),
+        [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
+        [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(output) ?? "[]",
+        [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(allChunks) ?? "",
+      };
+      if (responseId) attributes[SemanticConventions.GEN_AI_RESPONSE_ID] = responseId;
+      if (responseModel) {
+        attributes[SemanticConventions.LLM_MODEL_NAME] = responseModel;
+        attributes[SemanticConventions.GEN_AI_RESPONSE_MODEL] = responseModel;
+      }
+      if (finishReasons.size) attributes[SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS] = safelyJSONStringify([...finishReasons.entries()].sort(([a], [b]) => a - b).map(([, reason]) => reason)) ?? "[]";
+      if (usage) {
+        attributes[SemanticConventions.LLM_TOKEN_COUNT_PROMPT] = usage.prompt_tokens;
+        attributes[SemanticConventions.LLM_TOKEN_COUNT_COMPLETION] = usage.completion_tokens;
+        attributes[SemanticConventions.LLM_TOKEN_COUNT_TOTAL] = usage.total_tokens;
+      }
+      span.setAttributes(attributes);
+      if (!failed) span.setStatus({ code: completed ? SpanStatusCode.OK : SpanStatusCode.UNSET });
+      span.end();
     }
-    if (finishReasons.size) attributes[SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS] = safelyJSONStringify([...finishReasons.entries()].sort(([a], [b]) => a - b).map(([, reason]) => reason)) ?? "[]";
-    if (usage) {
-      attributes[SemanticConventions.LLM_TOKEN_COUNT_PROMPT] = usage.prompt_tokens;
-      attributes[SemanticConventions.LLM_TOKEN_COUNT_COMPLETION] = usage.completion_tokens;
-      attributes[SemanticConventions.LLM_TOKEN_COUNT_TOTAL] = usage.total_tokens;
-    }
-    span.setAttributes(attributes);
-    if (!failed) span.setStatus({ code: completed ? SpanStatusCode.OK : SpanStatusCode.UNSET });
-    span.end();
   }
 }
 

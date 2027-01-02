@@ -349,7 +349,6 @@ class TestInputValueMultiMessage:
         )
 
     def test_content_attributes_preserves_all_messages_in_input_value(self):
-        import json
         from fi_instrumentation.fi_types import SpanAttributes
         from traceai_anthropic._wrappers import _content_attributes
 
@@ -363,11 +362,9 @@ class TestInputValueMultiMessage:
                 ],
             }
         )
-        decoded = json.loads(attrs[SpanAttributes.INPUT_VALUE])
-        assert decoded == "Turn one\nTurn two\nTurn three"
+        assert attrs[SpanAttributes.INPUT_VALUE] == "Turn one\nTurn two\nTurn three"
 
     def test_messages_wrapper_preserves_multi_message_input_value(self):
-        import json
         from types import SimpleNamespace
         from opentelemetry.sdk.trace import TracerProvider
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -405,8 +402,8 @@ class TestInputValueMultiMessage:
         )
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
-        decoded = json.loads(spans[0].attributes[SpanAttributes.INPUT_VALUE])
-        assert decoded == "Hello from turn 1\nReply from turn 2\nFollow-up from turn 3"
+        recorded = spans[0].attributes[SpanAttributes.INPUT_VALUE]
+        assert recorded == "Hello from turn 1\nReply from turn 2\nFollow-up from turn 3"
 
     def test_empty_messages_falls_back_to_raw_input(self):
         import json

@@ -73,7 +73,7 @@ with Cerebras() as client:
                     print(delta.content, end="")
 ```
 
-`AsyncCerebras` uses the same instrumentor. Await `create`, use `async for` to read chunks, and `async with` or `await stream.close()` to close the stream. Explicit close works before the first chunk is read. Fully consuming a stream also finishes its span.
+`AsyncCerebras` uses the same instrumentor. Await `create`, use `async for` to read chunks, and `async with` or `await stream.close()` to close the stream. Explicit close works before the first chunk is read. Fully consuming a stream also finishes its span. A stream that you drop, for example after a `break`, ends its span when Python cleans it up.
 
 ## Trace text completions
 
@@ -106,6 +106,7 @@ Sync, async, and streaming text calls use the same configuration. A text request
 | `gen_ai.usage.input_tokens.cache_read` | Cached input tokens, when returned |
 | `gen_ai.usage.output_tokens.reasoning` | Reasoning tokens, when returned |
 | `cerebras.queue_time` / `cerebras.prompt_time` / `cerebras.completion_time` / `cerebras.total_time` | Cerebras processing times in seconds, when returned |
+| `cerebras.stream.incomplete` | `true` when the stream did not reach its end |
 
 Input/output privacy settings apply to message content, raw request/response JSON, tool arguments, and reasoning. Request transport headers are never recorded. Model attribution, token counts, and timing remain available when content is hidden.
 
@@ -118,7 +119,7 @@ Keep `CerebrasInstrumentor` for native `Cerebras` and `AsyncCerebras` clients. I
 ## Troubleshooting
 
 - **No span appears:** instrument before making the request and flush the tracer provider before a short-lived process exits.
-- **A stream's span is missing:** exhaust the stream or close it with a context manager or its `close` method.
+- **A stream's span is late:** exhaust the stream or close it with a context manager or its `close` method. A dropped stream ends its span only when Python cleans it up.
 - **Text completions are unavailable:** use an SDK version that exposes `client.completions` and a model supporting that endpoint.
 - **Content is hidden:** this setup uses `TraceConfig(hide_inputs=True, hide_outputs=True)`. Keep those settings for metadata-only tracing.
 

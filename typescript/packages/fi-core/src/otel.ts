@@ -45,6 +45,7 @@ import { isFiEndpoint, sameEndpointTarget, type EndpointTransport } from "./fi-e
 import { assertNoKeysInAmbientHeaders, fiKeyHeaderValues, decideFiRequest, metadataKeyValues, metadataStrings, FiKeyRefusal, hostClass, type FiDecision, type FiRequest } from "./fi-request-policy";
 import { credentialSecrets } from "./privacy-runtime";
 import { seedSecrets } from "./secrets";
+import { flushWithQueue, markQueued, queueOf, SendQueue, withSendQueue } from "./send-queue";
 import { DefaultBatchSpanProcessor, DefaultSimpleSpanProcessor, SpanProcessorRegistry } from "./spanProcessorRegistry";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { ADOPT_PROVIDER_POLICY, runtimeProcessorInstances } from "./runtime-metadata";
@@ -82,6 +83,7 @@ export function withExportPrivacy(exporter: SpanExporter, options: ExportPrivacy
     forceFlush: () => exporter.forceFlush?.() ?? Promise.resolve(),
     shutdown: () => exporter.shutdown(),
   };
+  markQueued(guarded, queueOf(exporter));
   privacyDestinations.add(guarded);
   return guarded;
 }
@@ -331,7 +333,15 @@ function metadataSecrets(metadata: unknown): string[] {
 class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
   private verbose: boolean;
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
+  private readonly queue: SendQueue;
+  /** No gRPC address is known for the configured host: no connection is opened and nothing is sent. */
+  private readonly off: boolean;
 
+  /**
+   * Without `endpoint` or `url`, FI_GRPC_COLLECTOR_ENDPOINT or FI_GRPC_URL is used, else the Future AGI gRPC
+   * endpoint. When neither is set and FI_BASE_URL or FI_TRACES_URL names a host other than api.futureagi.com,
+   * the exporter prints one warning and exports nothing.
+   */
   constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; verbose?: boolean; allowInsecureHttp?: boolean; [key: string]: any }) {
     const { endpoint: givenEndpoint, url: givenUrl, metadata: callerMetadata, credentials: callerCredentials, headers: callerHeaders,
       verbose = false, traceConfig, resourceAttributes, allowInsecureHttp, ...restOptions } = options;
@@ -342,6 +352,20 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
     const callerStrings = metadataStrings(callerMetadata);
     const metadataKnown = metadataSecrets(callerMetadata);
     seedSecrets(process.env, metadataKnown);
+    if (endpoint === undefined) {
+      // Never dialled: export() does not reach the OTLP exporter. Nothing of the caller's is handed over, and the
+      // decision is made as for any other target.
+      const { metadata } = decide({ target: "http://localhost", transport: "grpc" });
+      super({ url: "http://localhost", metadata });
+      this.off = true;
+      this.verbose = verbose;
+      this.sanitize = exportPrivacy({ traceConfig, resourceAttributes }, {}, metadataKnown);
+      this.queue = new SendQueue((_spans, done) => done({ code: ExportResultCode.SUCCESS }));
+      markQueued(this, this.queue);
+      privacyDestinations.add(this);
+      warnGrpcOff();
+      return;
+    }
     // One decision, on the target and the final outgoing set (the caller's metadata merged with the headers).
     const decision = decide({ target: endpoint, transport: "grpc", headers: callerHeaders, metadata: callerMetadata, credentials: callerCredentials, allowInsecureHttp, declaredFi: isFiRouteDeclared(options) });
     const { fiBound, metadata } = decision;
@@ -368,8 +392,11 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
     // Every send is judged on its final metadata, and a plaintext channel that carries keys, loopback included, is built with proxies off.
     guardOtlpGrpcExporter(this, intendedFrom(decision), allowInsecureHttp);
     
+    this.off = false;
     this.verbose = verbose;
     this.sanitize = exportPrivacy({ traceConfig, resourceAttributes }, { ...callerStrings, ...headers }, metadataKnown);
+    this.queue = new SendQueue((spans, done) => super.export(this.sanitize(spans), done), restOptions.concurrencyLimit, restOptions.timeoutMillis);
+    markQueued(this, this.queue);
     privacyDestinations.add(this);
 
     if (this.verbose) {
@@ -379,13 +406,19 @@ class GRPCSpanExporter extends _OTLPGRPCTraceExporter {
   }
 
   export(spans: ReadableSpan[], callback: (result: ExportResult) => void): void {
-    super.export(this.sanitize(spans), callback);
+    // Reported as done: a failure here would make the application's forceFlush() reject.
+    if (this.off) return callback({ code: ExportResultCode.SUCCESS });
+    this.queue.export(spans, callback);
   }
+
+  // Not the OTLP exporter's own forceFlush(): it waits for every request that is open, also for later ones.
+  async forceFlush(): Promise<void> { await this.queue.flush(); }
 
   async shutdown(): Promise<void> {
     if (this.verbose) {
       diag.info("GRPCSpanExporter: Shutting down...");
     }
+    await this.queue.idle();
     return super.shutdown();
   }
 }
@@ -408,8 +441,9 @@ function getEnvVerbose(): boolean | undefined {
  * exporter option; both may be given only when they name the same host and port, and the error names neither.
  */
 function resolveTarget(options: { endpoint?: unknown; url?: unknown }, grpcTransport: boolean): string | undefined {
-  const endpoint = typeof options.endpoint === "string" ? options.endpoint : undefined;
-  const url = typeof options.url === "string" ? options.url : undefined;
+  // A blank text counts as not given.
+  const endpoint = typeof options.endpoint === "string" && options.endpoint.trim() ? options.endpoint : undefined;
+  const url = typeof options.url === "string" && options.url.trim() ? options.url : undefined;
   if (endpoint !== undefined && url !== undefined && endpoint !== url && !sameEndpointTarget(endpoint, url, grpcTransport ? "grpc" : "http")) {
     throw new Error("Conflicting exporter options: endpoint and url name different targets. Pass only one of them.");
   }
@@ -423,11 +457,41 @@ function decide(request: Omit<FiRequest, "envRoute">): FiDecision {
   return decideFiRequest({ ...request, envRoute: request.transport === "grpc" ? getEnvGrpcCollectorEndpoint() : constructFullEndpoint() });
 }
 
-function getEnvGrpcCollectorEndpoint(): string {
+/**
+ * The gRPC endpoint of the environment, else the Future AGI cloud's when no other host is named. Undefined when
+ * neither gRPC variable is set and an HTTP address names another host: the gRPC address of that host is not
+ * known, and its spans and keys must not go to another host. A blank variable counts as not set.
+ */
+function getEnvGrpcCollectorEndpoint(): string | undefined {
   // Kept as written: an http:// prefix is a plaintext request and goes through the same decision as any other target.
-  return getEnv("FI_GRPC_COLLECTOR_ENDPOINT") ??
-         getEnv("FI_GRPC_URL") ??
-         DEFAULT_FI_GRPC_COLLECTOR_BASE_URL;
+  return getEnv("FI_GRPC_COLLECTOR_ENDPOINT")?.trim() ||
+         getEnv("FI_GRPC_URL")?.trim() ||
+         (otherHost() === undefined ? DEFAULT_FI_GRPC_COLLECTOR_BASE_URL : undefined);
+}
+
+/** The first HTTP address of the environment that does not name api.futureagi.com. */
+function otherHost(): { variables: string; host: string } | undefined {
+  const addresses: Array<[string, string]> = [["FI_BASE_URL", "FI_BASE_URL or FI_TRACES_URL"], ["FI_TRACES_URL", "FI_BASE_URL or FI_TRACES_URL"]];
+  // Read by the HTTP exporter only without FI_BASE_URL.
+  if (!getEnv("FI_BASE_URL")?.trim()) addresses.push(["FI_COLLECTOR_ENDPOINT", "FI_COLLECTOR_ENDPOINT"]);
+  for (const [name, variables] of addresses) {
+    const address = getEnv(name)?.trim();
+    if (!address) continue;
+    let host: string | undefined;
+    try { host = new URL(address.includes("//") ? address : `https://${address}`).hostname; } catch { /* Not readable: not the default host. */ }
+    if (host?.replace(/\.$/, "") !== new URL(DEFAULT_FI_COLLECTOR_BASE_URL).hostname) return { variables, host: host || "an address that cannot be read" };
+  }
+  return undefined;
+}
+
+const grpcOffWarned = new Set<string>();
+/** One warning per host and process: an application can build several exporters. The text is the same in every language. */
+function warnGrpcOff(): void {
+  const other = otherHost();
+  if (other === undefined || grpcOffWarned.has(other.host)) return;
+  grpcOffWarned.add(other.host);
+  console.warn(`[@traceai/fi-core] gRPC export is off: ${other.variables} names another host (${other.host}) and FI_GRPC_URL is not set. ` +
+    "No spans are sent over gRPC. Set FI_GRPC_URL to the gRPC address of your Future AGI server, or use HTTP export, which works without it.");
 }
 
 // Explicit endpoints retain their base-or-full URL behavior. Environment collector
@@ -464,7 +528,9 @@ function constructFullEndpoint(customEndpoint?: string): string {
         diag.warn(`Using the custom endpoint (${hostClass(customEndpoint)}) as a full URL.`);
         return customEndpoint;
       } else {
-        return `${writtenOrigin(customEndpoint, parsedCustom)}${FI_COLLECTOR_PATH}`;
+        // The query of a full address stays; a base URL has none.
+        const query = parsedCustom.pathname === FI_COLLECTOR_PATH ? parsedCustom.search : "";
+        return `${writtenOrigin(customEndpoint, parsedCustom)}${FI_COLLECTOR_PATH}${query}`;
       }
     } catch (e) {
       if (e instanceof FiKeyRefusal) throw e;
@@ -474,13 +540,17 @@ function constructFullEndpoint(customEndpoint?: string): string {
 
   // FI_TRACES_URL names the trace collector separately from the platform API in
   // FI_BASE_URL (self-hosted Docker installs serve them on different ports). It
-  // is a base origin like FI_BASE_URL. Platform API calls keep using FI_BASE_URL.
+  // is a base URL like FI_BASE_URL, or the full address of the collector: `/v1/traces`
+  // or `/tracer/v1/traces`. A query stays. Platform API calls keep using FI_BASE_URL.
   const tracesUrl = getEnv("FI_TRACES_URL")?.trim();
   if (tracesUrl) {
-    return `${tracesUrl.replace(/\/$/, "")}${FI_COLLECTOR_PATH}`;
+    const [, origin, path, query = ""] = /^(https?:\/\/[^/?#\\]+)([^?#]*)(\?[^#]*)?/i.exec(tracesUrl) ?? [];
+    if (origin === undefined) return `${tracesUrl.replace(/\/+$/, "")}${FI_COLLECTOR_PATH}`;
+    return `${origin}${path.replace(/\/+$/, "").replace(/(\/tracer)?\/v1\/traces$/, "").replace(/\/+$/, "")}${FI_COLLECTOR_PATH}${query}`;
   }
-  const baseUrl = getEnv("FI_BASE_URL");
-  const collectorEndpoint = getEnv("FI_COLLECTOR_ENDPOINT");
+  // A blank variable counts as not set.
+  const baseUrl = getEnv("FI_BASE_URL")?.trim() || undefined;
+  const collectorEndpoint = getEnv("FI_COLLECTOR_ENDPOINT")?.trim() || undefined;
   if (baseUrl === undefined && collectorEndpoint !== undefined) {
     return collectorEndpoint;
   }
@@ -493,6 +563,7 @@ function constructFullEndpoint(customEndpoint?: string): string {
 class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
   private readonly sanitize: ReturnType<typeof exportPrivacy>;
   private readonly batchSplitter: OtlpHttpBatchSplitter;
+  private readonly queue: SendQueue;
   private isShutdown = false;
   constructor(options: ExportPrivacyOptions & { endpoint?: string; url?: string; headers?: FIHeaders; allowInsecureHttp?: boolean; httpsProxy?: string; maxRequestBytes?: number } = {}) {
     const maxRequestBytes = resolveHttpMaxRequestBytes(options.maxRequestBytes);
@@ -511,6 +582,16 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
       maxRequestBytes,
       serialize: resolveExporterSerializer(this),
     });
+    // One export holds one request at a time, also when it is split.
+    this.queue = new SendQueue((spans, done) => {
+      void this.batchSplitter
+        .exportBatch(this.sanitize(spans), (chunk, cb) => super.export(chunk, cb), () => false)
+        .then(done, (error) => done({
+          code: ExportResultCode.FAILED,
+          error: error instanceof Error ? error : new Error("OTLP/HTTP export failed"),
+        }));
+    });
+    markQueued(this, this.queue);
     privacyDestinations.add(this);
   }
   get oversizeSpansDropped(): number {
@@ -522,24 +603,32 @@ class OTLPHTTPSpanExporter extends _OTLPHTTPTraceExporter {
       callback({ code: ExportResultCode.FAILED });
       return;
     }
-    const sanitized = this.sanitize(spans);
-    void this.batchSplitter
-      .exportBatch(
-        sanitized,
-        (chunk, cb) => super.export(chunk, cb),
-        () => this.isShutdown,
-      )
-      .then(callback, (error) => {
-        callback({
-          code: ExportResultCode.FAILED,
-          error: error instanceof Error ? error : new Error("OTLP/HTTP export failed"),
-        });
-      });
+    this.queue.export(spans, callback);
   }
+  // Not the OTLP exporter's own forceFlush(): it waits for every request that is open, also for later ones.
+  async forceFlush(): Promise<void> { await this.queue.flush(); }
   async shutdown(): Promise<void> {
-    this.isShutdown = true;
+    this.isShutdown = true; // Nothing new is accepted; what was accepted is still sent.
+    await this.queue.idle();
     return super.shutdown();
   }
+}
+/**
+ * An exporter that sends nothing, with a warning, when the HTTP route comes from the environment and its value names
+ * no http(s) host, such as `https://` or `localhost:4318`: the spans must not go to another host. A value that is no
+ * URL at all is an error. Both name the variable, not the value. Undefined when the route can be used.
+ */
+function exporterForUnusableEnvironment(named: string | undefined): SpanExporter | undefined {
+  const variable = ["FI_TRACES_URL", "FI_BASE_URL", "FI_COLLECTOR_ENDPOINT"].find(name => getEnv(name)?.trim());
+  if (variable === undefined || /^https?:\/*[^/]/i.test(getEnv(variable)!.trim())) return undefined;
+  const route = constructFullEndpoint();
+  if (constructFullEndpoint(named) !== route) return undefined;
+  const advice = `the address in ${variable} cannot be used. Set it to an http or https URL.`;
+  try { new URL(route); } catch { throw new Error(`No traces are exported: ${advice}`); }
+  console.warn(`[@traceai/fi-core] No traces are exported: ${advice}`);
+  const nothing: SpanExporter = { export: (_spans, done) => done({ code: ExportResultCode.SUCCESS }), forceFlush: async () => {}, shutdown: async () => {} };
+  privacyDestinations.add(nothing);
+  return nothing;
 }
 /** Construct a privacy-protected FI exporter without registering a provider or doing I/O. */
 export function createSpanExporter(options: ExportPrivacyOptions & {
@@ -571,7 +660,7 @@ export function createSpanExporter(options: ExportPrivacyOptions & {
   const mark = <T extends object>(built: T): T => (declared ? declareFiRoute(built) : built);
   return options.transport === Transport.GRPC
     ? new GRPCSpanExporter(mark({ ...rest }))
-    : new OTLPHTTPSpanExporter(mark({ ...rest }));
+    : exporterForUnusableEnvironment(resolveTarget(options, false)) ?? new OTLPHTTPSpanExporter(mark({ ...rest }));
 }
 
 // --- TracerProvider ---
@@ -589,6 +678,9 @@ export interface FITracerProviderOptions extends ExportPrivacyOptions {
   transport?: Transport; // Transport type
   sampler?: Sampler;
   spanProcessors?: SpanProcessor[];
+  /** True keeps the default export to Future AGI next to the processors that `addSpanProcessor()` adds. False lets the
+   * first of them replace it. Omitted does the same as false and says so once on the console. */
+  keepDefaultProcessor?: boolean;
   /** See `createSpanExporter`. */
   allowInsecureHttp?: boolean;
   /**
@@ -605,15 +697,11 @@ export interface FITracerProviderOptions extends ExportPrivacyOptions {
   maxRequestBytes?: number;
 }
 
-const KEEP_DEFAULT_PROCESSOR = Symbol("traceai.keepDefaultProcessor");
-type InternalFITracerProviderOptions = FITracerProviderOptions & {
-  [KEEP_DEFAULT_PROCESSOR]?: boolean;
-};
-
 class FITracerProvider extends BasicTracerProvider {
   private readonly processorRegistry: SpanProcessorRegistry;
   private shutdownPromise?: Promise<void>;
   private defaultProcessorAttached: boolean = false;
+  private readonly keepDefaultProcessor?: boolean;
   private readonly batch: boolean;
   private verbose: boolean;
   private endpoint: string; // This will store the fully constructed endpoint
@@ -627,7 +715,7 @@ class FITracerProvider extends BasicTracerProvider {
     const verbose = config.verbose ?? (getEnv("FI_VERBOSE_PROVIDER")?.toLowerCase() === "true");
     
     // Construct the appropriate endpoint based on transport
-    let endpoint: string;
+    let endpoint: string | undefined; // undefined: no gRPC address is known, see GRPCSpanExporter
     const named = resolveTarget(config, transport === Transport.GRPC);
     if (transport === Transport.GRPC) {
       endpoint = named ?? getEnvGrpcCollectorEndpoint();
@@ -636,12 +724,13 @@ class FITracerProvider extends BasicTracerProvider {
     }
     
     // The key decision belongs to the SDK exporter that carries the keys: with explicit span processors none is built.
-    const headers = config.spanProcessors === undefined
+    const headers = config.spanProcessors === undefined && endpoint !== undefined
       ? decide({ target: endpoint, written: named, transport: transport === Transport.GRPC ? "grpc" : "http", headers: config.headers, allowInsecureHttp: config.allowInsecureHttp }).headers
       : config.headers;
 
+    const target = endpoint === undefined ? "none, gRPC export is off (set FI_GRPC_URL)" : hostClass(endpoint);
     if (verbose) {
-      diag.info(`FITracerProvider: Using ${transport.toUpperCase()} exporter endpoint: ${hostClass(endpoint)}`);
+      diag.info(`FITracerProvider: Using ${transport.toUpperCase()} exporter endpoint: ${target}`);
     }
 
     // Explicit lists, including [], never construct a hidden default exporter.
@@ -649,10 +738,13 @@ class FITracerProvider extends BasicTracerProvider {
     if (config.spanProcessors === undefined) {
       // Resolve the original options, not an already-resolved full environment URL.
       let exporter: SpanExporter = createSpanExporter({ ...config, transport, headers, allowInsecureHttp: config.allowInsecureHttp, httpsProxy: config.httpsProxy, maxRequestBytes: config.maxRequestBytes });
+      const queue = queueOf(exporter);
       if (config.spanTransform) exporter = new TransformingSpanExporter(exporter, config.spanTransform);
       defaultProcessor = config.batch
         ? new DefaultBatchSpanProcessor(exporter)
         : new DefaultSimpleSpanProcessor(exporter);
+      if (config.batch) queue?.reportEveryResult();
+      else markQueued(defaultProcessor, queue);
     }
     // Opt-in only. Omitted means no runtime processor, exactly as before;
     // a caller-supplied runtime processor is itself an explicit opt-in.
@@ -664,18 +756,14 @@ class FITracerProvider extends BasicTracerProvider {
       : config.runtimeAttributes === true
         ? suppliedRuntime ?? new FutureAGIRuntimeAttributesSpanProcessor({ traceConfig: config.traceConfig })
         : suppliedRuntime;
-    const keepDefaultProcessor = Boolean(
-      (config as InternalFITracerProviderOptions)[KEEP_DEFAULT_PROCESSOR],
-    );
     const processorRegistry = new SpanProcessorRegistry(
       runtimeProcessor
         ? (config.spanProcessors ?? []).filter(processor => !runtimeProcessorInstances.has(processor))
         : config.spanProcessors ?? [],
-      keepDefaultProcessor ? undefined : () => defaultProcessor?.disable(),
+      config.keepDefaultProcessor ? undefined : () => defaultProcessor?.disable(),
       // A user-supplied runtime processor is moved ahead of the registry. It
       // may already have distributed setters; do not attest early observation.
       !runtimeProcessor || !config.spanProcessors?.includes(runtimeProcessor),
-      config.traceConfig,
     );
     // Keep the actual SDK default at the top level for native adapters that borrow
     // its exporter, and for SDK-owned flush/shutdown of its accepted batch queue.
@@ -686,16 +774,17 @@ class FITracerProvider extends BasicTracerProvider {
     super({ resource: applicationResource(config.resource), idGenerator, sampler: config.sampler,
       spanProcessors: [...runtimeProcessors, ...(defaultProcessor ? [defaultProcessor, processorRegistry] : [processorRegistry])] });
     this.processorRegistry = processorRegistry;
-    this.defaultProcessorAttached = config.spanProcessors === undefined && !keepDefaultProcessor;
+    this.defaultProcessorAttached = config.spanProcessors === undefined;
+    this.keepDefaultProcessor = config.keepDefaultProcessor;
     this.batch = config.batch ?? false;
     this.verbose = verbose;
-    this.endpoint = endpoint;
+    this.endpoint = endpoint ?? target;
     this.headers = headers;
     this.transport = transport;
 
     // Log to confirm processor and exporter details
     if (verbose) {
-      diag.info(`FITracerProvider: ${defaultProcessor ? `Default ${this.batch ? "Batch" : "Simple"}SpanProcessor` : "Explicit span processors"} with ${transport.toUpperCase()}SpanExporter targeting: ${hostClass(endpoint)}`);
+      diag.info(`FITracerProvider: ${defaultProcessor ? `Default ${this.batch ? "Batch" : "Simple"}SpanProcessor` : "Explicit span processors"} with ${transport.toUpperCase()}SpanExporter targeting: ${target}`);
     }
 
     if (verbose) {
@@ -707,7 +796,12 @@ class FITracerProvider extends BasicTracerProvider {
     // First legacy add stops new default deliveries but retains its queued work.
     // Constructor processors are copied by the registry and are never replaced.
     this.processorRegistry.add(spanProcessor);
+    if (!this.defaultProcessorAttached || this.keepDefaultProcessor) return;
     this.defaultProcessorAttached = false;
+    if (this.keepDefaultProcessor === undefined) {
+      console.warn("[@traceai/fi-core] addSpanProcessor() replaced the default export to Future AGI: new spans go only to the processors you add. " +
+        "Set keepDefaultProcessor: true in register() to send them to both, or false to hide this message.");
+    }
   }
 
   private printTracingDetails(): void {
@@ -770,9 +864,21 @@ function ensureContextManager(): void {
   // disable it; the application owns teardown of global OTel state.
 }
 
-class SimpleSpanProcessor extends OTelSimpleSpanProcessor {}
+class SimpleSpanProcessor extends OTelSimpleSpanProcessor {
+  constructor(exporter: SpanExporter) {
+    const queued = withSendQueue(exporter);
+    if (privacyDestinations.has(exporter)) privacyDestinations.add(queued);
+    super(queued);
+    this.destination = queued;
+  }
+  private readonly destination: SpanExporter;
+  forceFlush(): Promise<void> { return flushWithQueue(this.destination, () => super.forceFlush()); }
+}
 class BatchSpanProcessor extends OTelBatchSpanProcessor {
-  constructor(private readonly destination: SpanExporter, config?: ConstructorParameters<typeof OTelBatchSpanProcessor>[1]) { super(destination, config); }
+  constructor(private readonly destination: SpanExporter, config?: ConstructorParameters<typeof OTelBatchSpanProcessor>[1]) {
+    super(destination, config);
+    queueOf(destination)?.reportEveryResult();
+  }
   async forceFlush(): Promise<void> {
     await super.forceFlush();
     // SDK batching drains its own queue but does not flush a destination's
@@ -812,6 +918,12 @@ export interface RegisterOptions extends ExportPrivacyOptions {
   sampler?: Sampler;
   /** When provided, use these processors instead of constructing the default exporter. */
   spanProcessors?: SpanProcessor[];
+  /** True keeps the default export to Future AGI next to the processors that `addSpanProcessor()` adds. False lets the
+   * first of them replace it. Omitted does the same as false and says so once on the console. */
+  keepDefaultProcessor?: boolean;
+  /** True installs the W3C trace context propagator for the whole program when it has none and this provider becomes
+   * the global one: instrumented HTTP clients then send `traceparent` to every server. Default false. */
+  propagateTraceContext?: boolean;
   /** Opt in to stamping skill/context scope attributes before exporter and application
    * processors (default false: no runtime processor, as before). A runtime processor
    * passed in `spanProcessors` is also an opt-in unless this is `false`. */
@@ -926,6 +1038,7 @@ if (!projectName) {
     sampler: options.sampler,
     batch: options.batch ?? false,
     spanProcessors: options.spanProcessors,
+    keepDefaultProcessor: options.keepDefaultProcessor,
     runtimeAttributes: options.runtimeAttributes,
     traceConfig: options.traceConfig,
     resourceAttributes: options.resourceAttributes,
@@ -933,15 +1046,13 @@ if (!projectName) {
     httpsProxy: options.httpsProxy,
     spanTransform: options.spanTransform,
     maxRequestBytes: options.maxRequestBytes,
-    [KEEP_DEFAULT_PROCESSOR]: true,
-  } as InternalFITracerProviderOptions);
+  });
 
   if (setGlobalTracerProvider) {
     if (trace.setGlobalTracerProvider(tracerProvider)) {
       ensureContextManager();
-      // The OTel API refuses to replace an application-owned propagator.
-      // Install a W3C default only when no propagator has already registered.
-      propagation.setGlobalPropagator(new W3CTraceContextPropagator());
+      // The OTel API refuses to replace an application-owned propagator, and ours would refuse one set later.
+      if (options.propagateTraceContext) propagation.setGlobalPropagator(new W3CTraceContextPropagator());
       if (verbose) diag.info("register: Installed the global FI tracer provider.");
     } else {
       diag.warn(
@@ -972,7 +1083,7 @@ export interface CheckCustomEvalTemplateExistsResponse {
 
 /** The Future AGI API base the FI environment (or the default) selects. */
 function fiApiBase(): string {
-  return getEnv("FI_BASE_URL") ?? getEnv("FI_COLLECTOR_ENDPOINT") ?? DEFAULT_FI_COLLECTOR_BASE_URL;
+  return getEnv("FI_BASE_URL")?.trim() || getEnv("FI_COLLECTOR_ENDPOINT")?.trim() || DEFAULT_FI_COLLECTOR_BASE_URL;
 }
 /**
  * The base URL an eval check is sent to. The check carries the FI keys, so it goes only to a Future AGI base:

@@ -76,6 +76,17 @@ class FutureAgiSpanExporterTest {
     }
 
     @Test
+    fun `content on replaces credential-shaped words in error text`() {
+        val key = "sk-" + "Synthetic0123456789".repeat(2)
+        val event = EventData.create(3, "exception", Attributes.of(stringKey("exception.message"), "refused $key"))
+        val failed = span(toolAttrs, StatusData.create(StatusCode.ERROR, "401 $key $marker"), listOf(event))
+        val on = FutureAgiSpanExporter.transform(failed, captureContent = true)
+        assertEquals(StatusCode.ERROR, on.status.statusCode)
+        assertEquals("401 <redacted> $marker", on.status.description)
+        assertEquals("refused <redacted>", on.events.single().attributes.get(stringKey("exception.message")))
+    }
+
+    @Test
     fun `stack traces are never exported, even with content on`() {
         val nodeOutput = """{"toolResults":[{"tool":"getWeather","output":"failed: boom $marker","resultKind":{"error":{"message":"boom $marker","stackTrace":"java.lang.IllegalStateException: boom\n\tat ai.example.Tools.getWeather(Tools.kt:12)\n\tat java.base/java.lang.Thread.run(Thread.java:1583)"}}}]}"""
         val attrs = Attributes.builder().put("koog.node.id", "nodeExecuteTool").put("koog.node.output", nodeOutput).build()

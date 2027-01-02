@@ -11,7 +11,6 @@ import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SdkTracerProviderBuilder;
 import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import io.opentelemetry.exporter.logging.LoggingSpanExporter;
-import io.opentelemetry.semconv.ResourceAttributes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,6 +44,8 @@ public final class TraceAI {
     private static FITracer instance;
     // Non-null only for the provider constructed by init(config), never for a borrowed SDK.
     private static SdkTracerProvider ownedTracerProvider;
+    // The keyed exporter of that provider; null when it has none.
+    private static KeyedOtlpSpanExporter ownedExporter;
     private static boolean shutdownHookRegistered;
     private static boolean initialized = false;
     private static final Object lock = new Object();
@@ -76,17 +77,18 @@ public final class TraceAI {
                 return;
             }
 
-            // Keys leave only for an approved target and only as a complete pair; this refuses
+            // Keys leave only for an approved target, and for Future AGI only as a complete pair; this refuses
             // before any state is created.
             KeyTransport.Target exportTarget = null;
             if (config.isExportEnabled() && config.getBaseUrl() != null && config.getApiKey() != null) {
                 boolean complete = !config.getApiKey().isBlank() && config.getSecretKey() != null && !config.getSecretKey().isBlank();
                 if (complete) {
-                    exportTarget = KeyTransport.check(config.getBaseUrl(), true, env, config.isAllowInsecureHttp());
-                    KeyTransport.checkAmbientHeaders(env, java.util.List.of(config.getApiKey(), config.getSecretKey(),
-                        String.valueOf(env.get("FI_API_KEY")), String.valueOf(env.get("FI_SECRET_KEY"))));
+                    exportTarget = TracesUrl.check(config.getBaseUrl(), env.get(TracesUrl.VARIABLE), true, env, config.isAllowInsecureHttp());
                 } else {
-                    logger.warn("TraceAI export is off: both the API key and the secret key are required");
+                    if (!config.getApiKey().isBlank()) exportTarget = TracesUrl.check(config.getBaseUrl(), env.get(TracesUrl.VARIABLE), true, env, config.isAllowInsecureHttp());
+                    if (exportTarget != null && exportTarget.futureAgi()) exportTarget = null;
+                    logger.warn(exportTarget == null ? "TraceAI export is off: both the API key and the secret key are required"
+                        : "TraceAI sends to your collector with the API key alone. If it is a Future AGI installation, set the secret key too");
                 }
             }
 
@@ -106,8 +108,10 @@ public final class TraceAI {
                     ? config.getProjectName()
                     : "traceai-java-app";
 
+            // The name is written here because newer versions of opentelemetry-semconv, which an application may bring,
+            // have no ResourceAttributes class.
             var resourceAttrsBuilder = Attributes.builder()
-                .put(ResourceAttributes.SERVICE_NAME, serviceName);
+                .put(AttributeKey.stringKey("service.name"), serviceName);
 
             if (config.getProjectName() != null) {
                 resourceAttrsBuilder.put(AttributeKey.stringKey("project_name"), config.getProjectName());
@@ -136,7 +140,10 @@ public final class TraceAI {
                     .build();
 
                 providerBuilder.addSpanProcessor(batchProcessor);
-                logger.info("TraceAI OTLP HTTP exporter configured");
+                ownedExporter = otlpExporter;
+                // The approved target holds no user info, query or fragment; a known key in the path is replaced.
+                logger.info("TraceAI OTLP HTTP exporter configured for endpoint: {}",
+                    loggable(exportTarget.endpoint("/tracer/v1/traces").toString()));
             }
 
             // Add console exporter if enabled
@@ -200,12 +207,19 @@ public final class TraceAI {
         KnownSecrets.process().register(config.getSecretKey());
     }
 
+    private static String loggable(String endpoint) {
+        KnownSecrets.Snapshot known = KnownSecrets.process().snapshot();
+        // A query can hold a credential, so it is not logged.
+        return known.isUnavailable() ? "(not shown)" : known.scrub(endpoint.replaceFirst("\\?.*", ""));
+    }
+
     /**
      * Initializes TraceAI with configuration from environment variables.
      *
      * <p>Environment variables:</p>
      * <ul>
      *   <li>FI_BASE_URL - The base URL for the backend</li>
+     *   <li>FI_TRACES_URL - The trace collector, when its address is not FI_BASE_URL</li>
      *   <li>FI_API_KEY - The API key for authentication</li>
      *   <li>FI_PROJECT_NAME - The project name</li>
      * </ul>
@@ -243,16 +257,35 @@ public final class TraceAI {
     }
 
     /**
+     * Sends the spans that are waiting in a TraceAI-owned provider, for up to ten seconds, and keeps tracing on.
+     * Does nothing before initialization, and for an application-owned SDK, which the application flushes itself.
+     */
+    public static void flush() {
+        SdkTracerProvider provider;
+        synchronized (lock) {
+            provider = ownedTracerProvider;
+        }
+        if (provider != null) {
+            provider.forceFlush().join(10, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
      * Flushes and closes a TraceAI-owned provider, or detaches a borrowed instance.
      * Does not change global OpenTelemetry or flush/close an application-owned SDK.
      * Subsequent initialization is allowed; obtain a new FITracer after reinitializing.
      */
     public static void shutdown() {
         synchronized (lock) {
+            OpenStreams.endAll();
             if (ownedTracerProvider != null) {
                 ownedTracerProvider.forceFlush().join(10, TimeUnit.SECONDS);
                 ownedTracerProvider.shutdown().join(10, TimeUnit.SECONDS);
                 ownedTracerProvider = null;
+            }
+            if (ownedExporter != null) {
+                ownedExporter.logUnanswered();
+                ownedExporter = null;
             }
             instance = null;
             initialized = false;

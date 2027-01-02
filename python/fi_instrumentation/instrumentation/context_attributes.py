@@ -82,6 +82,8 @@ class _UsingAttributesContextManager(ContextDecorator):
             return generator_wrapper
 
         if isasyncgenfunction(func):
+            from ._tracers import _first_anext
+
             @wraps(func)
             async def async_generator_wrapper(*args: Any, **kwargs: Any):
                 token = self._attach_context()
@@ -90,7 +92,7 @@ class _UsingAttributesContextManager(ContextDecorator):
                 finally:
                     detach(token)
                 generator = func(*args, **kwargs)
-                operation = generator.__anext__()
+                operation = _first_anext(generator)
                 try:
                     while True:
                         token = attach(generator_context)

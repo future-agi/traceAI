@@ -2,6 +2,7 @@ package ai.traceai.auto;
 
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -31,6 +32,7 @@ class SharedPairRuleSecretTailTest {
         assertTrue(failures.isEmpty(), String.join("\n", failures));
     }
 
+    @ExtendWith(PairRuleOn.class)
     @Test void noSecretTailSurvivesInWireFreeText() {
         List<String> failures = new ArrayList<>();
         TAILS.forEach((text, tail) -> {

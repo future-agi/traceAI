@@ -419,14 +419,13 @@ def test_card_token_does_not_take_the_digits_that_end_an_api_key(body, joiner):
 
 @pytest.mark.parametrize("body", ("abcdefghijklmnopqrs1", "12345678901234567890"))
 @pytest.mark.parametrize("joiner", ("\n", ".", " ", "-", "\t"))
-def test_key_body_before_a_unicode_digit_is_covered_by_the_card_token(body, joiner):
+def test_key_before_a_unicode_digit_is_replaced_whole(body, joiner):
     # Python's word boundary does not hold between an ASCII digit and a Unicode
-    # digit, so the API-key rule matches no key that ends there. The card token
-    # then covers the body's digits and the Unicode digit with the card.
+    # digit, but a key is ASCII, so it ends there. The card token covers the
+    # Unicode digit with the card.
     key = "-".join(("sk", "live", body))  # synthetic
     text = "key " + key + chr(0x663) + joiner + "4111111111111111"  # ARABIC-INDIC DIGIT THREE
-    expected = "key " + "-".join(("sk", "live", body.rstrip("0123456789"))) + "<CREDIT_CARD>"
-    assert redact_pii_in_string(text) == expected
+    assert redact_pii_in_string(text) == "key <API_KEY><CREDIT_CARD>"
 
 
 def test_card_run_adjacent_to_letter_and_non_ascii_digit():
@@ -469,6 +468,47 @@ def test_an_unbroken_digit_group_is_checked_whole(text):
 @pytest.mark.parametrize("phone", ("212-555-0199", "(212) 555-0199", "+1 (212) 555-0199", "2125550199"))
 def test_phone_boundary_keeps_complete_phone_replacement(phone):
     assert redact_pii_in_string("call " + phone + " today") == "call <PHONE_NUMBER> today"
+
+
+@pytest.mark.parametrize("ascii_json", (True, False), ids=("escaped", "as-it-is"))
+@pytest.mark.parametrize("letter", ("é", "ß", "请", "の", "й", "अ", "😀", "，"))
+@pytest.mark.parametrize("value, token", (
+    ("415-555-2671", "<PHONE_NUMBER>"), ("4155552671", "<PHONE_NUMBER>"), ("+44 20 7946 0958", "<PHONE_NUMBER>"),
+    ("123-45-6789", "<SSN>"), ("4111 1111 1111 1111", "<CREDIT_CARD>"), ("10.21.3.44", "<IP_ADDRESS>"),
+    ("ann.lee@example.com", "<EMAIL_ADDRESS>"),
+))
+def test_personal_data_directly_before_a_letter_of_another_script(value, token, letter, ascii_json):
+    text = json.dumps({"t": f"write to {value}{letter} now"}, ensure_ascii=ascii_json)
+    assert json.loads(redact_pii_in_string(text)) == {"t": f"write to {token}{letter} now"}
+    if not ascii_json:
+        text = json.dumps({"t": f"{letter}{value}"}, ensure_ascii=False)
+        assert json.loads(redact_pii_in_string(text)) == {"t": f"{letter}{token}"}
+
+
+@pytest.mark.parametrize("zero", (0xFF10, 0x0660, 0x0966), ids=("full-width", "arabic-indic", "devanagari"))
+def test_numbers_in_the_digits_of_other_scripts(zero):
+    def written(text):
+        return "".join(chr(zero + int(char)) if char.isdecimal() else char for char in text)
+
+    assert redact_pii_in_string(written("call 4155552671 now")) == "call <PHONE_NUMBER> now"
+    assert redact_pii_in_string(written("call 415-555-2671 now")) == "call <PHONE_NUMBER> now"
+    assert redact_pii_in_string(written("id 123-45-6789 now")) == "id <SSN> now"
+    assert redact_pii_in_string(written("pay 4111111111111111 now")) == "pay <CREDIT_CARD> now"
+    # A longer number is not split into a phone number and a rest.
+    assert redact_pii_in_string(written("order 41555526712345 now")) == written("order 41555526712345 now")
+    # Neither is it read as a part of an ASCII number beside it.
+    assert redact_pii_in_string("call 4155552671" + chr(zero + 3)) == "call <PHONE_NUMBER>" + chr(zero + 3)
+
+
+@pytest.mark.parametrize("text", (
+    "Bestellung 2024-10-31, Rechnung 4711-0815, Version 3.12.1, § 823 Abs. 1",
+    "Commande n° 100245 du 31/12/2026, total 1 249,00 €, réf. é2024-55",
+    "订单号20241231，版本3.12.1，共12件，单价1,299元",
+    "注文番号20241231、バージョン3.12.1、2026年12月31日",
+    "ऑर्डर 20241231, संस्करण 3.12.1, 31 दिसंबर 2026",
+))
+def test_ordinary_numbers_beside_letters_of_other_scripts_stay(text):
+    assert redact_pii_in_string(text) == text
 
 
 def test_card_and_phone_in_one_run_are_one_card_token():

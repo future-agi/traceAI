@@ -24,9 +24,10 @@ This example uses a local Weaviate instance with an existing `Documents` collect
 ```python
 import weaviate
 from fi_instrumentation import TraceConfig, register
+from fi_instrumentation.fi_types import ProjectType
 from traceai_weaviate import WeaviateInstrumentor
 
-provider = register(project_name="my-rag-app")
+provider = register(project_type=ProjectType.OBSERVE, project_name="my-rag-app")
 WeaviateInstrumentor().instrument(
     tracer_provider=provider,
     config=TraceConfig(hide_error_details=True),

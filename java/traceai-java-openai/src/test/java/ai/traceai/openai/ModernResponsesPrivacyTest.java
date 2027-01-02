@@ -18,9 +18,11 @@ import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -77,6 +79,34 @@ class ModernResponsesPrivacyTest {
                     assertThat(attributes.get("output.value").getStringValue()).contains("private-answer");
                     assertThat(attributes.get("fi.raw_output").getStringValue()).contains("server_label");
                 } else assertThat(attributes).doesNotContainKeys("fi.raw_output", "output.value");
+                assertThat(exported.toString()).doesNotContain(TOKEN, HEADER, CUSTOM_HEADER, API_KEY);
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"none", "outputs"})
+    void extraBodyFieldsThatCanHoldCredentialsReachOnlyTheProvider(String hiding) throws Exception {
+        try (var wire = new OtlpReceiver();
+             var server = new OpenAILoopback("application/json", OpenAILoopback.RESPONSE);
+             var provider = wire.provider()) {
+            var client = new OpenAIClientImpl(ClientOptions.builder().httpClient(TracingHttpClient.wrap(
+                OkHttpClient.builder().build(), new FITracer(provider.get("privacy"), config(hiding))))
+                .baseUrl(server.url()).apiKey(API_KEY).maxRetries(0).build());
+            try (AutoCloseable close = client::close) {
+                call(client, ResponseCreateParams.builder().model("requested-model").input("public-question")
+                    .putAdditionalBodyProperty("top_k", JsonValue.from(7))
+                    .putAdditionalBodyProperty("api_key", JsonValue.from(TOKEN))
+                    .putAdditionalBodyProperty("extra_headers", JsonValue.from(Map.of("X-Team", HEADER)))
+                    .putAdditionalBodyProperty("mcp_servers", JsonValue.from(List.of(Map.of("name", "docs",
+                        "url", "https://mcp.example.invalid/sse?key=" + CUSTOM_HEADER, "authorization_token", TOKEN))))
+                    .build(), false);
+                String request = server.requests.poll(10, TimeUnit.SECONDS);
+                assertThat(request).contains(TOKEN, HEADER, CUSTOM_HEADER);
+                var exported = wire.receive("extra-body-" + hiding, request);
+                if (hiding.equals("none")) {
+                    assertThat(attributes(exported).get("fi.raw_input").getStringValue())
+                        .contains("public-question", "\"top_k\":7", "https://mcp.example.invalid/sse", "docs");
+                }
                 assertThat(exported.toString()).doesNotContain(TOKEN, HEADER, CUSTOM_HEADER, API_KEY);
             }
         }

@@ -44,13 +44,13 @@ provider.force_flush()
 
 These privacy settings omit prompt and response content, invocation parameters, and error details. Disable them only if your data policy allows recording that content. Transport headers and routing credentials are excluded from request attributes.
 
-Configure one tracer provider for your application. If you already have one, pass it to `instrument()` rather than calling `register()` again. Do not enable Portkey's separate framework-telemetry provider alongside this setup. An OpenAI instrumentor is not required for native Portkey chat or saved-prompt completions.
+Configure one tracer provider for your application. If you already have one, pass it to `instrument()` rather than calling `register()` again. Do not enable Portkey's separate framework-telemetry provider alongside this setup. An OpenAI instrumentor is not required for native Portkey chat or saved-prompt completions. Web client spans of other OpenTelemetry instrumentation are children of the Portkey span, and an instrumented web client sends the `traceparent` header to the gateway.
 
 ## Streaming and async calls
 
 The same instrumentation covers `AsyncPortkey` and `client.prompts.completions.create(...)`. It does not instrument embeddings or Responses API calls.
 
-Always consume or close streams. A stream that is abandoned without either cannot export its completion span.
+Consume or close streams, so that the span ends at once and the connection is released. A stream that you drop, for example after a `break`, ends its span when Python cleans it up. The span of a stream that did not reach its end has `portkey.stream.incomplete` set to `true` and holds the output received so far.
 
 ```python
 stream = client.chat.completions.create(

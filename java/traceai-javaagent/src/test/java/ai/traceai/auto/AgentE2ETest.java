@@ -30,6 +30,8 @@ class AgentE2ETest {
     volatile byte[] payload;
     volatile String type = "application/json", encoding;
     volatile int status = 200;
+    /** The first request is answered with HTTP 503. */
+    volatile boolean busyOnce;
     /** When set, the child JVM runs on these OkHttp, Okio and Kotlin jars instead of the build's OkHttp 3 and Okio 1. */
     volatile List<Path> okHttpRuntime;
     static final String BASIC = "{\"id\":\"mock-id\",\"model\":\"test-model\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Hello world\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}";
@@ -46,6 +48,7 @@ class AgentE2ETest {
         com.sun.net.httpserver.HttpHandler application = exchange -> {
             sentRequest = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8); uploads.incrementAndGet();
             exchange.getRequestHeaders().forEach((name, values) -> receivedHeaders.put(name.toLowerCase(Locale.ROOT), values.get(0)));
+            if (busyOnce && uploads.get() == 1) { exchange.sendResponseHeaders(503, -1); exchange.close(); return; }
             if (redirect && exchange.getRequestURI().getQuery() == null) { exchange.getResponseHeaders().add("Location", "/v1/chat/completions?redirected=1"); exchange.sendResponseHeaders(307, -1); exchange.close(); return; }
             if (authenticate && exchange.getRequestHeaders().getFirst("Authorization") == null) { exchange.getResponseHeaders().add("WWW-Authenticate", "Basic realm=test"); exchange.sendResponseHeaders(401, -1); exchange.close(); return; }
             if (echoRetryCredentials) {
@@ -247,6 +250,10 @@ class AgentE2ETest {
             }
         }
     }
+    @ParameterizedTest @ValueSource(strings = {"", "/tracer/v1/traces"}) void theTracesUrlNamesTheCollector(String path) throws Exception {
+        run("jdk", "basic", Map.of("FI_BASE_URL", "http://127.0.0.1:1", "FI_TRACES_URL", "http://127.0.0.1:" + server.getAddress().getPort() + path), true);
+        assertSpan();
+    }
     @Test void deadCollectorDoesNotAffectApplication() throws Exception { String log = run("jdk", "basic", Map.of("FI_BASE_URL", "http://127.0.0.1:1"), true); assertTrue(spans.isEmpty()); assertEquals(1, log.lines().filter(l -> l.contains("[traceai-auto]")).count(), log); }
     @ParameterizedTest @ValueSource(strings = {"jdk", "okhttp"}) void individualTransportCanBeDisabled(String client) throws Exception { run(client, "basic", Map.of("FI_DISABLED_INSTRUMENTATIONS", client.equals("jdk") ? "java.net.http" : "okhttp"), true); assertTrue(spans.isEmpty()); }
     @Test void disabledWireDoesNotAffectApplication() throws Exception { run("okhttp", "basic", Map.of("FI_DISABLED_INSTRUMENTATIONS", "wire"), true); assertTrue(spans.isEmpty()); }
@@ -287,8 +294,8 @@ class AgentE2ETest {
             assertEquals(safeUrl, WireCore.get(WireCore.get(WireCore.parse(output), "config"), "FI_BASE_URL"));
             if (premain) {
                 Object report = WireCore.parse(debug.lines().filter(line -> line.startsWith("{")).findFirst().orElseThrow());
-                assertEquals(safeUrl, WireCore.get(WireCore.get(report, "config"), "FI_BASE_URL")); // The target carries userinfo, so the startup check refuses it: the report is still printed, scrubbed, with the agent off.
-                assertEquals(false, WireCore.get(report, "active"));
+                assertEquals(safeUrl, WireCore.get(WireCore.get(report, "config"), "FI_BASE_URL")); // The user name and password in front of the host are left out: the agent is on and the report holds neither.
+                assertEquals(true, WireCore.get(report, "active"));
             }
             assertTrue(spans.isEmpty()); assertTrue(collectorPayloads.isEmpty(), "doctor without --check must not export");
         } finally { process.destroyForcibly(); Files.deleteIfExists(stdout); Files.deleteIfExists(stderr); }
@@ -579,6 +586,17 @@ class AgentE2ETest {
     void okHttp4And5ChatCallIsTracedAndTheResponseIsUnchanged(String folder, String okhttp, String okio, String kotlin) throws Exception {
         // run() compares the request the server received and the response body the application read.
         assertTracedWithoutAgentWarning(runOnOkHttp("okhttp_version", folder, okhttp, okio, kotlin));
+    }
+    /** The application's client repeats a call that the server was too busy for: each try is a span with its own start and end. */
+    @ParameterizedTest @ValueSource(strings = {"okhttp_version_again", "okhttp_version_again_async"})
+    void eachTryOfACallThatTheClientRepeatsHasItsOwnTimes(String scenario) throws Exception {
+        busyOnce = true;
+        run("okhttp", scenario, Map.of(), true);
+        assertEquals(2, uploads.get()); assertEquals(2, spans.size(), spans.toString());
+        List<Map<String, Object>> tries = spans.stream().sorted(Comparator.comparingLong(span -> Long.parseLong(String.valueOf(span.get("startTimeUnixNano"))))).toList();
+        assertEquals("503", String.valueOf(attributes(tries.get(0)).get("http.response.status_code")), spans.toString());
+        assertWireSpan(tries.get(1));
+        assertTrue(Long.parseLong(String.valueOf(tries.get(1).get("startTimeUnixNano"))) > Long.parseLong(String.valueOf(tries.get(0).get("endTimeUnixNano"))), "the second try starts after the first has ended: " + tries);
     }
     @ParameterizedTest @org.junit.jupiter.params.provider.CsvSource({OKHTTP_4, OKHTTP_5})
     void okHttp4And5StreamingIsByteForByteUnchanged(String folder, String okhttp, String okio, String kotlin) throws Exception {

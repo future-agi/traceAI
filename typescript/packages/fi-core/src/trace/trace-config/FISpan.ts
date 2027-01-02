@@ -12,9 +12,9 @@ import {
   } from "@opentelemetry/api";
   import { AGENT_ID, AGENT_NAME, AGENT_VIEW, FILL_IDENTITY, SET_CONTEXT_NAME, identitySlots, observedWriter, writer } from "./agentIdentity";
   import { TraceConfig } from "./types";
-  import { mask, maskAttributes, redactValue } from "./maskingRules";
+  import { mask, maskBeforeCatalog, redactValue } from "./maskingRules";
   import { runtimeSpans } from "../../runtime-metadata";
-  import { exportedAgentIdentity, privacyFilter, rememberAuthoredRedactions, rememberMediaAdmission, rememberProjectedAttributeDrops, rememberSpanPrivacyFailure } from "../../export-privacy";
+  import { exportedAgentIdentity, privacyFilter, rememberAuthoredRedactions, rememberMediaAdmission, rememberProjectedAttributeDrops, rememberSpanPrivacyFailure, rememberTextRuleScope } from "../../export-privacy";
   import { type PrivacyHints, providerResponseBinding } from "../../privacy-runtime";
   import { DROPPED_CONTENT_COUNT, LEGACY_DROPPED_COUNT, PROJECTION_METADATA, projectAttributes } from "../../attribute-projection";
   import {
@@ -178,16 +178,20 @@ import {
         ? nativeLimit : attributeCountLimit;
       this.projectedDropped = projectedDropped;
       this.privacy = privacyFilter(config);
+      try { rememberTextRuleScope(span, span.spanContext()); }
+      catch { /* The export filter reads the scope again. */ }
       if (startAttributes?.[ERROR_TYPE] != null) {
         this.hasExplicitErrorType = true;
       }
     }
   
     /**
-     * Returns the value to write for the attribute, or undefined when it must be dropped
+     * Returns the value to write for the attribute, or undefined when it must be dropped. Like every
+     * masking call here, it leaves the keys to the privacy admission that follows: the credential
+     * catalog reads the text as it was written, then the key markers are written.
      */
     private maskAttribute(key: string, value?: AttributeValue): AttributeValue | undefined {
-      const maskedValue = mask({ config: this.config, key, value });
+      const maskedValue = mask({ config: this.config, key, value }, true);
       if (key === ERROR_TYPE && maskedValue != null) {
         this.hasExplicitErrorType = true;
       }
@@ -197,7 +201,7 @@ import {
     /**
      * Event attributes (the recorded exception included) get the value-level redaction span
      * attributes get (see {@link redactValue}): the base64 image cap and PII redaction. It runs
-     * before {@link maskAttributes}, which then applies the key-based content rules to events too.
+     * before {@link maskBeforeCatalog}, which then applies the key-based content rules to events too.
      * Returns the same object when nothing changed.
      */
     private redactEventAttributes(attributes: Attributes | undefined): Attributes | undefined {
@@ -205,7 +209,7 @@ import {
       let changed = false;
       const redacted: Attributes = {};
       for (const [key, value] of Object.entries(attributes)) {
-        const result = value == null ? value : redactValue(this.config, value);
+        const result = value == null ? value : redactValue(this.config, value, true);
         if (result !== value) changed = true;
         redacted[key] = result;
       }
@@ -333,7 +337,7 @@ import {
         try { attributes = this.privacy.admissionAttributes(attributes, responseContext, this.autoDestination ? this.authoredHints : undefined); }
         catch { this.admissionFailed = true; attributes = {}; }
       }
-      const maskedAttributes = maskAttributes({ config: this.config, attributes });
+      const maskedAttributes = maskBeforeCatalog({ config: this.config, attributes });
       if (maskedAttributes[ERROR_TYPE] != null) {
         this.hasExplicitErrorType = true;
       }
@@ -363,7 +367,7 @@ import {
       // Newer SDKs also truncate event/link values. Protect their exact values
       // before admission, while retaining native event names/times and identity.
       let clean = attributes;
-      try { if (attributes) clean = this.privacy.admissionAttributes(maskAttributes({ config: this.config, attributes: this.redactEventAttributes(attributes) ?? {} })); }
+      try { if (attributes) clean = this.privacy.admissionAttributes(maskBeforeCatalog({ config: this.config, attributes: this.redactEventAttributes(attributes) ?? {} }), undefined, undefined, this.span.spanContext()); }
       catch { clean = {}; }
       this.span.addEvent(name, clean, time);
       return this;
@@ -381,11 +385,11 @@ import {
       if (typeof sanitized.message === "string") {
         let message: string | undefined;
         try {
-          const redacted = redactValue(this.config, sanitized.message);
+          const redacted = redactValue(this.config, sanitized.message, true);
           // Already-known secrets must be masked before any native exporter
           // sees this FI-authored write. Late registration still only rechecks
           // the detached auto view; end() does not replay this status.
-          const clean = this.privacy.admissionAttributes({ "status.description": redacted });
+          const clean = this.privacy.admissionAttributes({ "status.description": redacted }, undefined, undefined, this.span.spanContext());
           if (typeof clean["status.description"] === "string") message = clean["status.description"];
         } catch { /* Keep status code, never original detail, on privacy failure. */ }
         this.span.setStatus({ code: sanitized.code, ...(message === undefined ? {} : { message }) });
@@ -481,13 +485,13 @@ import {
       // replace a message that survived verbatim with the message's redacted form.
       const message = raw[EXCEPTION_MESSAGE], stack = redacted[EXCEPTION_STACKTRACE];
       if (typeof message === "string" && message.length > 0 && typeof stack === "string" && stack.includes(message)) {
-        const redactedMessage = redactValue(this.config, message);
+        const redactedMessage = redactValue(this.config, message, true);
         if (typeof redactedMessage === "string" && redactedMessage !== message) {
           redacted[EXCEPTION_STACKTRACE] = stack.split(message).join(redactedMessage);
         }
       }
       // Then the shared masking/PII policy, as for span attributes
-      const attributes = maskAttributes({
+      const attributes = maskBeforeCatalog({
         config: this.config,
         attributes: redacted,
       });

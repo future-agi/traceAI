@@ -2,6 +2,7 @@ package ai.traceai.cohere;
 
 import ai.traceai.FITracer;
 import ai.traceai.SemanticConventions;
+import ai.traceai.privacy.RequestFields;
 import com.cohere.api.core.ObjectMappers;
 import com.cohere.api.resources.v2.types.V2ChatStreamResponse;
 import com.cohere.api.types.ApiMeta;
@@ -15,6 +16,7 @@ import io.opentelemetry.api.trace.Span;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /** Shared, privacy-gated attributes for the additional SDK surfaces. */
 final class CohereAttributes {
@@ -23,6 +25,9 @@ final class CohereAttributes {
     // Never accumulate unbounded output or retain content when capture is disabled.
     private final StringBuilder text = new StringBuilder();
     private boolean truncated;
+    private List<Map<String, Object>> completeToolCalls = List.of();
+    private final Map<Integer, StreamedToolCall> streamedToolCalls = new TreeMap<>();
+    private int toolCallCharacters;
     private boolean failed;
     private static final int MAX_TEXT = 32000;
 
@@ -58,13 +63,13 @@ final class CohereAttributes {
         }
         tracer.setInputMessages(span, messages);
         tracer.setInputValue(span, json.has("messages") ? json.get("messages").toString() : json.path("message").asText());
-        tracer.setRawInput(span, json.toString());
+        tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
     }
 
     void rawInput(Object request) {
         if (tracer.getConfig().isHideInputs()) return;
         JsonNode json = inputJson(request);
-        if (json != null) tracer.setRawInput(span, json.toString());
+        if (json != null) tracer.setRawInput(span, RequestFields.withoutCredentials(json.toString()));
     }
 
     void rawOutput(Object response) {
@@ -78,9 +83,21 @@ final class CohereAttributes {
         JsonNode json = json(response);
         if (json == null) return;
         String result = json.has("text") ? json.get("text").asText() : content(json.path("message").path("content"));
-        tracer.setOutputValue(span, result);
-        tracer.setOutputMessages(span, List.of(FITracer.message("assistant", result)));
+        JsonNode toolCalls = json.has("text") ? json.path("tool_calls") : json.path("message").path("tool_calls");
+        tracer.setOutputMessage(span, FITracer.toolCallMessage("assistant", result, toolCalls(toolCalls)));
         setRawOutputUnlessHidden(json.toString());
+    }
+
+    /** Cohere v2 nests name and arguments under "function"; v1 has name and a "parameters" object. */
+    private static List<Map<String, Object>> toolCalls(JsonNode calls) {
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (JsonNode call : calls) {
+            JsonNode function = call.path("function");
+            result.add(call.has("function")
+                ? FITracer.toolCall(call.path("id").asText(null), function.path("name").asText(null), function.path("arguments").asText(null))
+                : FITracer.toolCall(null, call.path("name").asText(null), call.path("parameters").toString()));
+        }
+        return result;
     }
 
     /** The only raw-output write: a response can echo request content, so any content hide setting skips it. */
@@ -141,6 +158,10 @@ final class CohereAttributes {
             truncated = false;
             append(response.getText());
         }
+        if (captureOutput() && response.getToolCalls().isPresent()) {
+            JsonNode json = json(response);
+            if (json != null) completeToolCalls = toolCalls(json.path("tool_calls"));
+        }
         return finishReason(end.getFinishReason().toString(), null);
     }
 
@@ -149,6 +170,8 @@ final class CohereAttributes {
             .ifPresent(id -> span.setAttribute(SemanticConventions.LLM_RESPONSE_ID, id));
         event.getContentDelta().flatMap(delta -> delta.getDelta()).flatMap(delta -> delta.getMessage())
             .flatMap(message -> message.getContent()).flatMap(content -> content.getText()).ifPresent(this::append);
+        event.getToolCallStart().ifPresent(this::toolCallPart);
+        event.getToolCallDelta().ifPresent(this::toolCallPart);
         if (event.getMessageEnd().isEmpty()) return TracedCohereStream.EventState.CONTINUE;
         var end = event.getMessageEnd().get();
         end.getId().ifPresent(id -> span.setAttribute(SemanticConventions.LLM_RESPONSE_ID, id));
@@ -174,9 +197,33 @@ final class CohereAttributes {
 
     void streamOutput() {
         if (!captureOutput()) return;
-        tracer.setOutputValue(span, text.toString());
-        tracer.setOutputMessages(span, List.of(FITracer.message("assistant", text.toString())));
+        List<Map<String, Object>> calls = new ArrayList<>(completeToolCalls);
+        streamedToolCalls.values().forEach(call -> calls.add(FITracer.toolCall(call.id, call.name, call.arguments.toString())));
+        tracer.setOutputMessage(span, FITracer.toolCallMessage("assistant", text.toString(), calls));
         if (truncated) span.setAttribute("cohere.stream.output_truncated", true);
+    }
+
+    private static final class StreamedToolCall {
+        private String id;
+        private String name;
+        private final StringBuilder arguments = new StringBuilder();
+    }
+
+    /** v2 sends the id and name with the start of a call and its arguments in parts. */
+    private void toolCallPart(Object event) {
+        if (!captureOutput()) return;
+        JsonNode json = json(event);
+        if (json == null) return;
+        JsonNode part = json.path("delta").path("message").path("tool_calls");
+        StreamedToolCall call = streamedToolCalls.computeIfAbsent(json.path("index").asInt(), ignored -> new StreamedToolCall());
+        if (part.hasNonNull("id")) call.id = part.get("id").asText();
+        JsonNode function = part.path("function");
+        if (function.hasNonNull("name")) call.name = function.get("name").asText();
+        String arguments = function.path("arguments").asText("");
+        int fits = Math.min(MAX_TEXT - toolCallCharacters, arguments.length());
+        call.arguments.append(arguments, 0, fits);
+        toolCallCharacters += fits;
+        truncated |= fits < arguments.length();
     }
 
     private void append(String value) {

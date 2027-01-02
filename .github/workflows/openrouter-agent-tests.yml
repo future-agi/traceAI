@@ -42,17 +42,19 @@ jobs:
       - name: Frozen workspace install and build
         working-directory: typescript
         run: |
-          pnpm --filter @traceai/openrouter-agent install --frozen-lockfile --ignore-scripts
-          pnpm --filter @traceai/openrouter-agent run build
+          pnpm --filter @traceai/openrouter-agent... install --frozen-lockfile --ignore-scripts
+          pnpm --filter @traceai/openrouter-agent... run build
       - name: Pack and install a fresh consumer
         working-directory: typescript/packages/traceai_openrouter_agent
         env:
           SDK_VERSION: ${{ matrix.sdk }}
         run: |
           mkdir -p "$RUNNER_TEMP/package" "$RUNNER_TEMP/consumer"
-          npm pack --pack-destination "$RUNNER_TEMP/package"
+          for package in fi-semantic-conventions fi-core traceai_openrouter_agent; do
+            (cd "../$package" && pnpm --config.ignore-scripts=true pack --pack-destination "$RUNNER_TEMP/package")
+          done
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts --no-audit --no-fund \
-            "$RUNNER_TEMP/package/traceai-openrouter-agent-"*.tgz \
+            "$RUNNER_TEMP/package/"*.tgz \
             @openrouter/agent@0.11.0 "@openrouter/sdk@$SDK_VERSION" zod@4.6.7 \
             typescript@5.9.3 @types/node@22.20.5
           cp test/* "$RUNNER_TEMP/consumer/"

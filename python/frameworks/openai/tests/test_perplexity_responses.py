@@ -290,8 +290,8 @@ def test_extra_body_overrides_without_mutating_options():
     assert cast_to is openai.types.responses.Response
     assert params == {
         "model": "new",
-        "input": "new-input",
-        "metadata": {"new": "value"},
+        "input": "old-input",
+        "metadata": {"old": "value"},
         "effort": "low",
     }
     assert base["model"] == "old" and base["temperature"] == 1
@@ -370,23 +370,48 @@ def test_multiple_search_items_keep_distinct_documents():
     }
 
 
-def test_extra_body_override_matches_the_sent_request(wire):
+def test_extra_body_settings_match_the_sent_request(wire):
     payloads = wire()
+    extra = {
+        "model": "overridden-model",
+        "models": ["overridden-model", "fallback-model"],
+        "effort": "high",
+        "preset": "high",
+        "max_steps": 3,
+        "language_preference": "en",
+        "temperature": 0.5,
+    }
+    sent, _ = run_call(response_body(), extra=extra)
+    params = json.loads(attributes(payloads)["gen_ai.request.parameters"])
+    assert {key: params[key] for key in extra} == extra
+    assert {key: sent[0][key] for key in extra} == extra
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_other_extra_body_fields_are_sent_and_not_recorded(wire, async_mode, streaming):
+    payloads = wire()
+    extra = {
+        "effort": "low",
+        "customer": {"email": "extra-customer"},
+        "input": "extra-input",
+        "instructions": "extra-instructions",
+        "metadata": {"note": "extra-metadata"},
+        "safety_identifier": "extra-safety-identifier",
+        "user": "extra-user",
+    }
     sent, _ = run_call(
-        response_body(),
-        extra={
-            "model": "overridden-model",
-            "input": "overridden-input",
-            "effort": "high",
-        },
+        response_body(), async_mode=async_mode, streaming=streaming, extra=extra
     )
+    assert {key: sent[0][key] for key in extra} == extra
+    assert "extra-" not in str(payloads)
     attrs = attributes(payloads)
-    params = json.loads(attrs["gen_ai.request.parameters"])
-    assert params["model"] == sent[0]["model"] == "overridden-model"
-    assert params["effort"] == sent[0]["effort"] == "high"
-    assert attrs["input.value"] == sent[0]["input"] == "overridden-input"
-    assert "private-input" not in str(attrs)
-    assert "input" not in params
+    assert attrs["input.value"] == "private-input"
+    assert json.loads(attrs["gen_ai.request.parameters"]) == {
+        "model": "requested-model",
+        "stream": streaming,
+        "effort": "low",
+    }
 
 
 def test_extension_import_without_new_core_cost_constants(monkeypatch):

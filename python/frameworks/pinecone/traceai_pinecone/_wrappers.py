@@ -30,6 +30,7 @@ from traceai_pinecone._attributes import (
     get_common_attributes,
     safe_json_dumps,
 )
+from traceai_pinecone._errors import set_error_status
 
 logger = logging.getLogger(__name__)
 _ACTIVE = context.create_key("traceai-pinecone-active")
@@ -85,15 +86,8 @@ class BaseWrapper:
         except (TypeError, ValueError):
             return kwargs
 
-    def _suppressed(self, params):
-        return (
-            context.get_value(_SUPPRESS_INSTRUMENTATION_KEY)
-            or context.get_value(_ACTIVE)
-            # Do not claim success for merely scheduling a legacy future.
-            # These SDK-specific future APIs are deliberately outside coverage.
-            or params.get("async_req")
-            or params.get("async_threadpool_executor")
-        )
+    def _suppressed(self):
+        return context.get_value(_SUPPRESS_INSTRUMENTATION_KEY) or context.get_value(_ACTIVE)
 
     def _attributes(self, instance, params):
         # Read stored SDK state without invoking Index's plugin-loading
@@ -146,7 +140,7 @@ class BaseWrapper:
             except BaseException as error:
                 # CancelledError is a BaseException. End the awaited operation,
                 # record one event, and propagate the exact exception unchanged.
-                span.set_status(Status(StatusCode.ERROR, str(error)))
+                set_error_status(span, error)
                 span.record_exception(error)
                 raise
             finally:
@@ -161,11 +155,13 @@ class BaseWrapper:
 
     def __call__(self, wrapped: Callable[..., Any], instance: Any, args: tuple, kwargs: dict) -> Any:
         params = self._parameters(wrapped, args, kwargs)
-        if self._suppressed(params):
+        if self._suppressed():
             return wrapped(*args, **kwargs)
         with self._span(instance, params) as span:
             result = wrapped(*args, **kwargs)
-            self._finish(span, result)
+            # A legacy background call has only started: no result, no status.
+            if not (params.get("async_req") or params.get("async_threadpool_executor")):
+                self._finish(span, result)
             return result
 
 
@@ -180,7 +176,7 @@ class AsyncWrapper:
     ) -> Any:
         operation = self._operation
         params = operation._parameters(wrapped, args, kwargs)
-        if operation._suppressed(params):
+        if operation._suppressed():
             return await wrapped(*args, **kwargs)
         with operation._span(instance, params) as span:
             result = await wrapped(*args, **kwargs)

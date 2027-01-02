@@ -81,7 +81,9 @@ const tracerProvider = register({
 
 ### Async spans and shutdown
 
-`register()` installs the global tracer provider, a Node.js async context manager and W3C trace-context propagation when they are not already configured. Parent spans, session context and tracing suppression then survive `await`; incoming `traceparent` headers can be extracted. Existing application context managers and propagators are preserved.
+`register()` installs the global tracer provider and a Node.js async context manager when you do not already have one. Parent spans, session context and tracing suppression then survive `await`. An existing application context manager is reused.
+
+`register()` installs no propagator, so outgoing requests carry no new header and you can set the format your services use (W3C, B3, Jaeger) before or after it with `propagation.setGlobalPropagator()`. Pass `propagateTraceContext: true` to install W3C trace context for the whole program when it has no propagator yet: instrumented HTTP clients then send `traceparent` to every server they call, and incoming `traceparent` headers are read.
 
 ```typescript
 import { register, ProjectType } from '@traceai/fi-core';
@@ -106,7 +108,9 @@ await provider.forceFlush(); // Deliver queued spans at a serverless invocation 
 await provider.shutdown(); // Call once when the application exits, not after each request.
 ```
 
-For manual `register()` and `FITracerProvider`, omitted `batch` and explicit `batch: false` select the standard OpenTelemetry `SimpleSpanProcessor`, preserving the dev default. Set `batch: true` for bounded `BatchSpanProcessor` queuing. The zero-code auto agent explicitly selects batching for its own export route; application-supplied processors retain their own policy. Both HTTP and gRPC support either policy. Shutdown drains pending spans; it does not disable the global context manager that other providers may still use.
+For manual `register()` and `FITracerProvider`, omitted `batch` and explicit `batch: false` select the standard OpenTelemetry `SimpleSpanProcessor`, preserving the dev default. Set `batch: true` for bounded `BatchSpanProcessor` queuing. The zero-code auto agent explicitly selects batching for its own export route; application-supplied processors retain their own policy. Both HTTP and gRPC support either policy.
+
+Without batching each span is sent when it ends. When more spans end than the 30 parallel requests of the exporter can take, the others wait and are sent next, up to 32 together. Up to 10,000 spans with 64 million characters of text can wait; beyond that, or when the collector does not accept spans, spans are dropped with one warning. For your own OTLP exporter with a `SimpleSpanProcessor` of OpenTelemetry, `withSendQueue(exporter)` does the same. Shutdown drains pending spans; it does not disable the global context manager that other providers may still use.
 
 ### Configure your own processors
 
@@ -130,9 +134,24 @@ const provider = register({
 });
 ```
 
-Install the OpenTelemetry packages you import directly in your application. With explicit `spanProcessors`, `batch`, `endpoint`, `headers` and `transport` do not configure those processors; configure each exporter and processor yourself.
+Install the OpenTelemetry packages you import directly in your application. Your application and this package must load the same copy of `@opentelemetry/api`, or your own spans are not recorded: with npm ask for `^1.9.0`, not for 1.10, because the OpenTelemetry SDK packages accept only versions below 1.10. With explicit `spanProcessors`, `batch`, `endpoint`, `headers` and `transport` do not configure those processors; configure each exporter and processor yourself.
 
-The existing `provider.addSpanProcessor(processor)` entry point remains supported. Its first call replaces the implicit Future AGI processor, and later calls append. If you supplied `spanProcessors` at construction, calls only append. Already-queued spans in a replaced processor are still flushed and shut down with the provider. Prefer constructor configuration before creating spans.
+The existing `provider.addSpanProcessor(processor)` entry point remains supported. Its first call replaces the implicit Future AGI processor, and later calls append. One line on the console says so. To send every span both to Future AGI and to your processor, pass `keepDefaultProcessor: true` to `register()`; pass `false` to replace it without the line. If you supplied `spanProcessors` at construction, calls only append. Already-queued spans in a replaced processor are still flushed and shut down with the provider. Prefer constructor configuration before creating spans.
+
+### Sample by contact or session
+
+These classes keep a fixed share of your contacts, always the same ones, with all their traces. The contact is `session.id` by default; `contactAttribute` names another one.
+
+| Class | What it does |
+| --- | --- |
+| `ContactFilteringSpanProcessor` | Sends the sampled contacts to one exporter, and the error spans of all others (`keepErrors: false` turns that off). Other exporters still get everything. |
+| `SampleBucketSpanProcessor` | Writes `fi.sample.bucket` (0 to 9999) on each span, for a rule in your collector |
+| `parentBasedContactSampler()` | Samples at the start of a trace, for all exporters |
+| `ContactSampler` | The same without the parent-based wrapper |
+
+Set the contact when the root span starts, or earlier with `setSession()`. A span without a contact follows its local parent, and uses its trace ID only when it has none.
+
+**Difference from Python:** a `ContactSampler` that is set as the sampler directly follows the local parent in TypeScript, so a trace is kept or dropped as a whole. In Python it decides each span on its own; use `parent_based_contact_sampler` there.
 
 ### Use an existing OpenTelemetry SDK
 
@@ -254,6 +273,8 @@ The evaluation system provides comprehensive AI model assessment capabilities:
 ### Environment Variables
 
 - `FI_BASE_URL`: Base URL for the TraceAI collector
+- `FI_GRPC_URL`: gRPC collector address for `Transport.GRPC`. Set it when `FI_BASE_URL` or `FI_TRACES_URL` names a host other than `api.futureagi.com`; without it a warning is printed and no spans are sent over gRPC
+- `FI_TRACES_URL`: Trace collector address when it differs from `FI_BASE_URL`, as on self-hosted Docker installs. Wins over `FI_BASE_URL`. A base URL, or the full address of the collector ending in `/v1/traces` or `/tracer/v1/traces`; traces go to `/tracer/v1/traces` in each case
 - `FI_API_KEY` / `FI_SECRET_KEY` are sent only to the Future AGI endpoint: a `futureagi.com` host, or the endpoint `FI_BASE_URL` (or the default) selects, including a self-hosted one. For any other `endpoint`, pass the headers it needs in `headers`; they are sent exactly as given. `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_HEADERS` apply to exporters for other collectors, not to the Future AGI endpoint.
 - An exporter's target is its `endpoint` or the standard OTLP `url`; passing both is an error unless they name the same host and port. Whether a target is Future AGI is decided on the host the exporter dials. The custom eval checks (`evalTags`, `checkCustomEvalConfigExists`, `checkCustomEvalTemplateExists`) also send the keys only to a Future AGI base, and check the base `FI_BASE_URL` (or the default) selects when you pass any other endpoint.
 - Self-hosted collector without `FI_BASE_URL`: `register({ endpoint })` sends no authentication, because the endpoint is not known to be Future AGI. Set `FI_BASE_URL` to the deployment's base URL to send the FI keys there, or pass the headers it needs in `headers`.
@@ -475,8 +496,9 @@ or a guarantee about every exporter/provider path.
 
 The internal scan-admission limit is **1,048,576 UTF-16 units per string value**,
 independent of the caller's image cap. Above it, the complete value is replaced
-with `[image-redacted]`, including oversized JSON; no truncated prefix is passed
-through. Admitted work retains the **32 credits per original owning-scope unit**
+with `[image-redacted]`, including oversized text and JSON; no truncated prefix is
+passed through. The first image and the first other value over the limit each log
+a warning with the size. Admitted work retains the **32 credits per original owning-scope unit**
 budget. Raw JSON outer string tokens have independent budgets; their descendants
 share that budget. Repeated candidate scans are charged before work, and work
 exhaustion selects the whole owning-scope fallback. Run suffixes are cached and
@@ -507,7 +529,8 @@ stronger controls. Event attributes, including recorded exception events,
 receive the value passes and then the same key-based content rules as span
 attributes (`maskAttributes`). Calls that bypass `FITracer` / `FISpan` are
 outside this wrapper's coverage. PII is disabled by default; enabling it also
-processes string-array values. The cap does not make a claim that every possible
+processes string-array values and session, user and conversation identifiers: an
+email address used as `user.id` is exported as `<EMAIL_ADDRESS>`. The cap does not make a claim that every possible
 PII pattern, exporter or provider path is covered.
 
 ## Export privacy and application identity
@@ -524,35 +547,14 @@ and `spanProcessors` selects an explicit SDK policy. Manual SDK owners
 must await `provider.forceFlush()` or `provider.shutdown()` before explicitly
 terminating the process; the auto agent manages its own bounded exit/signal drain.
 
-**Credential pairs in text.** Every exported string and every object key goes through the
-shared credential pair rule, after registered secrets and the catalog's value shapes. When a
-credential name is followed by `=`, `:` or `%3D`, its value is replaced with `<redacted>` (written
-bare, as in `password=<redacted>`) up to the end of the value: the next pair (`, name=`, `; name:`
-or ` name=`), the end of the line for `Cookie`, `Set-Cookie`, `Authorization` and
-`Proxy-Authorization`, or the end of the text. A credential name is a name the catalog's patterns
-match, or one whose whole name or segment is a vocabulary word: `pwd`, `pass`, `passphrase`,
-`passwd`, `passcode` or `pin` (`dbPass`, `user-pin`, `X-Pin`); this holds at every site, including
-headers, query, fragment and URL path pairs, JSON and object keys and attribute keys. The rule
-reads `name=value`, `name: value`, quoted names (`"name": value`, `'name'=value`, `\"name\"` and
-`&quot;name&quot;`), command-line flags (`--name value`, `-name value`, `-Dname=value`) and bracket
-names (`user[password]=` and its percent-encoded form). After a quoted name, a quoted string value
-ends at its closing quote, and a number, `true`, `false` or `null` ends before `,`, `}`, `]` or the
-end of the text; any other value runs to the end of the value. A name the rule cannot read in full
-is treated as a credential name and its value is replaced: a name longer than its 128-character
-window, a name after more than 8 `?` marks, or a name separated from its `=` or `:` by anything but
-up to 8 plain spaces (a tab, a line break, an encoded space such as `%20`, or a JSON escape such as
-`\t`).
-
-In URLs, a credential-named pair is replaced in the query, after the `#`, after a second `?` and in
-a path segment (`/password=…/`, `;password=…`, `%3D`). In a whole URL value the pair rule then reads
-the URL text and skips only the spans the catalog already replaced; in free text a URL is text like
-any other. URL and data URI tokens end at the shared whitespace set (U+0085 and U+001C–U+001F are
-whitespace, U+FEFF is not), and in free text a data URI's continuation line belongs to it only when
-its `=` characters are trailing base64 padding. Object keys equal after scrubbing collapse to the
-first key, in its place, with the value `<redacted>`. A path, key or pair name of more than 32
-components (`limits.max_depth`) is not read: the whole exported value becomes `<redacted>`. These
-behaviours are the shared fixtures in `spec/auto-instrumentation/privacy-fixtures.json`, which this
-package's tests run in full with no SDK-specific expectation.
+In URLs, the value of a credential-named pair is replaced with `<redacted>` in the query, after the
+`#`, after a second `?` and, behind `http://` or `https://`, in a path segment (`/password=…/`,
+`;password=…`, `%3D`). The marker for a known key, `<API_KEY>`, is written last. In free text, a line
+after a base64 data URI that begins with a name and `=` or `:` is not a part of the data URI. The word
+behind a name such as `Token:` or `password:` is replaced in free text, also in a sentence.
+Object keys equal after scrubbing collapse to the first key, in its place, with the value
+`<redacted>`. A path or key of more than 32 components (`limits.max_depth`) is not read: the whole
+exported value becomes `<redacted>`.
 
 When an applicable `FI_HIDE_*` / `traceConfig` policy replaces a value or JSON
 member with `__REDACTED__`, that fixed marker takes precedence over catalog media
@@ -599,9 +601,13 @@ plus the resumed and forked-from session ids `claude_agent.resume_session_id`,
 as application spans that `@traceai/auto` forwards, keep the credential name rule
 for these keys, so a session-named value on them is exported as `<redacted>`.
 Their values are still never registered as secrets, so an FI span with the same
-session id keeps it. On FI tracer spans the session id also appears as
-`gen_ai.conversation.id`, and on other spans a `gen_ai.conversation.id` equal to
-the span's `session.id` is exported as that `session.id` is.
+session id keeps it. A `gen_ai.conversation.id` keeps its value on every span, also
+when it is equal to the span's `session.id`; a credential in it is replaced.
+
+`setSession`, `setUser`, `setMetadata` and `setTags` fill the attributes of the spans
+that `FITracer` and the traceAI instrumentors start. A span that another library
+starts on the same provider stays as that library made it, for every processor and
+exporter.
 
 Resource detection is minimal by default: the provider adds the Node.js runtime
 name and version (`process.runtime.*`) and nothing that identifies the machine,

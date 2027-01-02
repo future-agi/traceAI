@@ -340,8 +340,8 @@ class AgentTraceBuilder {
         asString(code.executionOutput) ?? error,
       );
       if (error) {
-        // The error text stays in output.value, where the hide settings apply.
-        span.setStatus({ code: SpanStatusCode.ERROR });
+        // fi-core leaves the text out with `hideErrorDetails`, which the hide settings turn on.
+        span.setStatus({ code: SpanStatusCode.ERROR, message: error });
         span.setAttribute("error.type", "CodeInterpreterExecutionError");
       } else span.setStatus({ code: SpanStatusCode.OK });
       span.end();
@@ -390,10 +390,11 @@ class AgentTraceBuilder {
     const span = this.start("agent_failure", {
       [SemanticConventions.FI_SPAN_KIND]: FISpanKind.CHAIN,
     });
-    // The reason text stays in output.value, where the hide settings apply.
-    setSpanAttribute(span, SemanticConventions.OUTPUT_VALUE, asString(failure.failureReason));
-    span.setStatus({ code: SpanStatusCode.ERROR });
-    span.setAttribute("error.type", failureType(failure.failureCode));
+    const reason = asString(failure.failureReason), type = failureType(failure.failureCode);
+    setSpanAttribute(span, SemanticConventions.OUTPUT_VALUE, reason);
+    // fi-core leaves the text out with `hideErrorDetails`, which the hide settings turn on.
+    span.setStatus({ code: SpanStatusCode.ERROR, message: reason ?? type });
+    span.setAttribute("error.type", type);
     span.end();
   }
 

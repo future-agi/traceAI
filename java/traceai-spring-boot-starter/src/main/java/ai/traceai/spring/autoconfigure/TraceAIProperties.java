@@ -15,7 +15,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *   hide-inputs: false
  *   hide-outputs: false
  *   allow-insecure-http: false
- *   fail-on-refused-transport: true
+ *   fail-on-refused-transport: false
+ *   use-application-opentelemetry: false
  * </pre>
  */
 @ConfigurationProperties(prefix = "traceai")
@@ -32,17 +33,23 @@ public class TraceAIProperties {
     private String baseUrl;
 
     /**
-     * Allow plaintext http:// export to a host that is neither literal loopback nor a Future AGI host. The explicit form of
-     * FI_ALLOW_INSECURE_HTTP=1: it never applies to a Future AGI host, and a plaintext send is never proxied.
+     * Says that plaintext http:// export to a self-hosted collector is intended. The explicit form of
+     * FI_ALLOW_INSECURE_HTTP=1: it leaves out the warning. Future AGI hosts are always sent to over https.
      */
     private boolean allowInsecureHttp = false;
 
     /**
-     * What a refused key transport (a target or ambient OTLP headers that may not receive the keys) does while the context starts:
-     * true (the default) fails the startup with a value-free error, false logs one value-free warning and disables export. Either way
+     * What a refused key transport (a target that may not receive the keys) does while the context starts:
+     * false (the default) logs one value-free warning and disables export, true fails the startup with a value-free error. Either way
      * nothing is sent to a refused target.
      */
-    private boolean failOnRefusedTransport = true;
+    private boolean failOnRefusedTransport = false;
+
+    /**
+     * Whether traces, with prompts and answers, go to the application's own OpenTelemetry when the base URL and the API key
+     * are not both set. Off by default: then nothing is sent.
+     */
+    private boolean useApplicationOpentelemetry = false;
 
     /**
      * The API key for authentication.
@@ -67,23 +74,27 @@ public class TraceAIProperties {
 
     /**
      * Whether to hide input values in traces.
+     * If not set, FI_HIDE_INPUTS decides.
      */
-    private boolean hideInputs = false;
+    Boolean hideInputs;
 
     /**
      * Whether to hide output values in traces.
+     * If not set, FI_HIDE_OUTPUTS decides.
      */
-    private boolean hideOutputs = false;
+    Boolean hideOutputs;
 
     /**
      * Whether to hide input messages in traces.
+     * If not set, FI_HIDE_INPUT_MESSAGES decides.
      */
-    private boolean hideInputMessages = false;
+    Boolean hideInputMessages;
 
     /**
      * Whether to hide output messages in traces.
+     * If not set, FI_HIDE_OUTPUT_MESSAGES decides.
      */
-    private boolean hideOutputMessages = false;
+    Boolean hideOutputMessages;
 
     /**
      * Enable console span exporter for debugging.
@@ -151,7 +162,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideInputs() {
-        return hideInputs;
+        return Boolean.TRUE.equals(hideInputs);
     }
 
     public void setHideInputs(boolean hideInputs) {
@@ -159,7 +170,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideOutputs() {
-        return hideOutputs;
+        return Boolean.TRUE.equals(hideOutputs);
     }
 
     public void setHideOutputs(boolean hideOutputs) {
@@ -167,7 +178,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideInputMessages() {
-        return hideInputMessages;
+        return Boolean.TRUE.equals(hideInputMessages);
     }
 
     public void setHideInputMessages(boolean hideInputMessages) {
@@ -175,7 +186,7 @@ public class TraceAIProperties {
     }
 
     public boolean isHideOutputMessages() {
-        return hideOutputMessages;
+        return Boolean.TRUE.equals(hideOutputMessages);
     }
 
     public void setHideOutputMessages(boolean hideOutputMessages) {
@@ -210,4 +221,6 @@ public class TraceAIProperties {
     public void setAllowInsecureHttp(boolean allowInsecureHttp) { this.allowInsecureHttp = allowInsecureHttp; }
     public boolean isFailOnRefusedTransport() { return failOnRefusedTransport; }
     public void setFailOnRefusedTransport(boolean failOnRefusedTransport) { this.failOnRefusedTransport = failOnRefusedTransport; }
+    public boolean isUseApplicationOpentelemetry() { return useApplicationOpentelemetry; }
+    public void setUseApplicationOpentelemetry(boolean useApplicationOpentelemetry) { this.useApplicationOpentelemetry = useApplicationOpentelemetry; }
 }

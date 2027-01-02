@@ -71,7 +71,7 @@ class _WithTracer(ABC):
         # ensure that the most important "attributes" are added last and are not
         # dropped.
         try:
-            span = self._tracer.start_span(name=span_name, attributes=dict(extra_attributes))
+            span = self._tracer.start_span(name=span_name, attributes=_readable_attributes(extra_attributes))
         except Exception:
             logger.exception("Failed to start span")
             span = INVALID_SPAN
@@ -83,9 +83,31 @@ class _WithTracer(ABC):
         ) as span:
             yield _WithSpan(
                 span=span,
-                context_attributes=dict(context_attributes),
-                extra_attributes=dict(attributes),
+                context_attributes=_readable_attributes(context_attributes),
+                extra_attributes=_readable_attributes(attributes),
             )
+
+
+def _readable_attributes(attributes: Iterable[Tuple[str, AttributeValue]]) -> Dict[str, AttributeValue]:
+    """The attributes up to the first that cannot be read. Tracing never makes the application's call fail."""
+    result: Dict[str, AttributeValue] = {}
+    try:
+        for key, value in attributes:
+            result[key] = value
+    except Exception as error:
+        logger.warning("Could not record a part of the request (%s)", type(error).__name__)
+    return result
+
+
+def _finish_failed_request(span: _WithSpan, error: BaseException, request_parameters: Mapping[str, Any]) -> None:
+    """End the span of a request that failed or was cancelled before its answer."""
+    span.record_exception(error)
+    # Set again at the end: a long request pushes the first attributes out of the span.
+    model = request_parameters.get("model")
+    span.finish_tracing(
+        status=trace_api.Status(trace_api.StatusCode.ERROR, f"{type(error).__name__}: {error}"),
+        attributes={SpanAttributes.GEN_AI_REQUEST_MODEL: model} if model else None,
+    )
 
 
 def _parse_args(
@@ -150,13 +172,8 @@ class _SyncGenerateContent(_WithTracer):
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
+            except BaseException as exception:
+                _finish_failed_request(span, exception, request_parameters)
                 raise
             try:
                 _finish_tracing(
@@ -211,13 +228,8 @@ class _SyncGenerateContentStream(_WithTracer):
         ) as span:
             try:
                 response = wrapped(*args, **kwargs)
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
+            except BaseException as exception:
+                _finish_failed_request(span, exception, request_parameters)
                 raise
             try:
                 return _Stream(
@@ -270,13 +282,8 @@ class _AsyncGenerateContentWrapper(_WithTracer):
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
+            except BaseException as exception:
+                _finish_failed_request(span, exception, request_parameters)
                 raise
             try:
                 _finish_tracing(
@@ -331,13 +338,8 @@ class _AsyncGenerateContentStream(_WithTracer):
         ) as span:
             try:
                 response = await wrapped(*args, **kwargs)
-            except Exception as exception:
-                span.record_exception(exception)
-                status = trace_api.Status(
-                    status_code=trace_api.StatusCode.ERROR,
-                    description=f"{type(exception).__name__}: {exception}",
-                )
-                span.finish_tracing(status=status)
+            except BaseException as exception:
+                _finish_failed_request(span, exception, request_parameters)
                 raise
             try:
                 return _Stream(

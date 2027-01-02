@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { maskConfig, resolveConfig } from "../src/config";
+import { destinationProblemForConfig, maskConfig, resolveConfig } from "../src/config";
 import {
   createOmegaOtlpSpanExporter,
   omegaAuthHeaders,
@@ -229,6 +229,44 @@ describe("Omega OTLP destination preset", () => {
       if (prevSecretKey === undefined) delete process.env.FI_SECRET_KEY;
       else process.env.FI_SECRET_KEY = prevSecretKey;
     }
+  });
+
+  test.each([
+    ["TRACEAI_DESTINATION", { TRACEAI_DESTINATION: "staging" }, ""], ["FI_DESTINATION", { FI_DESTINATION: "eu" }, ""],
+    ["the config file", {}, 'destination = "eu"\n'],
+  ])("an unknown destination in %s gives one warning and the normal export", async (_name, variables, toml) => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const dir = mkdtempSync(join(tmpdir(), "traceai-destination-"));
+    const env = { ...process.env };
+    writeFileSync(join(dir, "futureagi.toml"), toml);
+    Object.assign(process.env, { FI_API_KEY: "fi-api-present", FI_SECRET_KEY: "fi-secret-present", FI_BASE_URL: baseUrl, FI_CONFIG_FILE: join(dir, "futureagi.toml"), ...variables });
+    try {
+      const auto = await import("../src/index");
+      const provider = auto.init({ wireCapture: false, disabledInstrumentations: ["wire"] });
+      provider!.getTracer("destination-test").startSpan("probe").end();
+      await auto.forceFlush();
+      expect(auto.report().config.destination).toBe("futureagi");
+      await auto.shutdown();
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.url).toBe("/tracer/v1/traces");
+      const lines = warn.mock.calls.map(String);
+      expect(lines.filter(line => line.includes("destination"))).toEqual([expect.stringContaining("Traces go to Future AGI")]);
+    } finally {
+      warn.mockRestore();
+      for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
+      Object.assign(process.env, env);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["OMEGA_OTLP_ENDPOINT", {}, { TRACEAI_DESTINATION: "omgea", OMEGA_OTLP_ENDPOINT: "https://omega.example" }],
+    ["OMEGA_OTLP_TRACES_ENDPOINT", {}, { FI_DESTINATION: "omgea", OMEGA_OTLP_TRACES_ENDPOINT: "https://omega.example" }],
+    ["omegaEndpoint in code", { omegaEndpoint: "https://omega.example" }, { FI_DESTINATION: "omgea" }],
+    ["the destination itself in code", { destination: "omgea" as any }, {}],
+  ])("an unknown destination together with %s sends nothing to Future AGI", (_name, options, env) => {
+    const config = resolveConfig(options, { FI_API_KEY: "fi-api-present", FI_SECRET_KEY: "fi-secret-present", ...env });
+    expect(destinationProblemForConfig(config)).toMatch(/^Unsupported destination/);
   });
 
   test("fails open without activating or falling back to Future AGI when Omega endpoint is insecure or token is missing", async () => {

@@ -16,6 +16,7 @@ import io.pinecone.proto.UpsertResponse;
 import io.pinecone.unsigned_indices_model.QueryResponseWithUnsignedIndices;
 import io.pinecone.unsigned_indices_model.VectorWithUnsignedIndices;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,10 @@ import java.util.function.Supplier;
 /**
  * Traces synchronous Pinecone query, upsert, delete-by-ID and fetch operations.
  * Requests and native responses are passed through without copying their contents.
- * Spans contain operation metadata and counts, not filters, IDs or vector contents.
+ * Spans contain operation metadata, counts and, unless inputs are hidden, the metadata filter
+ * given as a map. They contain no IDs or vector contents.
+ * {@code query} without response flags, {@code upsert}, {@code deleteByIds} and {@code fetch} throw a
+ * {@link RuntimeException} with the SDK's exception as its cause. The other methods throw the SDK's exception.
  * Operations performed through {@link #unwrap()} are not instrumented by this wrapper.
  */
 public class TracedPineconeIndex {
@@ -61,7 +65,7 @@ public class TracedPineconeIndex {
      * @return the unchanged native query response
      */
     public QueryResponseWithUnsignedIndices query(List<Float> queryVector, int topK) {
-        return query(queryVector, topK, null, null, true, true);
+        return query(queryVector, topK, null, null);
     }
 
     /**
@@ -69,22 +73,22 @@ public class TracedPineconeIndex {
      * @param queryVector the query vector
      * @param topK the number of results
      * @param namespace the namespace, or null for the default
-     * @param filter a JSON-compatible metadata filter, or null
+     * @param filter a metadata filter, or null
      * @return the unchanged native query response
      */
     public QueryResponseWithUnsignedIndices query(
             List<Float> queryVector, int topK, String namespace, Map<String, Object> filter) {
-        return query(queryVector, topK, namespace, filter, true, true);
+        return orFail("Pinecone query failed", () -> query(queryVector, topK, namespace, filter, true, true));
     }
 
     /**
-     * Queries with explicit response flags and a recursively converted JSON filter.
-     * Nested maps require string keys; supported values are maps, lists, strings,
-     * finite numbers, booleans and null. Other values are rejected, never stringified.
+     * Queries with explicit response flags and a recursively converted filter.
+     * Maps with string keys, collections, strings, finite numbers, booleans and null keep their type;
+     * any other value, such as an enum, a date or a UUID, is sent as its text.
      * @param queryVector the query vector
      * @param topK the number of results
      * @param namespace the namespace, or null for the default
-     * @param filter a JSON-compatible metadata filter, or null
+     * @param filter a metadata filter, or null
      * @param includeValues whether to return vector values
      * @param includeMetadata whether to return vector metadata
      * @return the unchanged native query response
@@ -93,7 +97,7 @@ public class TracedPineconeIndex {
             List<Float> queryVector, int topK, String namespace, Map<String, Object> filter,
             boolean includeValues, boolean includeMetadata) {
         return queryWithFilter(topK, queryVector, null, null, null, namespace,
-                () -> filter == null ? null : buildFilterStruct(filter), includeValues, includeMetadata);
+                () -> recordAndConvert(filter), includeValues, includeMetadata);
     }
 
     /**
@@ -148,7 +152,7 @@ public class TracedPineconeIndex {
      * @return the number of submitted vectors
      */
     public int upsert(List<VectorWithUnsignedIndices> vectors, String namespace) {
-        upsertResponse(vectors, namespace);
+        orFail("Pinecone upsert failed", () -> upsertResponse(vectors, namespace));
         return vectors == null ? 0 : vectors.size();
     }
 
@@ -162,13 +166,12 @@ public class TracedPineconeIndex {
             if (vectors != null) {
                 span.setAttribute(SemanticConventions.DB_VECTOR_UPSERT_COUNT, (long) vectors.size());
             }
-            UpsertResponse response = index.upsert(vectors, namespace);
             if (vectors != null && !vectors.isEmpty() && vectors.get(0) != null
                     && vectors.get(0).getValuesList() != null) {
                 span.setAttribute(SemanticConventions.EMBEDDING_DIMENSIONS,
                         (long) vectors.get(0).getValuesList().size());
             }
-            return response;
+            return index.upsert(vectors, namespace);
         });
     }
 
@@ -178,7 +181,7 @@ public class TracedPineconeIndex {
      * @param namespace the namespace
      */
     public void deleteByIds(List<String> ids, String namespace) {
-        deleteByIdsResponse(ids, namespace);
+        orFail("Pinecone delete failed", () -> deleteByIdsResponse(ids, namespace));
     }
 
     /**
@@ -206,7 +209,7 @@ public class TracedPineconeIndex {
     @Deprecated
     public Map<String, Object> fetch(List<String> ids, String namespace) {
         Map<String, Object> result = new HashMap<>();
-        result.put("response", fetchResponse(ids, namespace));
+        result.put("response", orFail("Pinecone fetch failed", () -> fetchResponse(ids, namespace)));
         return result;
     }
 
@@ -246,6 +249,25 @@ public class TracedPineconeIndex {
         });
     }
 
+    /** The error these methods have always thrown. The span keeps the SDK's exception. */
+    private static <T> T orFail(String message, Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (Exception e) {
+            throw new RuntimeException(message, e);
+        }
+    }
+
+    private Struct recordAndConvert(Map<String, Object> filter) {
+        if (filter == null) {
+            return null;
+        }
+        if (!tracer.getConfig().isHideInputs()) {
+            tracer.setAttribute(Span.current(), "pinecone.filter", tracer.toJson(filter));
+        }
+        return buildFilterStruct(filter);
+    }
+
     private static Struct buildFilterStruct(Map<?, ?> filter) {
         Struct.Builder builder = Struct.newBuilder();
         for (Map.Entry<?, ?> entry : filter.entrySet()) {
@@ -271,15 +293,15 @@ public class TracedPineconeIndex {
             return builder.setNumberValue(number).build();
         } else if (obj instanceof Boolean) {
             return builder.setBoolValue((Boolean) obj).build();
-        } else if (obj instanceof Map) {
+        } else if (obj instanceof Map && ((Map<?, ?>) obj).keySet().stream().allMatch(String.class::isInstance)) {
             return builder.setStructValue(buildFilterStruct((Map<?, ?>) obj)).build();
-        } else if (obj instanceof List) {
+        } else if (obj instanceof Collection) {
             ListValue.Builder list = ListValue.newBuilder();
-            for (Object value : (List<?>) obj) {
+            for (Object value : (Collection<?>) obj) {
                 list.addValues(toValue(value));
             }
             return builder.setListValue(list).build();
         }
-        throw new IllegalArgumentException("Pinecone filters require JSON-compatible values");
+        return builder.setStringValue(obj.toString()).build();
     }
 }

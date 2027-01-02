@@ -162,7 +162,7 @@ test('release metadata updates both adapter and bundled native plugin versions',
 });
 
 
-test('2026 host updates retain registration; unknown major versions remain explicit failures', async t => {
+test('later calendar versions retain registration; versions before the diagnostics contract are explicit failures', async t => {
   const home=await fs.mkdtemp(join(tmpdir(),'fi-openclaw-version-'));
   t.after(()=>fs.rm(home,{recursive:true,force:true}));
   const host=join(home,'.openclaw'); await fs.mkdir(host,{mode:0o700});
@@ -176,12 +176,14 @@ test('2026 host updates retain registration; unknown major versions remain expli
   }}));
   const ctx={config,scope:'user'};
   await adapter.install(ctx);
-  for (version of ['2026.10.6','2026.11.5']) {
+  for (version of ['2026.10.6','2026.11.5','2026.12.24','2027.1.0','2027.1.15','2027.9.1','2030.12.31']) {
     assert.equal((await adapter.detect(ctx)).supported,true);
     assert.equal((await adapter.inspect(ctx)).registered,true);
   }
-  for (version of ['2027.1.1','2026.9.30','2026.10.4']) {
-    assert.equal((await adapter.detect(ctx)).supported,false);
+  for (version of ['2025.12.31','2026.9.30','2026.10.4']) {
+    const detected=await adapter.detect(ctx);
+    assert.equal(detected.supported,false);
+    assert.match(adapter.setupErrors[detected.reason],/2026\.10\.5 or later/);
     assert.equal((await adapter.inspect(ctx)).registered,false);
   }
 });

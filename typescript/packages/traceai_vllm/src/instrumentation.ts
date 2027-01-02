@@ -359,8 +359,10 @@ export class VLLMInstrumentation extends InstrumentationBase {
                       safelyJSONStringify(parameters) ?? "",
                     ...(chat
                       ? {
-                          ...getChatInputMessagesAttributes(
-                            body as ChatCompletionRequest,
+                          ...readAttributes(() =>
+                            getChatInputMessagesAttributes(
+                              body as ChatCompletionRequest,
+                            ),
                           ),
                           ...getToolsJSONSchema(body as ChatCompletionRequest),
                         }
@@ -408,7 +410,7 @@ export class VLLMInstrumentation extends InstrumentationBase {
                 [SemanticConventions.GEN_AI_RESPONSE_ID]: response.id,
                 [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]:
                   safelyJSONStringify(
-                    response.choices.map((c) => c.finish_reason),
+                    response.choices.map((c) => c?.finish_reason),
                   ) ?? "[]",
                 ...getUsageAttributes(response),
                 ...(!hideOutputPayload
@@ -419,7 +421,11 @@ export class VLLMInstrumentation extends InstrumentationBase {
                       [SemanticConventions.OUTPUT_MIME_TYPE]: chat
                         ? MimeType.JSON
                         : MimeType.TEXT,
-                      ...(chat ? getChatOutputMessagesAttributes(response) : {}),
+                      ...(chat
+                        ? readAttributes(() =>
+                            getChatOutputMessagesAttributes(response),
+                          )
+                        : {}),
                       [SemanticConventions.RAW_OUTPUT]:
                         safelyJSONStringify(response) ?? "",
                     }
@@ -437,6 +443,16 @@ export class VLLMInstrumentation extends InstrumentationBase {
             ),
         );
       };
+  }
+}
+
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/vllm: could not record part of a call", error);
+    return {};
   }
 }
 

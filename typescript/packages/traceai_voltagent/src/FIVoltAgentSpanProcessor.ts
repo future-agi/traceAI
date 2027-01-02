@@ -8,7 +8,7 @@ import {
   type SpanExporter,
   type SpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
-import { rememberFITracerSpan, type TraceConfigOptions } from "@traceai/fi-core";
+import { rememberFITracerSpan, withSendQueue, type TraceConfigOptions } from "@traceai/fi-core";
 import { providerForAgentModel } from "./agentModels";
 import { FIAttributes, VoltAgentAttributes as VA } from "./attributes";
 import {
@@ -347,9 +347,9 @@ function delegateFromProvider(provider: TracerProviderLike, options: FIVoltAgent
   warnIfGlobalProvider(provider);
   const resource = internals._resource ?? internals._config?.resource;
 
-  // register() attaches a SimpleSpanProcessor (one OTLP request per span; the OTLP exporter
-  // rejects requests beyond 30 in flight, so a burst drops spans), and register({ batch: true })
-  // does not replace it on SDK 2.x. Batch through the provider's own exporter instead.
+  // register() attaches a SimpleSpanProcessor (one OTLP request per span), and
+  // register({ batch: true }) does not replace it on SDK 2.x. Batch through the provider's
+  // own exporter instead.
   const exporters = (active._spanProcessors ?? [])
     .map((processor) => (processor as { _exporter?: SpanExporter })._exporter)
     .filter((exporter): exporter is SpanExporter => !!exporter && typeof exporter.export === "function");
@@ -390,7 +390,7 @@ class SharedExporter implements SpanExporter {
 function delegateFromExporter(options: FIVoltAgentSpanProcessorOptions): Delegate {
   const exporter = options.exporter as SpanExporter;
   const processor =
-    options.batch === false ? new SimpleSpanProcessor(exporter) : new BatchSpanProcessor(exporter, options.batchConfig);
+    options.batch === false ? new SimpleSpanProcessor(withSendQueue(exporter)) : new BatchSpanProcessor(exporter, options.batchConfig);
   return {
     processor,
     resource: options.resource,

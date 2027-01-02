@@ -96,8 +96,8 @@ async function hook(f, data, overrides = {}) {
 test("unsafe workspace ancestors fall back to user configuration without losing the turn", async (t) => {
   const f = await fixture(t);
   const workspace = path.join(f.home, "external-volume-workspace");
-  await fs.mkdir(workspace, { mode: 0o775 });
-  await fs.chmod(workspace, 0o775);
+  await fs.mkdir(workspace, { mode: 0o777 });
+  await fs.chmod(workspace, 0o777);
   const runtimeFixture = { ...f, home: workspace };
   await hook(runtimeFixture, event("BeforeAgent", { prompt: "public external-volume prompt" }, 0));
   await hook(runtimeFixture, event("AfterAgent", { prompt_response: "public response" }, 1));

@@ -66,7 +66,7 @@ Prefer explicit instrumentation or another language? Pick your language. These e
 | :--- | :--- | :--- |
 | [Python](#python) | Framework instrumentors · Python 3.10–3.15 for this example; most other instrumentors 3.10–3.13 | `pip install fi-instrumentation-otel traceai-openai` |
 | [TypeScript / JavaScript](#typescript--javascript) | Node.js instrumentors · OpenAI SDK 4 or 5 | `npm install @traceai/fi-core @traceai/openai` |
-| [Java](#java) | Client wrappers · Java 17+ | Maven: `com.futureagi:traceai-java-openai:1.0.0` |
+| [Java](#java) | Client wrappers · Java 17+ | Maven: `com.futureagi:traceai-java-openai:1.5.0` |
 | [Go](#go) | Middleware · Go 1.26+ for OpenAI | `go get github.com/future-agi/traceAI/go/openai@latest` |
 | [C#](#c) | Manual spans and activities · .NET 10 | `dotnet add package fi-instrumentation-otel` |
 
@@ -113,7 +113,7 @@ finally:
 **Install, instrument, and make a traced OpenAI call**
 
 ```bash
-npm install @traceai/fi-core @traceai/openai @opentelemetry/instrumentation openai@5
+npm install @traceai/fi-core @traceai/openai @opentelemetry/instrumentation@^0.202.0 openai@5
 npm install --save-dev tsx typescript @types/node
 ```
 
@@ -162,7 +162,7 @@ Add these dependencies to your `pom.xml`. The OpenAI client is a provided depend
 <dependency>
   <groupId>com.futureagi</groupId>
   <artifactId>traceai-java-openai</artifactId>
-  <version>1.0.0</version>
+  <version>1.5.0</version>
 </dependency>
 <dependency>
   <groupId>com.openai</groupId>

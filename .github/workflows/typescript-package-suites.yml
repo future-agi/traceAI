@@ -1,0 +1,110 @@
+name: TypeScript package suites
+
+# The packages below have no workflow of their own. Each one is built and its suite runs without
+# network. @traceai/codex-sdk and @traceai/instructor run in integration-tests.yml.
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'typescript/packages/traceai_apollo_graphql/**'
+      - 'typescript/packages/traceai_bedrock/**'
+      - 'typescript/packages/traceai_claude_agent_sdk/**'
+      - 'typescript/packages/traceai_genkit/**'
+      - 'typescript/packages/traceai_llamaindex/**'
+      - 'typescript/packages/traceai_openai_agents/**'
+      - 'typescript/packages/traceai_xai/**'
+      - 'typescript/packages/fi-core/**'
+      - 'typescript/packages/fi-semantic-conventions/**'
+      # The Claude Agent SDK suite compares its names with the Python package.
+      - 'python/frameworks/claude-agent-sdk/traceai_claude_agent_sdk/_attributes.py'
+      - 'python/tests/harness/**'
+      - 'typescript/package.json'
+      - 'typescript/pnpm-lock.yaml'
+      - 'typescript/tsconfig*'
+      - '.github/workflows/typescript-package-suites.yml'
+  push:
+    branches: [dev]
+    paths:
+      - 'typescript/packages/traceai_apollo_graphql/**'
+      - 'typescript/packages/traceai_bedrock/**'
+      - 'typescript/packages/traceai_claude_agent_sdk/**'
+      - 'typescript/packages/traceai_genkit/**'
+      - 'typescript/packages/traceai_llamaindex/**'
+      - 'typescript/packages/traceai_openai_agents/**'
+      - 'typescript/packages/traceai_xai/**'
+      - 'typescript/packages/fi-core/**'
+      - 'typescript/packages/fi-semantic-conventions/**'
+      - 'python/frameworks/claude-agent-sdk/traceai_claude_agent_sdk/_attributes.py'
+      - 'python/tests/harness/**'
+      - 'typescript/package.json'
+      - 'typescript/pnpm-lock.yaml'
+      - 'typescript/tsconfig*'
+      - '.github/workflows/typescript-package-suites.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && github.ref || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}"
+
+jobs:
+  suite:
+    name: ${{ matrix.package }} suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {package: apollo-graphql, dir: traceai_apollo_graphql}
+          - {package: bedrock, dir: traceai_bedrock}
+          - {package: claude-agent-sdk, dir: traceai_claude_agent_sdk, contract: true}
+          - {package: genkit, dir: traceai_genkit, contract: true}
+          - {package: llamaindex, dir: traceai_llamaindex}
+          - {package: openai-agents, dir: traceai_openai_agents}
+          - {package: xai, dir: traceai_xai}
+    env:
+      PACKAGE: '@traceai/${{ matrix.package }}'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.23.4'
+      - name: Install the locked package and its workspace dependencies
+        working-directory: typescript
+        run: |
+          mkdir -p "$RUNNER_TEMP/corepack-bin"
+          corepack enable --install-directory "$RUNNER_TEMP/corepack-bin" pnpm
+          echo "$RUNNER_TEMP/corepack-bin" >> "$GITHUB_PATH"
+          corepack pnpm --filter "$PACKAGE..." install --frozen-lockfile --ignore-scripts
+      - name: Build
+        working-directory: typescript
+        run: |
+          pnpm run build:deps
+          pnpm --filter "$PACKAGE" run build
+      - name: Suite, without network
+        working-directory: typescript/packages/${{ matrix.dir }}
+        # Only loopback exists in the network namespace. No credentials of the runner are passed on.
+        run: |
+          mkdir -p "$RUNNER_TEMP/test-home"
+          sudo unshare --net sh -c 'ip link set lo up; exec runuser -u runner -- "$@"' sh \
+            env -i PATH="$PATH" HOME="$RUNNER_TEMP/test-home" COREPACK_HOME="$HOME/.cache/node/corepack" CI=true \
+            "$(command -v pnpm)" test
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: matrix.contract
+        with:
+          python-version: '3.12.3'
+      # Real SDK processes against loopback servers.
+      - name: Contract tests
+        if: matrix.contract
+        working-directory: typescript
+        run: |
+          python -m pip install pytest==8.4.2 opentelemetry-exporter-otlp-proto-http==1.29.0
+          PYTHONPATH=../python/tests python -m pytest "packages/${{ matrix.dir }}/contract" -q --noconftest -p no:cacheprovider -o addopts=''
+      - name: Lockfile is unchanged
+        run: git diff --exit-code -- typescript/pnpm-lock.yaml

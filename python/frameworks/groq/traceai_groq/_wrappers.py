@@ -72,7 +72,7 @@ class _WithTracer(ABC):
         # dropped.
         try:
             span = self._tracer.start_span(
-                name=span_name, attributes=dict(extra_attributes)
+                name=span_name, attributes=_readable_attributes(extra_attributes)
             )
         except Exception:
             span = INVALID_SPAN
@@ -84,9 +84,20 @@ class _WithTracer(ABC):
         ) as span:
             yield _WithSpan(
                 span=span,
-                context_attributes=dict(context_attributes),
-                extra_attributes=dict(attributes),
+                context_attributes=_readable_attributes(context_attributes),
+                extra_attributes=_readable_attributes(attributes),
             )
+
+
+def _readable_attributes(attributes: Iterable[Tuple[str, AttributeValue]]) -> Dict[str, AttributeValue]:
+    """The attributes up to the first that cannot be read. Tracing never makes the application's call fail."""
+    result: Dict[str, AttributeValue] = {}
+    try:
+        for key, value in attributes:
+            result[key] = value
+    except Exception as error:
+        logger.warning("Could not record a part of the request (%s)", type(error).__name__)
+    return result
 
 
 def _parse_args(

@@ -96,7 +96,7 @@ test('project setup updates safe 0644 settings but never loosens credential perm
 test('unsafe external-volume project layer falls back to protected user route with a diagnostic', async t => {
   const f = await fixture(t);
   await c.writeProtected(f.paths.project, JSON.stringify({ schemaVersion: 1, enabled: false, transport: { endpoint: f.endpoint + '/unsafe' } }));
-  await fs.chmod(f.options.projectDir, 0o775);
+  await fs.chmod(f.options.projectDir, 0o777);
   const config = await c.resolveConfig(f.options);
   assert.equal(config.enabled, true); assert.equal(config.endpoint, f.endpoint);
   assert.ok(config.issues.includes('PROJECT_CONFIG_IGNORED'));

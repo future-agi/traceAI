@@ -8,7 +8,7 @@ LiveKit attributes to Future AGI conventions.
 import json
 import logging
 import threading
-from typing import Any, Dict, Iterable, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple, Union
 
 from fi_instrumentation import TraceConfig
 from opentelemetry.sdk.trace import Event
@@ -18,6 +18,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 # Import Future AGI span attribute keys
 from fi_instrumentation.fi_types import SpanAttributes
 
+from .._content_policy import ContentPolicy
 from .._recording_attributes import (
     _is_recording_snapshot, _map_recording_attributes, _recheck_recording_attributes,
     _withhold_recording_failures,
@@ -180,11 +181,11 @@ def _map_attributes_to_fi_conventions(
     LK_RPC_RESPONSE = ("lk.pii.rpc.response", "lk.rpc.response")
     LK_RPC_ERROR_CODE = "lk.rpc.error_code"
 
-    # SIP (LiveKit 1.8 emits camelCase attributes on session spans)
+    # SIP (LiveKit 1.8 emits camelCase attributes on session spans). The caller's number is not
+    # mapped: LiveKit marks it as personal data, so it stays in lk.pii.sip.phoneNumber alone.
     LK_SIP_CALL_ID = "lk.sip.callID"
     LK_SIP_TRUNK_ID = "lk.sip.trunkID"
     LK_SIP_CALL_STATUS = "lk.sip.callStatus"
-    LK_SIP_PHONE_NUMBER = ("lk.pii.sip.phoneNumber", "lk.sip.phoneNumber")
 
     # AMD (Answering Machine Detection)
     LK_AMD_CATEGORY = "lk.amd.category"
@@ -286,10 +287,6 @@ def _map_attributes_to_fi_conventions(
         raw_output_val = rpc_response
 
     # Case H: SIP attributes (emitted on session spans in LiveKit 1.8)
-    found, sip_phone = _first(attributes, LK_SIP_PHONE_NUMBER)
-    if found and _present(sip_phone) and raw_input_val is None:
-        input_val = sip_phone
-        raw_input_val = sip_phone
     sip_status = attributes.get(LK_SIP_CALL_STATUS)
     if _present(sip_status) and raw_output_val is None:
         output_val = sip_status
@@ -380,7 +377,7 @@ def _map_attributes_to_fi_conventions(
         LK_USER_TRANSCRIPT, # Might be redundant with input, but good context
         LK_FUNCTION_TOOL_IS_ERROR,
         LK_RPC_REQUEST_ID, LK_RPC_CALLER_IDENTITY, LK_RPC_DESTINATION, LK_RPC_PAYLOAD_SIZE, LK_RPC_ERROR_CODE,
-        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS, LK_SIP_PHONE_NUMBER,
+        LK_SIP_CALL_ID, LK_SIP_TRUNK_ID, LK_SIP_CALL_STATUS,
         LK_AMD_CATEGORY, LK_AMD_REASON,
     ]
     if is_lk_rpc:
@@ -438,7 +435,23 @@ def _map_attributes_to_fi_conventions(
 
 
 class BaseMappedSpanExporter(SpanExporter):
-    """Base class for span exporters that map LiveKit attributes to Future AGI conventions."""
+    """Base class for span exporters that map LiveKit attributes to Future AGI conventions.
+
+    ``config`` holds the content settings for the exported spans, or several of them that
+    all apply. Without it they come from the ``FI_HIDE_*`` environment variables.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        config: Union[TraceConfig, Tuple[TraceConfig, ...], None] = None,
+        **kwargs: Any,
+    ):
+        configs = config if isinstance(config, tuple) else (config,)
+        self._content_policy = ContentPolicy(
+            *([c for c in configs if c is not None] or [TraceConfig()])
+        )
+        super().__init__(*args, **kwargs)
 
     def _convert_attributes(self, attributes, *, recording_snapshot=False):
         """Convert attributes by mapping them to Future AGI conventions."""
@@ -483,6 +496,9 @@ class BaseMappedSpanExporter(SpanExporter):
                     dropped = True
                     continue
                 _warn_mapping_failed_once(exc)
+                if self._content_policy.hides_content:
+                    dropped = True
+                    continue
                 exported.append(span)
 
         result = super().export(exported)
@@ -494,12 +510,15 @@ class BaseMappedSpanExporter(SpanExporter):
         scope = span.instrumentation_scope
         recording = isinstance(scope, _RecordingScope) or _is_recording_snapshot(original, span_name=span.name)
         if not recording:
+            policy = self._content_policy
             if not original:
-                return span
-            mapped = self._convert_attributes(dict(original))
-            if isinstance(span, _TranscriptRoot):
+                return policy.withhold_events_and_status(span)
+            mapped = policy.convert(original, lambda kept: self._convert_attributes(dict(kept)))
+            if isinstance(span, _TranscriptRoot) and policy.allows_transcript:
                 mapped["fi.conversation.transcript"] = span._self_transcript
-            return span if mapped == original else _copy_span(span, attributes=mapped)
+            return policy.withhold_events_and_status(
+                span if mapped == original else _copy_span(span, attributes=mapped)
+            )
 
         policies = scope.recording_policies if isinstance(scope, _RecordingScope) else (TraceConfig(),)
         mapped = self._convert_attributes(dict(original), recording_snapshot=True)

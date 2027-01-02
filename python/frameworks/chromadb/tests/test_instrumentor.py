@@ -37,6 +37,7 @@ def span_for(exporter, operation):
     span = spans[0]
     assert span.name == f"chroma {operation}"
     assert span.kind == SpanKind.CLIENT
+    assert span.attributes["gen_ai.span.kind"] == "VECTOR_DB"
     assert span.attributes["db.system"] == "chroma"
     assert span.attributes["db.namespace"] == "test-collection"
     assert span.attributes["db.operation.name"] == operation

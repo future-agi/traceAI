@@ -9,6 +9,13 @@ from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.trace import Status, Link
 from ._structured import redact_structured
 
+try:
+    from fi_instrumentation.instrumentation._export_settings import carry_settings
+except ImportError:
+    # An older core keeps no settings on a span.
+    def carry_settings(source, copied):
+        return None
+
 # Explicit keys: unknown native attributes may contain user content or credentials.
 _SAFE = frozenset({'gen_ai.operation.name', 'gen_ai.system', 'gen_ai.request.model',
                    'gen_ai.response.model', 'gen_ai.provider.name',
@@ -118,11 +125,14 @@ def project(span, project_name, capture_content, trace_config=None):
     events = [Event('exception', {}, e.timestamp) for e in span.events if e.name == 'exception']
     links = [Link(link.context, {}) for link in span.links]
     resource = Resource({'project_name': project_name, 'project_type': 'observe'})
-    return ReadableSpan(name=span.name, context=span.context, parent=span.parent,
-                        resource=resource, attributes=out, events=events, links=links,
-                        kind=span.kind, status=Status(span.status.status_code),
-                        start_time=span.start_time, end_time=span.end_time,
-                        instrumentation_scope=None)
+    copied = ReadableSpan(name=span.name, context=span.context, parent=span.parent,
+                          resource=resource, attributes=out, events=events, links=links,
+                          kind=span.kind, status=Status(span.status.status_code),
+                          start_time=span.start_time, end_time=span.end_time,
+                          instrumentation_scope=None)
+    # The settings of register() are noted on the span; the exporter reads them from this copy.
+    carry_settings(span, copied)
+    return copied
 
 class CogneeExporter(SpanExporter):
     def __init__(self, exporter, project_name, capture_content=False):

@@ -2,6 +2,7 @@
 
 import logging
 from typing import Any, Mapping, Optional
+from weakref import finalize
 
 from opentelemetry import trace as trace_api
 from wrapt import ObjectProxy
@@ -50,11 +51,13 @@ class _StreamState:
         if not self.finished:
             self.chunks.append(chunk)
 
-    def finish(self, error: Optional[BaseException] = None) -> None:
+    def finish(self, error: Optional[BaseException] = None, incomplete: bool = False) -> None:
         if self.finished:
             return
-        # Iteration, explicit close and context exit can all finish one stream.
+        # Iteration, explicit close, context exit and clean-up can all finish one stream.
         self.finished = True
+        if incomplete and self.request_parameters.get("stream"):
+            self.span.set_attributes({"groq.stream.incomplete": True})
         status = trace_api.Status(
             trace_api.StatusCode.ERROR if error is not None else trace_api.StatusCode.OK
         )
@@ -92,6 +95,7 @@ class _Stream(ObjectProxy):
         super().__init__(stream)
         self._self_state = state
         self._self_iterator = None
+        finalize(self, state.finish, incomplete=True)
 
     def __iter__(self):
         return self
@@ -105,7 +109,7 @@ class _Stream(ObjectProxy):
             self._self_state.finish()
             raise
         except BaseException as error:
-            self._self_state.finish(error)
+            self._self_state.finish(error, incomplete=True)
             raise
         self._self_state.capture(chunk)
         return chunk
@@ -126,7 +130,7 @@ class _Stream(ObjectProxy):
             exc = error
             raise
         finally:
-            self._self_state.finish(exc)
+            self._self_state.finish(exc, incomplete=True)
 
     def close(self):
         error = None
@@ -136,7 +140,7 @@ class _Stream(ObjectProxy):
             error = exc
             raise
         finally:
-            self._self_state.finish(error)
+            self._self_state.finish(error, incomplete=True)
 
 
 class _AsyncStream(ObjectProxy):
@@ -144,6 +148,7 @@ class _AsyncStream(ObjectProxy):
         super().__init__(stream)
         self._self_state = state
         self._self_iterator = None
+        finalize(self, state.finish, incomplete=True)
 
     def __aiter__(self):
         return self
@@ -157,7 +162,7 @@ class _AsyncStream(ObjectProxy):
             self._self_state.finish()
             raise
         except BaseException as error:
-            self._self_state.finish(error)
+            self._self_state.finish(error, incomplete=True)
             raise
         self._self_state.capture(chunk)
         return chunk
@@ -177,7 +182,7 @@ class _AsyncStream(ObjectProxy):
             exc = error
             raise
         finally:
-            self._self_state.finish(exc)
+            self._self_state.finish(exc, incomplete=True)
 
     async def close(self):
         error = None
@@ -190,7 +195,7 @@ class _AsyncStream(ObjectProxy):
             error = exc
             raise
         finally:
-            self._self_state.finish(error)
+            self._self_state.finish(error, incomplete=True)
 
     async def aclose(self):
         # Compatibility with the async generator returned by earlier releases;

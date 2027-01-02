@@ -10,6 +10,8 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, SpanLimits
 from wrapt import ObjectProxy
 
+from ._content_policy import LiveKitSettings
+
 try:
     from fi_instrumentation.instrumentation.transcript import allows_conversation_transcript
 except ImportError:
@@ -20,18 +22,21 @@ except ImportError:
         )
 
 
-def _policies() -> List[TraceConfig]:
-    """Every policy that applies: the environment's, plus the configuration automatic
-    instrumentation resolved (init(config=) or futureagi.toml) when it is active."""
+def _policies(exporter: Any = None) -> List[TraceConfig]:
+    """Every policy that applies: the environment's, the exporter's own (from
+    register(trace_config=)), plus the configuration automatic instrumentation
+    resolved (init(config=) or futureagi.toml) when it is active."""
     policies = [TraceConfig()]
     manager = sys.modules.get("fi_instrumentation.auto._manager")
     route = getattr(getattr(manager, "_state", None), "trace_config", None)
-    if route is not None:
-        policies.append(route)
+    own = getattr(getattr(exporter, "_content_policy", None), "configs", ())
+    for policy in (*own, route):
+        if policy is not None and policy not in policies:
+            policies.append(policy)
     return policies
 
 
-def _transcript(span: ReadableSpan) -> Optional[str]:
+def _transcript(span: ReadableSpan, exporter: Any = None) -> Optional[str]:
     from livekit.agents import get_job_context
     from livekit.agents.telemetry.session_context import session_root_context
 
@@ -52,9 +57,11 @@ def _transcript(span: ReadableSpan) -> Optional[str]:
         if root is None or trace.get_current_span(root).get_span_context() != span.context:
             return None
 
-    policies = _policies()
+    policies = _policies(exporter)
     if not all(allows_conversation_transcript(policy) for policy in policies):
         return None
+    # A turn is text only, so the image setting has nothing to remove from it.
+    policies = [LiveKitSettings(policy) for policy in policies]
     turns = []
     for message in session.history.messages():
         role = message.role
@@ -101,7 +108,7 @@ class _TranscriptOnEnd:
                 and span.instrumentation_scope.name == "livekit-agents"
                 and _exporter_of(self.processor) is self.exporter
             ):
-                value = _transcript(span)
+                value = _transcript(span, self.exporter)
                 # Held to the span's own value-length limit. Too long is omitted, never cut:
                 # a truncated JSON prefix is not a transcript.
                 limit = _value_limit(span)

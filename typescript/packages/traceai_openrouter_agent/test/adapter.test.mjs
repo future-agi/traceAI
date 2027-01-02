@@ -175,7 +175,7 @@ test('bounded content handles undefined, BigInt and cycles without breaking call
   await emit('SessionEnd', { reason: 'complete' });
   const values = spansOf(exporter, 'TOOL').map(s => s.attributes['output.value']);
   assert.deepEqual(values.slice(0, 3), ['null', '[unserializable]', '[unserializable]']);
-  assert.equal(values[3].length, 32014);
+  assert.equal(values[3], `${'x'.repeat(32000)}... (cut: too long)`);
 });
 
 test('hide flags override explicit opt-in', async t => {
@@ -267,6 +267,48 @@ test('real SDK streaming emits one model span and preserves consumed text', asyn
   assert.equal(text, 'Hello world');
   assert.equal(spansOf(exporter, 'LLM').length, 1);
   assert.equal(spansOf(exporter, 'AGENT')[0].attributes['output.value'], text);
+});
+
+test('FI_TRACES_URL names the collector before FI_BASE_URL, and baseUrl wins over both', async t => {
+  const paths = [];
+  const server = createServer((req, res) => {
+    req.resume().on('end', () => { paths.push(req.url); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); });
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const saved = { FI_TRACES_URL: process.env.FI_TRACES_URL, FI_BASE_URL: process.env.FI_BASE_URL };
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    return new Promise(resolve => server.close(resolve));
+  });
+  const send = async baseUrl => {
+    const provider = buildTracerProvider({ baseUrl, apiKey: 'synthetic-api', secretKey: 'synthetic-secret' });
+    provider.getTracer('address').startSpan('address').end();
+    await provider.shutdown();
+    return paths.pop();
+  };
+  process.env.FI_BASE_URL = `${origin}/api`;
+  for (const [value, expected] of [[origin, '/tracer/v1/traces'], [`${origin}/behind/a/path/`, '/behind/a/path/tracer/v1/traces'],
+    [`${origin}/tracer/v1/traces`, '/tracer/v1/traces'], [`${origin}/v1/traces`, '/tracer/v1/traces'],
+    [`${origin}/otel/v1/traces/?tenant=a`, '/otel/tracer/v1/traces?tenant=a'], [' ', '/api/tracer/v1/traces']]) {
+    process.env.FI_TRACES_URL = value;
+    assert.equal(await send(), expected);
+  }
+  process.env.FI_TRACES_URL = `${origin}/traces-host`;
+  assert.equal(await send(`${origin}/in-code`), '/in-code/tracer/v1/traces');
+  // null and a blank text count as not given.
+  for (const baseUrl of [null, '', ' ']) assert.equal(await send(baseUrl), '/traces-host/tracer/v1/traces');
+  // An unusable address in the environment gives one warning; the application goes on and nothing is sent.
+  for (const [name, address] of [['FI_TRACES_URL', 'collector'], ['FI_TRACES_URL', 'localhost:4318'],
+    ['FI_TRACES_URL', 'https://'], ['FI_TRACES_URL', 'https:///v1/traces'], ['FI_BASE_URL', 'collector'], ['FI_BASE_URL', 'https://']]) {
+    delete process.env.FI_TRACES_URL;
+    process.env[name] = address;
+    const warnings = t.mock.method(console, 'warn', () => {});
+    assert.equal(await send(), undefined);
+    assert.equal(warnings.mock.callCount(), 1);
+    assert.match(warnings.mock.calls[0].arguments[0], new RegExp(`No traces are exported: the address in ${name} cannot be used`));
+    warnings.mock.restore();
+  }
 });
 
 for (const captureContent of [false, true]) test(`OTLP wire preserves endpoint, resource, hierarchy and captureContent=${captureContent}`, async t => {

@@ -104,6 +104,49 @@ def test_projection_retains_identity_without_private_side_channels(
     assert source.events[0].attributes["exception.stacktrace"] == PRIVATE
 
 
+def exported(monkeypatch, **switches):
+    """Which content leaves the exporter with both opt-ins on and these switches set."""
+    for name, value in switches.items():
+        monkeypatch.setenv(name, value)
+    inner = Mock()
+    GrafiExporter(inner, True, capture_errors=True).export([native_span()])
+    wire = encode_spans(inner.export.call_args.args[0]).SerializeToString()
+    parts = ("input", "output", "error")
+    return {part for part in parts if f"{part}-content".encode() in wire}
+
+
+@pytest.mark.parametrize("value", ["true", " ON ", "enabled", "y"])
+@pytest.mark.parametrize("switch", ["S", "_TEXT", "_MESSAGES"])
+def test_a_hide_switch_that_is_set_hides(monkeypatch, switch, value):
+    # An error can quote the hidden content, so its text goes too.
+    assert exported(monkeypatch, **{f"FI_HIDE_INPUT{switch}": value}) == {"output"}
+    monkeypatch.delenv(f"FI_HIDE_INPUT{switch}")
+    assert exported(monkeypatch, **{f"FI_HIDE_OUTPUT{switch}": value}) == {"input"}
+
+
+@pytest.mark.parametrize("value", ["", " ", "false", "0", "No", "off"])
+def test_a_hide_switch_that_is_off_or_empty_hides_nothing(monkeypatch, value):
+    names = ("INPUTS", "OUTPUTS", "INPUT_IMAGES", "ERROR_DETAILS")
+    switches = {f"FI_HIDE_{name}": value for name in names}
+    assert exported(monkeypatch, **switches) == {"input", "output", "error"}
+
+
+def test_images_and_errors_have_their_own_switch(monkeypatch):
+    assert exported(monkeypatch, FI_HIDE_INPUT_IMAGES="1") == {"output", "error"}
+    assert exported(monkeypatch, FI_HIDE_ERROR_DETAILS="yes") == {"output"}
+    monkeypatch.setenv("FI_HIDE_INPUTS", "1")
+    assert exported(monkeypatch, FI_HIDE_ERROR_DETAILS="0") == {"output", "error"}
+
+
+def test_an_unknown_value_is_reported_once_without_the_value(monkeypatch, caplog):
+    monkeypatch.setattr("traceai_grafi._exporter._warned", set())
+    for _ in range(2):
+        exported(monkeypatch, FI_HIDE_INPUTS="some-value")
+    (record,) = caplog.records
+    assert "FI_HIDE_INPUTS" in record.getMessage()
+    assert "some-value" not in record.getMessage()
+
+
 def test_exporter_lifecycle_and_failure_result_delegation():
     inner = Mock()
     inner.export.return_value = SpanExportResult.FAILURE

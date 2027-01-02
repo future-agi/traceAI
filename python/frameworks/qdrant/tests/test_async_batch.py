@@ -7,6 +7,7 @@ from threading import Thread
 
 import pytest
 import qdrant_client
+from fi_instrumentation import TraceConfig
 from opentelemetry import context, trace
 from opentelemetry.context import _SUPPRESS_INSTRUMENTATION_KEY
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -323,7 +324,7 @@ async def test_otlp_wire_metadata_without_document_vector_or_filter_content(clie
     exporter = OTLPSpanExporter(endpoint=f"http://127.0.0.1:{server.server_port}/v1/traces", timeout=2)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     instrumentor = QdrantInstrumentor()
-    instrumentor.instrument(tracer_provider=provider)
+    instrumentor.instrument(tracer_provider=provider, config=TraceConfig(hide_inputs=True))
     client = client_type(":memory:")
     try:
         await seed(client)

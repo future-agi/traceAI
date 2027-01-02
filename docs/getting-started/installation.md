@@ -4,7 +4,7 @@ This guide covers installing traceAI for Python and TypeScript applications.
 
 ## Prerequisites
 
-- **Python**: 3.8 or higher
+- **Python**: 3.10 or higher
 - **TypeScript/Node.js**: Node 18+ with TypeScript 5.0+
 - **Future AGI Account**: Get API keys at [app.futureagi.com](https://app.futureagi.com)
 
@@ -84,7 +84,7 @@ npm install @traceai/vercel         # Vercel AI SDK
 ### Required Peer Dependencies
 
 ```bash
-npm install @opentelemetry/api @opentelemetry/instrumentation
+npm install @opentelemetry/api@^1.9.0 @opentelemetry/instrumentation@^0.202.0
 ```
 
 ## Environment Setup

@@ -6,6 +6,7 @@ this instrumentor for the same request; those paths would create duplicate spans
 from __future__ import annotations
 
 import json
+import logging
 from importlib import import_module
 from typing import Any, Collection
 
@@ -17,6 +18,9 @@ from opentelemetry.trace import Status, StatusCode
 from wrapt import wrap_function_wrapper
 
 from .version import __version__
+
+logger = logging.getLogger(__name__)
+logger.addHandler(logging.NullHandler())
 
 _ENDPOINTS = (
     ("openrouter.chat", "Chat", "chat", "send"),
@@ -71,7 +75,63 @@ def _usage(span: Any, value: Any) -> None:
                 break
 
 
-def _result(span: Any, value: Any, content: bool) -> None:
+class _ToolCalls:
+    """The tool calls of a chat message, of streamed deltas or of a Responses output."""
+
+    def __init__(self) -> None:
+        # The calls per index; streamed parts join the last one.
+        self._calls: dict[int, list[dict[str, str]]] = {}
+
+    def add(self, calls: Any) -> None:
+        for position, call in enumerate(calls if isinstance(calls, (list, tuple)) else ()):
+            index = _field(call, "index")
+            slots = self._calls.setdefault(index if type(index) is int else position, [{"arguments": ""}])
+            # Responses items carry the name and the arguments on the item itself.
+            function = _field(call, "function") or call
+            found = {"id": _field(call, "call_id") or _field(call, "id"), "name": _field(function, "name")}
+            found = {key: text for key, text in found.items() if isinstance(text, str) and text}
+            # A second call can reuse the index: it brings its own id and name. A part with
+            # only another id belongs to the same call.
+            if len(found) == 2 and slots[-1].get("id", found["id"]) != found["id"]:
+                slots.append({"arguments": ""})
+            slot = slots[-1]
+            slot.update(found)
+            arguments = _field(function, "arguments")
+            if isinstance(arguments, str):
+                slot["arguments"] = (slot["arguments"] + arguments)[:_LIMIT]
+
+    def observe(self, value: Any) -> None:
+        choices = _field(value, "choices")
+        if choices:
+            message = _field(choices[0], "delta") or _field(choices[0], "message")
+            self.add(_field(message, "tool_calls"))
+        output = _field(value, "output")
+        if isinstance(output, (list, tuple)):
+            self.add([item for item in output if _field(item, "type") == "function_call"])
+
+    def clear(self) -> None:
+        self._calls.clear()
+
+    def apply(self, span: Any, content: bool, text: str = "") -> None:
+        """Record the calls as output message 0, together with the text of the same answer."""
+        slots = [slot for _, slots in sorted(self._calls.items()) for slot in slots]
+        message = f"{A.GEN_AI_OUTPUT_MESSAGES}.0.message"
+        if slots:
+            span.set_attribute(f"{message}.role", "assistant")
+            if content and text:
+                span.set_attribute(f"{message}.content", text)
+        for position, slot in enumerate(slots):
+            prefix = f"{message}.tool_calls.{position}.tool_call"
+            if "id" in slot:
+                span.set_attribute(f"{prefix}.id", slot["id"])
+            if "name" in slot:
+                span.set_attribute(f"{prefix}.function.name", slot["name"])
+            if content and slot["arguments"]:
+                span.set_attribute(f"{prefix}.function.arguments", slot["arguments"])
+
+
+def _response(span: Any, value: Any) -> bool:
+    """Record the metadata of a response or chunk; False when the generation did not complete."""
     model = _field(value, "model")
     if isinstance(model, str):
         span.set_attribute(A.GEN_AI_RESPONSE_MODEL, model)
@@ -80,11 +140,19 @@ def _result(span: Any, value: Any, content: bool) -> None:
         # A 200 Responses body can still represent an aborted generation.
         # Never export its error message or partial output.
         span.set_status(Status(StatusCode.ERROR))
+        return False
+    return True
+
+
+def _result(span: Any, value: Any, content: bool) -> None:
+    if not _response(span, value):
         return
-    if content:
-        text = _text(value)
-        if text:
-            span.set_attribute(A.OUTPUT_VALUE, text)
+    tools = _ToolCalls()
+    tools.observe(value)
+    text = _text(value) if content else ""
+    tools.apply(span, content, text)
+    if text:
+        span.set_attribute(A.OUTPUT_VALUE, text)
 
 
 def _input(span: Any, operation: str, kwargs: dict[str, Any], content: bool) -> None:
@@ -128,11 +196,19 @@ class _Stream:
         self._failed = False
         self._pieces: list[str] = []
         self._length = 0
+        self._tools = _ToolCalls()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._source, name)
 
     def _observe(self, chunk: Any) -> None:
+        try:
+            self._record(chunk)
+        except Exception as error:
+            # The application gets every chunk, also one that tracing cannot read.
+            logger.warning("Could not record an OpenRouter chunk (%s)", type(error).__name__)
+
+    def _record(self, chunk: Any) -> None:
         # Responses SSE events carry final usage on response.completed, not on
         # the event itself. The final response supersedes individual deltas.
         event_type = _field(chunk, "type")
@@ -142,17 +218,19 @@ class _Stream:
             self._pieces.clear()
             self._span.set_status(Status(StatusCode.ERROR))
         if event_type in ("response.completed", "response.failed", "response.incomplete") and completed:
-            _result(self._span, completed, False)
-            if _field(completed, "status") in ("failed", "incomplete", "cancelled"):
+            if not _response(self._span, completed):
                 self._failed = True
                 self._pieces.clear()
+            self._tools.clear()
+            self._tools.observe(completed)
             if not self._failed and self._content:
                 text = _text(completed)
                 if text:
                     self._pieces = [text[:_LIMIT]]
                     self._length = len(self._pieces[0])
             return
-        _result(self._span, chunk, False)
+        _response(self._span, chunk)
+        self._tools.observe(chunk)
         if not self._failed and self._content and self._length < _LIMIT:
             text = _field(chunk, "delta") if event_type == "response.output_text.delta" else _text(chunk)
             if isinstance(text, str):
@@ -165,8 +243,11 @@ class _Stream:
             self._ended = True
             if not complete:
                 self._span.set_attribute("openrouter.stream.incomplete", True)
-            if self._pieces and complete and not self._failed:
-                self._span.set_attribute(A.OUTPUT_VALUE, "".join(self._pieces))
+            if complete and not self._failed:
+                text = "".join(self._pieces)
+                self._tools.apply(self._span, self._content, text)
+                if self._pieces:
+                    self._span.set_attribute(A.OUTPUT_VALUE, text)
             self._span.end()
 
     def __iter__(self):
@@ -261,7 +342,11 @@ def _wrap(tracer: Any, operation: str, config: TraceConfig, is_async: bool):
             return _AsyncStream(result, span, capture_output)
         if hasattr(result, "__next__"):
             return _Stream(result, span, capture_output)
-        _result(span, result, capture_output)
+        try:
+            _result(span, result, capture_output)
+        except Exception as error:
+            # The request succeeded: the application gets its answer.
+            logger.warning("Could not record the OpenRouter answer (%s)", type(error).__name__)
         span.end()
         return result
 

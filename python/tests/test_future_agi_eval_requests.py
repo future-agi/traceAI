@@ -1,7 +1,6 @@
 """The platform API requests that carry Future AGI keys follow the same endpoint rules as the exporters."""
 import socket
 import threading
-import types
 
 import pytest
 import requests
@@ -58,9 +57,9 @@ def _exists(base):
 
 def _collector(base):
     from fi_instrumentation.auto._cli import check_collector
+    from fi_instrumentation.auto._config import AutoConfig
 
-    config = types.SimpleNamespace(has_credentials=True, base_url=base, api_key=FI_KEY, secret_key=FI_SECRET, export_off=None)
-    return check_collector(config)
+    return check_collector(AutoConfig(base_url=base, api_key=FI_KEY, secret_key=FI_SECRET))
 
 
 SITES = [_template, _exists, _collector]

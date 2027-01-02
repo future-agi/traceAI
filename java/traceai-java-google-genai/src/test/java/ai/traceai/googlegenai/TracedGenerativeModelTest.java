@@ -122,6 +122,41 @@ class TracedGenerativeModelTest {
     }
 
     @Test
+    void recordsFunctionCallsOfAnswersAndStreams() {
+        String answer = "{\"candidates\":[{\"index\":0,\"finishReason\":\"STOP\",\"content\":{\"role\":\"model\",\"parts\":"
+            + "[{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}}]}}]}";
+        body = answer;
+        model.generateContent("weather?");
+        assertFunctionCall();
+        exporter.reset();
+        body = "data: " + answer + "\n\n";
+        try (var stream = model.generateContentStream("weather?", null)) {
+            for (GenerateContentResponse ignored : stream) { /* read to the end */ }
+        }
+        assertFunctionCall();
+    }
+
+    private void assertFunctionCall() {
+        String messages = span().getAttributes().get(AttributeKey.stringKey(SemanticConventions.LLM_OUTPUT_MESSAGES));
+        JsonObject function = JsonParser.parseString(messages).getAsJsonArray().get(0).getAsJsonObject()
+            .getAsJsonArray("tool_calls").get(0).getAsJsonObject().getAsJsonObject("function");
+        assertThat(function.get("name").getAsString()).isEqualTo("get_weather");
+        assertThat(function.get("arguments").getAsString()).isEqualTo("{\"city\":\"Paris\"}");
+        assertThat(span().getAttributes().get(AttributeKey.stringKey(SemanticConventions.OUTPUT_VALUE))).contains("get_weather");
+    }
+
+    @Test
+    void functionArgumentsKeepNullsAndPlainCharacters() {
+        body = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"search\","
+            + "\"args\":{\"unit\":null,\"query\":\"a<b & c='d'\"}}}]}}]}";
+        model.generateContent("question");
+        String messages = span().getAttributes().get(AttributeKey.stringKey(SemanticConventions.LLM_OUTPUT_MESSAGES));
+        assertThat(JsonParser.parseString(messages).getAsJsonArray().get(0).getAsJsonObject().getAsJsonArray("tool_calls")
+            .get(0).getAsJsonObject().getAsJsonObject("function").get("arguments").getAsString())
+            .contains("\"unit\":null", "a<b & c='d'");
+    }
+
+    @Test
     void includesThoughtTokensInGeneration() {
         assertThat(model.generateContent("question").text()).isEqualTo("answer");
         assertThat(number(span(), SemanticConventions.LLM_TOKEN_COUNT_COMPLETION)).isEqualTo(7);
@@ -305,11 +340,45 @@ class TracedGenerativeModelTest {
         status = 400;
         body = "{\"error\":{\"code\":400,\"message\":\"sensitive-error\",\"status\":\"INVALID_ARGUMENT\"}}";
         configure(TraceConfig.builder().hideErrorDetails(true).build());
-        assertThatThrownBy(() -> model.generateContent("question"))
+        assertThatThrownBy(() -> model.generateContent("question", null))
             .isInstanceOf(com.google.genai.errors.ApiException.class);
         assertThat(span().getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
         assertThat(span().getAttributes().toString()).doesNotContain("sensitive-error");
         assertThat(span().getEvents().toString()).doesNotContain("sensitive-error");
+    }
+
+    @Test
+    void methodsWithoutAConfigNameTheOperationAndKeepTheSdkErrorAsCause() {
+        status = 400;
+        body = "{\"error\":{\"code\":400,\"message\":\"bad request\",\"status\":\"INVALID_ARGUMENT\"}}";
+        Map<String, org.assertj.core.api.ThrowableAssert.ThrowingCallable> calls = Map.of(
+            "Google GenAI generate content failed", () -> model.generateContent("question"),
+            "Google GenAI count tokens failed", () -> model.countTokens("question"),
+            "Google GenAI chat message failed", () -> model.startChat().sendMessage("question"));
+        calls.forEach((message, call) -> assertFailure(message, call));
+        assertFailure("Google GenAI generate content failed", () -> model.generateContent(
+            List.of(com.google.genai.types.Content.fromParts(com.google.genai.types.Part.fromText("question")))));
+    }
+
+    private void assertFailure(String message, org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        exporter.reset();
+        assertThatThrownBy(call).isExactlyInstanceOf(RuntimeException.class).hasMessage(message)
+            .hasCauseInstanceOf(com.google.genai.errors.ApiException.class);
+        assertThat(span().getAttributes().get(AttributeKey.stringKey("error.type"))).startsWith("com.google.genai.errors.");
+    }
+
+    @Test
+    void creatingTheWrapperChecksNothing() {
+        var empty = new TracedGenerativeModel(null, null, null);
+        assertThat(empty.unwrap()).isNull();
+        assertThat(empty.getModelName()).isNull();
+    }
+
+    @Test
+    void countTokensHasItsOwnProviderName() {
+        body = "{\"totalTokens\":7}";
+        assertThat(model.countTokens("question").totalTokens()).contains(7);
+        assertThat(span().getAttributes().get(AttributeKey.stringKey("gen_ai.provider.name"))).isEqualTo("google-genai");
     }
 
     @Test

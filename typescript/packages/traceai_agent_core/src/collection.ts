@@ -6,17 +6,14 @@ import {
   readFileSync,
 } from "node:fs";
 import type { ResolvedConfig } from "./config.js";
+import { readSwitch } from "./switches.js";
 
 /** Persistent disable wins over a stale process snapshot; any unreadable fence fails closed. */
 export function collectionEnabled(config: ResolvedConfig): boolean {
-  if (
-    !config.enabled ||
-    process.env.FI_AGENT_ENABLED === "false" ||
-    process.env.FI_AGENT_ENABLED === "0"
-  )
-    return false;
+  if (!config.enabled) return false;
   let fd: number | undefined;
   try {
+    if (readSwitch(process.env.FI_AGENT_ENABLED) === false) return false;
     fd = openSync(
       config.paths.manifest,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,

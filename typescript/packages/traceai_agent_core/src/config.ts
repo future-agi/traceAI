@@ -4,6 +4,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { contentHash, readJson } from "./files.js";
 
 import { skillHost, slug } from "./skill-contract.js";
+import { readHideSwitch, readSwitch } from "./switches.js";
 
 export const DEFAULT_ENDPOINT = "https://api.futureagi.com/tracer/v1/traces";
 export const TRANSPORT_CONTRACT = "finalized-standard-otlp-v1" as const;
@@ -137,6 +138,30 @@ export function endpointFromBase(base: string): string {
   const url = new URL(endpoint(base));
   if (url.pathname !== "/") throw new Error("BASE_URL_MUST_BE_ORIGIN");
   return new URL("/tracer/v1/traces", url).toString();
+}
+/** FI_TRACES_URL as fi-core reads it: a server address, or the full traces address. */
+export function endpointFromTracesUrl(value: string): string {
+  const url = value.trim().replace(/\/+$/, "");
+  return endpoint(
+    url.endsWith("/tracer/v1/traces") ? url : `${url}/tracer/v1/traces`,
+  );
+}
+/**
+ * FI_TRACES_URL when it names an address that setup approved. The other SDKs in a shell read
+ * this variable too, so any other value, usable or not, says nothing about a coding agent.
+ */
+export function approvedTracesUrl(
+  env: NodeJS.ProcessEnv,
+  approved: string | undefined,
+): string | undefined {
+  if (!approved || !env.FI_TRACES_URL) return undefined;
+  try {
+    return endpointFromTracesUrl(env.FI_TRACES_URL) === approved
+      ? approved
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 export function destinationId(url: string, project: string): string {
   return contentHash(JSON.stringify([endpoint(url), project])).slice(0, 32);
@@ -328,12 +353,6 @@ export async function configPaths(
     projectBinding,
   };
 }
-function bool(value: string | undefined): boolean | undefined {
-  if (value === undefined) return undefined;
-  if (value === "true" || value === "1") return true;
-  if (value === "false" || value === "0") return false;
-  throw new Error("INVALID_BOOLEAN_ENV");
-}
 function settings(value: unknown): AgentSettings {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("INVALID_AGENT_CONFIG");
@@ -489,12 +508,21 @@ export async function resolveConfig(
     if (env[key] !== undefined)
       (envConfig as Record<string, unknown>)[field] = env[key];
   if (env.FI_AGENT_ENABLED !== undefined)
-    envConfig.enabled = bool(env.FI_AGENT_ENABLED);
-  const captureEnv =
-    env.FI_AGENT_CAPTURE_CONTENT ??
-    (hermes ? env.FI_HERMES_CAPTURE_CONTENT : undefined);
-  if (captureEnv !== undefined) envConfig.captureContent = bool(captureEnv);
-  const explicitEndpoint = env.FI_OTLP_ENDPOINT ?? env.FI_TRACES_URL;
+    envConfig.enabled = readSwitch(env.FI_AGENT_ENABLED);
+  const envCapture =
+    readSwitch(env.FI_AGENT_CAPTURE_CONTENT) ??
+    (hermes ? readSwitch(env.FI_HERMES_CAPTURE_CONTENT) : undefined);
+  if (envCapture !== undefined) envConfig.captureContent = envCapture;
+  const explicitEndpoint =
+    env.FI_OTLP_ENDPOINT ??
+    approvedTracesUrl(
+      env,
+      // Without saved profiles, setup leaves the address in the project settings.
+      environmentOnly
+        ? project?.transport?.endpoint
+        : (project?.profile ? approvedProfile(project.profile) : defaultProfile)
+            ?.endpoint,
+    );
   if (explicitEndpoint !== undefined || env.FI_BASE_URL !== undefined)
     envConfig.transport =
       explicitEndpoint !== undefined
@@ -571,13 +599,12 @@ export async function resolveConfig(
   if (!creds) issues.push("NOT_CONFIGURED");
   const manifest = await readJson<Manifest>(paths.manifest);
   const disabled =
-    env.FI_AGENT_ENABLED === "false" ||
-    env.FI_AGENT_ENABLED === "0" ||
+    readSwitch(env.FI_AGENT_ENABLED) === false ||
     manifest?.disabled?.[options.agent] === true;
   // Only the user's protected profile or explicit environment/flags can approve content. A repository cannot raise it.
   const ceiling =
     options.flags?.captureContent ??
-    bool(captureEnv) ??
+    envCapture ??
     (user.captureContent !== false && saved?.captureContent !== false);
   const captureContent = !!merged.captureContent && ceiling;
   // Serialized message/image content cannot be selectively recovered safely: preserve stricter switches by omitting the field.
@@ -588,13 +615,13 @@ export async function resolveConfig(
       "FI_HIDE_INPUT_TEXT",
       "FI_HIDE_INPUT_MESSAGES",
       "FI_HIDE_INPUT_IMAGES",
-    ].some((k) => bool(env[k]) === true);
+    ].some((k) => readHideSwitch(env[k]) === true);
   const hideOutputs =
     !captureContent ||
     ["FI_HIDE_OUTPUTS", "FI_HIDE_OUTPUT_TEXT", "FI_HIDE_OUTPUT_MESSAGES"].some(
-      (k) => bool(env[k]) === true,
+      (k) => readHideSwitch(env[k]) === true,
     );
-  const errorPreference = bool(env.FI_HIDE_ERROR_DETAILS);
+  const errorPreference = readHideSwitch(env.FI_HIDE_ERROR_DETAILS);
   const config: ResolvedConfig = {
     agent: options.agent,
     agentName: slug(merged.agentName) ? merged.agentName : skillHost(options.agent),
@@ -618,7 +645,7 @@ export async function resolveConfig(
       !captureContent ||
       errorPreference === true ||
       (errorPreference === undefined && (hideInputs || hideOutputs)),
-    debug: bool(env.FI_AGENT_DEBUG) ?? false,
+    debug: readSwitch(env.FI_AGENT_DEBUG) ?? false,
   };
   if (hermes)
     config.deliveryBinding = contentHash(

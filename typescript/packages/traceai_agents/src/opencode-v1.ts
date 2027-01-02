@@ -54,7 +54,7 @@ async function inspect(ctx: AdapterContext): Promise<AdapterInspection> {
 }
 async function detect(): Promise<{ supported: boolean; version?: string; reason?: string }> {
   try {
-    const { stdout } = await exec("opencode", ["--version"], { timeout: 5000, maxBuffer: 4096, windowsHide: true });
+    const { stdout } = await exec("opencode", ["--version"], { timeout: 15000, maxBuffer: 4096, windowsHide: true });
     const version = stdout.trim();
     return { supported: supported(version), version: /^\d+\.\d+\.\d+$/.test(version) ? version : undefined, reason: supported(version) ? undefined : "OPENCODE_V1_1_19_OR_NEWER_REQUIRED" };
   } catch { return { supported: false, reason: "OPENCODE_NOT_FOUND" }; }

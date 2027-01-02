@@ -31,7 +31,10 @@ def test_plain_text_and_empty_streams(telemetry, asynchronous, chunks):
     spans = telemetry[1].get_finished_spans()
     assert len(spans) == 1
     attrs = spans[0].attributes
-    assert json.loads(attrs["output.value"])["generated_text"] == "".join(chunks)
+    if chunks:
+        assert attrs["output.value"] == "hello world"
+    else:
+        assert json.loads(attrs["output.value"])["generated_text"] == ""
     assert spans[0].status.status_code == StatusCode.OK
     assert "gen_ai.usage.output_tokens" not in attrs  # Never estimate token counts.
 
@@ -108,7 +111,7 @@ def test_concurrent_async_streams_keep_separate_contexts(telemetry):
     spans = telemetry[1].get_finished_spans()
     assert {span.context.span_id for span in spans} == set(span_ids)
     assert {
-        json.loads(span.attributes["output.value"])["generated_text"] for span in spans
+        span.attributes["output.value"] for span in spans
     } == {"first end", "second end"}
 
 
@@ -185,7 +188,7 @@ def test_full_text_stream_hides_original_prompt(telemetry, asynchronous):
     attrs = exporter.get_finished_spans()[0].attributes
     assert attrs["input.value"] == "__REDACTED__"
     assert "synthetic-secret-prompt" not in encode_spans(exporter.get_finished_spans()).SerializeToString().decode(errors="ignore")
-    assert json.loads(attrs["output.value"])["generated_text"] == "answer"
+    assert attrs["output.value"] == "answer"
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
@@ -288,6 +291,8 @@ def test_full_text_stream_drops_private_prefill(telemetry, include_tokens):
     ))
     spans = exporter.get_finished_spans()
     assert b"synthetic-secret-prompt" not in encode_spans(spans).SerializeToString()
-    assert json.loads(spans[0].attributes["output.value"])["generated_text"] == (
-        " answer" if include_tokens else ""
-    )
+    output = spans[0].attributes["output.value"]
+    if include_tokens:
+        assert output == " answer"
+    else:
+        assert json.loads(output)["generated_text"] == ""

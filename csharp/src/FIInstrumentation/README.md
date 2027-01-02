@@ -21,8 +21,9 @@ starting the application. Keep credentials outside source control.
 
 ```csharp
 using FIInstrumentation;
+using FIInstrumentation.Types;
 
-var tracer = TraceAI.RegisterFromEnvironment();
+var tracer = TraceAI.Register(options => options.ProjectType = ProjectType.Observe);
 try
 {
     tracer.Trace("example", FISpanKind.Chain, span =>
@@ -35,6 +36,9 @@ finally
     TraceAI.Shutdown();
 }
 ```
+
+`ProjectType.Observe` sends the traces to an Observe project with your project name.
+Without it, `Register` and `RegisterFromEnvironment` use `ProjectType.Experiment`.
 
 This creates a manual span, not an LLM request. Provider SDKs and their credentials
 remain the application's responsibility. Use `TraceAI.Register` to configure
@@ -76,7 +80,11 @@ var config = TraceConfig.Builder()
     .HideOutputs()
     .Build();
 
-var tracer = TraceAI.Register(options => options.TraceConfig = config);
+var tracer = TraceAI.Register(options =>
+{
+    options.ProjectType = ProjectType.Observe;
+    options.TraceConfig = config;
+});
 ```
 
 These flags also default from `FI_HIDE_INPUTS` and `FI_HIDE_OUTPUTS`. Hidden values

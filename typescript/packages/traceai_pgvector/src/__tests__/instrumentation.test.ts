@@ -1,4 +1,4 @@
-import { context, trace, SpanStatusCode } from "@opentelemetry/api";
+import { context, diag, trace, SpanStatusCode } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
   BasicTracerProvider,
@@ -275,6 +275,41 @@ for (const [version, pg] of versions) {
       expect(exporter.getFinishedSpans()).toHaveLength(1);
     });
 
+    test("a callback config with private fields does the same as without tracing", () => {
+      class Config {
+        #text = sql;
+        get text() { return this.#text; }
+        callback = jest.fn();
+      }
+      const outcome = (query: Function) => {
+        const { client, submitted } = controlledClient(pg);
+        const config = new Config();
+        try { query.call(client, config); } catch (error) { return (error as Error).message; }
+        submitted[0].callback(null, result);
+        return [submitted[0].text, config.callback.mock.calls];
+      };
+      // The current pg copies the config itself and cannot read this one.
+      expect(outcome(pg.Client.prototype.query)).toEqual(outcome(originalQuery));
+    });
+
+    test("a logger that throws does not keep a query or its result from the application", async () => {
+      diag.setLogger({ verbose() {}, debug() {}, info() {}, warn() { throw new Error("logger failed"); }, error() {} }, { suppressOverrideMessage: true });
+      const getConfig = jest.spyOn(instrumentation, "getConfig").mockImplementation(() => { throw new Error("tracing failed"); });
+      try {
+        const { client, submitted } = controlledClient(pg);
+        const notTraced = client.query(sql);
+        submitted[0].callback(null, result);
+        expect(await notTraced).toBe(result);
+        getConfig.mockRestore();
+        const pending = client.query(sql);
+        submitted[1].callback(null, { ...result, get rows() { throw new Error("rows failed"); } });
+        expect((await pending).rowCount).toBe(1);
+      } finally {
+        getConfig.mockRestore();
+        diag.disable();
+      }
+    });
+
     test("callback configs retain inherited and non-enumerable query fields", () => {
       const { client, submitted } = controlledClient(pg);
       const callback = jest.fn();
@@ -299,6 +334,64 @@ for (const [version, pg] of versions) {
       submitted[0].callback(null, result);
       await pending;
       expect(exporter.getFinishedSpans()).toHaveLength(1);
+    });
+
+    test("a statement with a file in it reaches the database", async () => {
+      const { client, submitted } = controlledClient(pg);
+      const text = `INSERT INTO files(body) VALUES ('${"it''s ".repeat(4_000_000)}')`;
+      const pending = client.query(text);
+      expect(submitted[0].text).toBe(text);
+      submitted[0].callback(null, result);
+      await pending;
+      expect(exporter.getFinishedSpans()[0].attributes["db.collection.name"]).toBe("files");
+    });
+
+    describe("an error of the instrumentation does not reach the application", () => {
+      const reader = require("../queryAttributes");
+      const core = require("@traceai/fi-core");
+      const failure = () => { throw new Error("instrumentation failed"); };
+      const places: Array<[string, () => void]> = [
+        ["isVectorOnlyQuery", () => { jest.spyOn(instrumentation, "vectorOnly", "get").mockReturnValue(true); jest.spyOn(reader, "isVectorOnlyQuery").mockImplementation(failure); }],
+        ["queryAttributes", () => { jest.spyOn(reader, "queryAttributes").mockImplementation(failure); }],
+        ["startSpan", () => { jest.spyOn(core.FITracer.prototype, "startSpan").mockImplementation(failure); }],
+        ["the span at the end", () => { jest.spyOn(core.FITracer.prototype, "startSpan").mockReturnValue({ setAttribute: failure, setStatus: failure, recordException: failure, end: failure, spanContext: failure }); }],
+      ];
+      afterEach(() => jest.restoreAllMocks());
+
+      test.each(places)("%s", async (_name, breakIt) => {
+        breakIt();
+        const { client, submitted } = controlledClient(pg);
+        const byPromise = client.query({ text: sql, values: [1] });
+        const callback = jest.fn();
+        client.query(sql, [2], callback);
+        expect(submitted.map(query => [query.text, query.values])).toEqual([[sql, [1]], [sql, [2]]]); // Each one once.
+        submitted[0].callback(null, result);
+        submitted[1].callback(null, result);
+        await expect(byPromise).resolves.toBe(result);
+        expect(callback.mock.calls).toEqual([[null, result]]);
+      });
+    });
+
+    test("records its own span next to another instrumentation of pg, and leaves that one in place", async () => {
+      instrumentation.disable();
+      const original = pg.Client.prototype.query;
+      const other = jest.fn(function (this: any, ...args: any[]) { return original.apply(this, args); });
+      Object.assign(other, { __wrapped: true, __original: original, __unwrap: () => {} }); // As OpenTelemetry marks its wrappers.
+      pg.Client.prototype.query = other;
+      try {
+        instrumentation.enable();
+        const { client, submitted } = controlledClient(pg);
+        const pending = client.query(sql);
+        submitted[0].callback(null, result);
+        await pending;
+        expect(other).toHaveBeenCalledTimes(1);
+        expect(exporter.getFinishedSpans()).toHaveLength(1);
+        instrumentation.disable();
+        expect(pg.Client.prototype.query).toBe(other);
+      } finally {
+        instrumentation.disable();
+        pg.Client.prototype.query = original;
+      }
     });
 
     test("in-flight callbacks still complete after disable", () => {

@@ -1,6 +1,7 @@
 package ai.traceai.auto;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
@@ -37,6 +38,7 @@ class PrivacyFixturesTest {
     }
 
     /** The shared bundle is read as it is: no case is skipped and no case has an expectation of this agent's own. */
+    @ExtendWith(PairRuleOn.class)
     @Test void everySharedPrivacyFixtureAndIdempotency() throws Exception {
         Object bundle;
         try (var in = WirePrivacy.class.getResourceAsStream("privacy-fixtures.json")) {

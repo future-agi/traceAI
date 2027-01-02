@@ -432,7 +432,38 @@ describe("Bedrock Agents (bedrock-agent-runtime) instrumentation", () => {
     expect(byName(spans, "execute_tool get_weather")).toBeDefined();
   });
 
-  it("keeps code-interpreter error text out of span status", async () => {
+  it.each([
+    [undefined, true], [{ hideOutputs: true, hideErrorDetails: false }, true], [{ hideErrorDetails: true }, false],
+    [{ hideOutputs: true }, false], [{ hideOutputText: true }, false], [{ hideOutputMessages: true }, false],
+    [{ hideInputs: true }, false], [{ hideInputText: true }, false], [{ hideInputMessages: true }, false],
+  ])("gives the reason of a failed step in the span status, with %j: %s", async (traceConfig, shown) => {
+    const { stream } = completionStream([
+      trace({ orchestrationTrace: { invocationInput: { traceId: "c", codeInterpreterInvocationInput: { code: "1/0" } } } }),
+      trace({ orchestrationTrace: { observation: { traceId: "c", codeInterpreterInvocationOutput: {
+        executionOutput: "partial output", executionError: "ZeroDivisionError: division by zero" } } } }),
+      trace({ failureTrace: { traceId: "f", failureCode: 424, failureReason: "Tool lookup_order timed out" } }),
+    ]);
+    const { client, exporter } = setup(() => ({ completion: stream }), traceConfig as any);
+    const response = await client.send(command({ enableTrace: true }));
+    await drain(response.completion as AsyncIterable<Event>);
+    const spans = exporter.getFinishedSpans();
+    const code = byName(spans, "execute_tool code_interpreter")!, failure = byName(spans, "agent_failure")!;
+    expect(code.status).toEqual({ code: SpanStatusCode.ERROR, ...(shown ? { message: "ZeroDivisionError: division by zero" } : {}) });
+    expect(failure.status).toEqual({ code: SpanStatusCode.ERROR, ...(shown ? { message: "Tool lookup_order timed out" } : {}) });
+    expect([attr(code, "error.type"), attr(failure, "error.type")]).toEqual(["CodeInterpreterExecutionError", "424"]);
+  });
+
+  it("uses the code of a failed step without a reason", async () => {
+    for (const [failureTrace, message] of [[{ failureCode: 500 }, "500"], [{}, "AgentFailure"]] as const) {
+      const { stream } = completionStream([trace({ failureTrace })]);
+      const { client, exporter } = setup(() => ({ completion: stream }));
+      const response = await client.send(command({ enableTrace: true }));
+      await drain(response.completion as AsyncIterable<Event>);
+      expect(byName(exporter.getFinishedSpans(), "agent_failure")!.status).toEqual({ code: SpanStatusCode.ERROR, message });
+    }
+  });
+
+  it("keeps code-interpreter error text out of the span with hidden outputs", async () => {
     const codeEvents = (): Event[] => [
       trace({
         orchestrationTrace: {
@@ -465,7 +496,6 @@ describe("Bedrock Agents (bedrock-agent-runtime) instrumentation", () => {
       const tool = byName(spans, "execute_tool code_interpreter")!;
       expect(tool).toBeDefined();
       expect(tool.status.code).toBe(SpanStatusCode.ERROR);
-      expect(tool.status.message ?? "").not.toContain("secret-trace");
       expect(attr(tool, "error.type")).toBe("CodeInterpreterExecutionError");
       if (traceConfig?.hideOutputs) {
         // Hidden outputs: the error text appears in no attribute, status or event of any span.
@@ -481,7 +511,7 @@ describe("Bedrock Agents (bedrock-agent-runtime) instrumentation", () => {
     }
   });
 
-  it("keeps agent failure text out of span status", async () => {
+  it("keeps agent failure text out of the span with hidden outputs", async () => {
     const failureEvents = (failureCode?: number): Event[] => [
       trace({
         failureTrace: {
@@ -504,7 +534,6 @@ describe("Bedrock Agents (bedrock-agent-runtime) instrumentation", () => {
         const failure = byName(spans, "agent_failure")!;
         expect(failure).toBeDefined();
         expect(failure.status.code).toBe(SpanStatusCode.ERROR);
-        expect(failure.status.message ?? "").toBe("");
         expect(attr(failure, "error.type")).toBe(failureCode === undefined ? "AgentFailure" : "500");
         if (traceConfig?.hideOutputs) {
           // Hidden outputs: the failure text appears in no attribute, status or event of any span.

@@ -337,7 +337,12 @@ export default function futureAgi(api: OmpExtensionAPI): void {
         output,
         outcome: e.isError ? "error" : "success",
       });
-      appendContext(s, "tool", output);
+      // The model reads the content parts only; details are host metadata.
+      appendContext(
+        s,
+        "tool",
+        output && (redact(messageText(e.result?.content)) || output),
+      );
       // Keep the span ID until work completion: background children can start/settle after a
       // task tool returns its job ID. end() is idempotent in the shared core.
     }

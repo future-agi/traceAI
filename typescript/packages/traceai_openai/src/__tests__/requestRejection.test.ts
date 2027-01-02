@@ -21,21 +21,31 @@ function completed(endpoint: string, mode: string, instrumented: boolean) {
 }
 
 describe.each(["chat", "embeddings"])("dropped request rejections: %s", endpoint => {
-  test("emits exactly one unhandledRejection like the native SDK", () => {
-    const native = completed(endpoint, "dropped", false);
-    const traced = completed(endpoint, "dropped", true);
-    expect(native.unhandled_events).toHaveLength(1);
-    expect(traced.unhandled_events).toEqual(native.unhandled_events);
-    expect(traced.spans).toEqual([{ status: 2, exceptions: 1 }]);
-  }, 30000);
-
-  test("exits nonzero under Node's throw policy like the native SDK", () => {
+  test("a request that nobody waits for keeps the program running, with one warning and one failed span", () => {
     const native = run(endpoint, "default-exit", false);
     const traced = run(endpoint, "default-exit", true);
     expect(native.status).toBe(1);
-    expect(native.stderr).toContain("synthetic request failure");
-    expect(traced.status).toBe(native.status);
+    expect(traced.status).toBe(0);
+    expect(JSON.parse(traced.stdout.trim().split("\n").pop()!).spans).toEqual([{ status: 2, exceptions: 1 }]);
+    expect(traced.stderr.match(/\[@traceai\/openai\]/g)).toHaveLength(1);
+    expect(traced.stderr).toContain("(AuthenticationError, status 401)");
+    // The provider's message can contain request content.
+    expect(traced.stderr).not.toContain("synthetic request failure");
+  }, 30000);
+
+  test("a request that is awaited after it failed still rejects with the error of the SDK", () => {
+    const traced = completed(endpoint, "late", true);
+    expect(traced.caught).toEqual({ name: "Error", message: "401 synthetic request failure", status: 401, code: "offline_failure" });
+    expect(traced.sameError).toBe(true);
+    expect(traced.unhandled_events).toEqual([]);
+    expect(traced.spans).toEqual([{ status: 2, exceptions: 1 }]);
+  }, 30000);
+
+  test("a chain without an error handler still ends the program", () => {
+    const traced = run(endpoint, "unhandled-chain", true);
+    expect(traced.status).toBe(1);
     expect(traced.stderr).toContain("synthetic request failure");
+    expect(traced.stderr).not.toContain("[@traceai/openai]");
   }, 30000);
 });
 

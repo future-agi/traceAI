@@ -267,6 +267,27 @@ class NativeTelemetryTest {
     }
 
     @Test
+    void nativeErrorDetailsHoldNoCredential() {
+        String key = "sk-" + "Synthetic0123456789".repeat(2);
+        Span owner = provider.get("traceai-test").spanBuilder("owner").startSpan();
+        TracedInvocation invocation = new TracedInvocation(tracer(), owner, Context.root().with(owner));
+        Span nativeSpan = NativeTelemetry.create(invocation).spanBuilder("chat.completions test").startSpan();
+        nativeSpan.recordException(new IllegalStateException("bad key " + key),
+            io.opentelemetry.api.common.Attributes.of(AttributeKey.stringKey("retry"), "no"));
+        nativeSpan.setStatus(StatusCode.ERROR, "bad key " + key);
+        nativeSpan.end();
+        owner.end();
+
+        SpanData llm = only(exporter.getFinishedSpanItems(), "LLM");
+        assertThat(llm.getStatus().getDescription()).isEqualTo("bad key <redacted>");
+        assertThat(llm.getEvents()).hasSize(1);
+        assertThat(llm.getEvents().get(0).getAttributes().get(AttributeKey.stringKey("exception.message")))
+            .isEqualTo("bad key <redacted>");
+        assertThat(llm.getEvents().get(0).getAttributes().get(AttributeKey.stringKey("retry"))).isEqualTo("no");
+        assertThat(llm.toString()).doesNotContain(key);
+    }
+
+    @Test
     void kernelInvocationIsLazyAndEachSubscriptionIsTracedSeparately() {
         Kernel kernel = Kernel.builder().withAIService(ChatCompletionService.class, openAi.chatService()).build();
         KernelFunction<String> function = KernelFunction.<String>createFromPrompt("Say hello").build();

@@ -18,6 +18,11 @@ import java.util.List;
  * attributes, an optional OpenTelemetry {@link ContextKey}, or {@link ContextAttributes},
  * hashes it into {@code 0..9999}, and keeps every trace whose bucket is strictly below
  * {@code round(rate * 10_000)}.</p>
+ *
+ * <p>Used as the provider's sampler, this class decides every span on its own, from that span's
+ * start attributes and context. When only some spans of a trace start with the contact, as with
+ * {@code session.id} in the root's start attributes, a trace can lose spans: use
+ * {@link ContactSampling#parentBasedContactSampler(double)} to keep whole traces.</p>
  */
 public final class ContactSampler implements Sampler {
 

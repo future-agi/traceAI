@@ -20,6 +20,7 @@ import { collectionEnabled } from "@traceai/agent-core/control";
 import { EVENTS, nativeConflict } from "./paths.js";
 import { registeredFor } from "./registration.js";
 import {
+  CONTENT_TIME_LIMIT,
   exportTurn,
   hasTerminalResponse,
   messageIndex,
@@ -33,8 +34,12 @@ import {
 } from "./transcript.js";
 
 const STATE_LIMIT = 1024 * 1024;
-// Leave time for export inside the bundled hook's eight-second capture budget.
+// The bundled hook ends itself after this time; Goose stops it after ten seconds.
+const HOOK_BUDGET_MS = 8500;
+// Leave time for export inside that budget.
 const TERMINAL_WAIT_MS = 6500;
+// Content is read until here; the rest of the budget sends what is left without it.
+const CONTENT_BUDGET_MS = 7900;
 // Only called while holding this session's recoverable .hook-lock. Keep one
 // lease per state write; legacy O_EXCL .lock claims are intentionally inert.
 const saveState = (file: string, state: SessionState) =>
@@ -64,7 +69,7 @@ const policy = (c: ResolvedConfig) =>
       c.hideErrorDetails,
     ]),
   );
-async function diagnostic(c: ResolvedConfig, code: string) {
+async function diagnostic(c: ResolvedConfig, code: string, keepReason = false) {
   await updateJson<Record<string, unknown>>(
     deliveryStatePath(c),
     (old) => ({
@@ -74,11 +79,25 @@ async function diagnostic(c: ResolvedConfig, code: string) {
       ...old,
       ...(c.deliveryBinding ? { binding: c.deliveryBinding } : {}),
       activatedAt: old?.activatedAt ?? new Date().toISOString(),
-      lastError: code,
+      lastError: (keepReason && old?.lastError) || code,
     }),
   ).catch(() => {});
 }
+async function send(
+  config: ResolvedConfig,
+  session: string,
+  state: SessionState,
+  rows: Row[],
+  started: number,
+) {
+  const contentDeadline = started + CONTENT_BUDGET_MS;
+  // The export has written its own reason by now, or cleared an older one when spans arrived.
+  // A refused key or an unreachable server matters more than the missing text.
+  if (await exportTurn(config, session, { ...state, contentDeadline }, rows))
+    await diagnostic(config, CONTENT_TIME_LIMIT, true);
+}
 export async function handleHook(event: Hook): Promise<void> {
+  const started = Date.now();
   if (
     !event ||
     typeof event !== "object" ||
@@ -219,7 +238,7 @@ export async function handleHook(event: Hook): Promise<void> {
       // Commit the new boundary before delivery; ambiguous delivery is never retried.
       await saveState(file, state);
       if (previous?.pending)
-        await exportTurn(config, event.session_id, previous, previousRows);
+        await send(config, event.session_id, previous, previousRows, started);
       return;
     }
     if (!state?.pending) return;
@@ -312,7 +331,7 @@ export async function handleHook(event: Hook): Promise<void> {
         state.policy !== policy(config)
       )
         return;
-      await exportTurn(config, event.session_id, state, rows);
+      await send(config, event.session_id, state, rows, started);
     }
   } catch (e) {
     const message =
@@ -330,7 +349,7 @@ async function main() {
     process.env.FI_AGENT_CONFIG_DIR = process.argv[2];
   }
   // Never emit stdout, stderr or a nonzero exit into the host's decision channel.
-  const deadline = setTimeout(() => process.exit(0), 8000);
+  const deadline = setTimeout(() => process.exit(0), HOOK_BUDGET_MS);
   let size = 0;
   const buffers: Buffer[] = [];
   try {

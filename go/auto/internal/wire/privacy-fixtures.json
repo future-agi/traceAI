@@ -59686,7 +59686,7 @@
         "path": "arbitrary",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-standard-request_headers",
@@ -59698,7 +59698,7 @@
         "path": "X-Payload",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-standard-request_body",
@@ -59710,7 +59710,7 @@
         "path": "nested.payload",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-standard-response_body",
@@ -59722,7 +59722,7 @@
         "path": "content",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-standard-attribute_keys",
@@ -59734,7 +59734,7 @@
         "path": "attachment",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-standard-flattened_paths",
@@ -59746,7 +59746,7 @@
         "path": "output.attachment",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-standard-indexed_paths",
@@ -59758,7 +59758,7 @@
         "path": "output.attachment.0",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-standard-query",
@@ -59770,7 +59770,7 @@
         "path": "",
         "value": "https://example.invalid/?blob=%2F%2FuQZAAA"
       },
-      "expected": "https://example.invalid/?blob=<omitted: 8 base64 chars>"
+      "expected": "https://example.invalid/?blob=%2F%2FuQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-magic_bytes",
@@ -59782,7 +59782,7 @@
         "path": "arbitrary",
         "value": "__uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-request_headers",
@@ -59794,7 +59794,7 @@
         "path": "X-Payload",
         "value": "__uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-request_body",
@@ -59806,7 +59806,7 @@
         "path": "nested.payload",
         "value": "__uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-response_body",
@@ -59818,7 +59818,7 @@
         "path": "content",
         "value": "__uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-attribute_keys",
@@ -59830,7 +59830,7 @@
         "path": "attachment",
         "value": "__uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-flattened_paths",
@@ -59842,7 +59842,7 @@
         "path": "output.attachment",
         "value": "__uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-indexed_paths",
@@ -59854,7 +59854,7 @@
         "path": "output.attachment.0",
         "value": "__uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-urlsafe-query",
@@ -59866,7 +59866,7 @@
         "path": "",
         "value": "https://example.invalid/?blob=__uQZAAA"
       },
-      "expected": "https://example.invalid/?blob=<omitted: 8 base64 chars>"
+      "expected": "https://example.invalid/?blob=__uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-magic_bytes",
@@ -59878,7 +59878,7 @@
         "path": "arbitrary",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-request_headers",
@@ -59890,7 +59890,7 @@
         "path": "X-Payload",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-request_body",
@@ -59902,7 +59902,7 @@
         "path": "nested.payload",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-response_body",
@@ -59914,7 +59914,7 @@
         "path": "content",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-attribute_keys",
@@ -59926,7 +59926,7 @@
         "path": "attachment",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-flattened_paths",
@@ -59938,7 +59938,7 @@
         "path": "output.attachment",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-indexed_paths",
@@ -59950,7 +59950,7 @@
         "path": "output.attachment.0",
         "value": "//uQZAAA"
       },
-      "expected": "<omitted: 8 base64 chars>"
+      "expected": "//uQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-unpadded-query",
@@ -59962,7 +59962,7 @@
         "path": "",
         "value": "https://example.invalid/?blob=%2F%2FuQZAAA"
       },
-      "expected": "https://example.invalid/?blob=<omitted: 8 base64 chars>"
+      "expected": "https://example.invalid/?blob=%2F%2FuQZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-magic_bytes",
@@ -59974,7 +59974,7 @@
         "path": "arbitrary",
         "value": "//uQ\r\nZAAA"
       },
-      "expected": "<omitted: 10 base64 chars>"
+      "expected": "//uQ\r\nZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-request_headers",
@@ -59986,7 +59986,7 @@
         "path": "X-Payload",
         "value": "//uQ\r\nZAAA"
       },
-      "expected": "<omitted: 10 base64 chars>"
+      "expected": "//uQ\r\nZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-request_body",
@@ -59998,7 +59998,7 @@
         "path": "nested.payload",
         "value": "//uQ\r\nZAAA"
       },
-      "expected": "<omitted: 10 base64 chars>"
+      "expected": "//uQ\r\nZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-response_body",
@@ -60010,7 +60010,7 @@
         "path": "content",
         "value": "//uQ\r\nZAAA"
       },
-      "expected": "<omitted: 10 base64 chars>"
+      "expected": "//uQ\r\nZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-attribute_keys",
@@ -60022,7 +60022,7 @@
         "path": "attachment",
         "value": "//uQ\r\nZAAA"
       },
-      "expected": "<omitted: 10 base64 chars>"
+      "expected": "//uQ\r\nZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-flattened_paths",
@@ -60034,7 +60034,7 @@
         "path": "output.attachment",
         "value": "//uQ\r\nZAAA"
       },
-      "expected": "<omitted: 10 base64 chars>"
+      "expected": "//uQ\r\nZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-indexed_paths",
@@ -60046,7 +60046,7 @@
         "path": "output.attachment.0",
         "value": "//uQ\r\nZAAA"
       },
-      "expected": "<omitted: 10 base64 chars>"
+      "expected": "//uQ\r\nZAAA"
     },
     {
       "name": "magic-mp3-frame-sync-wrapped-query",
@@ -60058,7 +60058,7 @@
         "path": "",
         "value": "https://example.invalid/?blob=%2F%2FuQ%0D%0AZAAA"
       },
-      "expected": "https://example.invalid/?blob=<omitted: 10 base64 chars>"
+      "expected": "https://example.invalid/?blob=%2F%2FuQ%0D%0AZAAA"
     },
     {
       "name": "magic-ogg-standard-magic_bytes",
@@ -123473,6 +123473,1684 @@
       },
       "expected": {
         "url": "https://e.invalid/?q=<redacted><redacted>"
+      }
+    },
+    {
+      "name": "magic-short-name-__start__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__start__"
+      },
+      "expected": "__start__"
+    },
+    {
+      "name": "magic-short-name-__start__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__start__"
+      },
+      "expected": "__start__"
+    },
+    {
+      "name": "magic-short-name-__start__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__start__"
+      },
+      "expected": "__start__"
+    },
+    {
+      "name": "magic-short-name-__start__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__start__"
+      },
+      "expected": "__start__"
+    },
+    {
+      "name": "magic-short-name-__start__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__start__"
+      },
+      "expected": "__start__"
+    },
+    {
+      "name": "magic-short-name-__end__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__end__"
+      },
+      "expected": "__end__"
+    },
+    {
+      "name": "magic-short-name-__end__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__end__"
+      },
+      "expected": "__end__"
+    },
+    {
+      "name": "magic-short-name-__end__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__end__"
+      },
+      "expected": "__end__"
+    },
+    {
+      "name": "magic-short-name-__end__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__end__"
+      },
+      "expected": "__end__"
+    },
+    {
+      "name": "magic-short-name-__end__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__end__"
+      },
+      "expected": "__end__"
+    },
+    {
+      "name": "magic-short-name-__init__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__init__"
+      },
+      "expected": "__init__"
+    },
+    {
+      "name": "magic-short-name-__init__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__init__"
+      },
+      "expected": "__init__"
+    },
+    {
+      "name": "magic-short-name-__init__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__init__"
+      },
+      "expected": "__init__"
+    },
+    {
+      "name": "magic-short-name-__init__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__init__"
+      },
+      "expected": "__init__"
+    },
+    {
+      "name": "magic-short-name-__init__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__init__"
+      },
+      "expected": "__init__"
+    },
+    {
+      "name": "magic-short-name-__main__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__main__"
+      },
+      "expected": "__main__"
+    },
+    {
+      "name": "magic-short-name-__main__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__main__"
+      },
+      "expected": "__main__"
+    },
+    {
+      "name": "magic-short-name-__main__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__main__"
+      },
+      "expected": "__main__"
+    },
+    {
+      "name": "magic-short-name-__main__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__main__"
+      },
+      "expected": "__main__"
+    },
+    {
+      "name": "magic-short-name-__main__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__main__"
+      },
+      "expected": "__main__"
+    },
+    {
+      "name": "magic-short-name-__call__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__call__"
+      },
+      "expected": "__call__"
+    },
+    {
+      "name": "magic-short-name-__call__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__call__"
+      },
+      "expected": "__call__"
+    },
+    {
+      "name": "magic-short-name-__call__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__call__"
+      },
+      "expected": "__call__"
+    },
+    {
+      "name": "magic-short-name-__call__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__call__"
+      },
+      "expected": "__call__"
+    },
+    {
+      "name": "magic-short-name-__call__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__call__"
+      },
+      "expected": "__call__"
+    },
+    {
+      "name": "magic-short-name-__name__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__name__"
+      },
+      "expected": "__name__"
+    },
+    {
+      "name": "magic-short-name-__name__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__name__"
+      },
+      "expected": "__name__"
+    },
+    {
+      "name": "magic-short-name-__name__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__name__"
+      },
+      "expected": "__name__"
+    },
+    {
+      "name": "magic-short-name-__name__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__name__"
+      },
+      "expected": "__name__"
+    },
+    {
+      "name": "magic-short-name-__name__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__name__"
+      },
+      "expected": "__name__"
+    },
+    {
+      "name": "magic-short-name-__root__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__root__"
+      },
+      "expected": "__root__"
+    },
+    {
+      "name": "magic-short-name-__root__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__root__"
+      },
+      "expected": "__root__"
+    },
+    {
+      "name": "magic-short-name-__root__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__root__"
+      },
+      "expected": "__root__"
+    },
+    {
+      "name": "magic-short-name-__root__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__root__"
+      },
+      "expected": "__root__"
+    },
+    {
+      "name": "magic-short-name-__root__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__root__"
+      },
+      "expected": "__root__"
+    },
+    {
+      "name": "magic-short-name-__pregel_pull-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__pregel_pull"
+      },
+      "expected": "__pregel_pull"
+    },
+    {
+      "name": "magic-short-name-__pregel_pull-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__pregel_pull"
+      },
+      "expected": "__pregel_pull"
+    },
+    {
+      "name": "magic-short-name-__pregel_pull-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__pregel_pull"
+      },
+      "expected": "__pregel_pull"
+    },
+    {
+      "name": "magic-short-name-__pregel_pull-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__pregel_pull"
+      },
+      "expected": "__pregel_pull"
+    },
+    {
+      "name": "magic-short-name-__pregel_pull-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__pregel_pull"
+      },
+      "expected": "__pregel_pull"
+    },
+    {
+      "name": "magic-short-name-__pregel_tasks-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__pregel_tasks"
+      },
+      "expected": "__pregel_tasks"
+    },
+    {
+      "name": "magic-short-name-__pregel_tasks-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__pregel_tasks"
+      },
+      "expected": "__pregel_tasks"
+    },
+    {
+      "name": "magic-short-name-__pregel_tasks-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__pregel_tasks"
+      },
+      "expected": "__pregel_tasks"
+    },
+    {
+      "name": "magic-short-name-__pregel_tasks-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__pregel_tasks"
+      },
+      "expected": "__pregel_tasks"
+    },
+    {
+      "name": "magic-short-name-__pregel_tasks-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__pregel_tasks"
+      },
+      "expected": "__pregel_tasks"
+    },
+    {
+      "name": "magic-short-name-__interrupt__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__interrupt__"
+      },
+      "expected": "__interrupt__"
+    },
+    {
+      "name": "magic-short-name-__interrupt__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__interrupt__"
+      },
+      "expected": "__interrupt__"
+    },
+    {
+      "name": "magic-short-name-__interrupt__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__interrupt__"
+      },
+      "expected": "__interrupt__"
+    },
+    {
+      "name": "magic-short-name-__interrupt__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__interrupt__"
+      },
+      "expected": "__interrupt__"
+    },
+    {
+      "name": "magic-short-name-__interrupt__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__interrupt__"
+      },
+      "expected": "__interrupt__"
+    },
+    {
+      "name": "magic-short-name-__esModule-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__esModule"
+      },
+      "expected": "__esModule"
+    },
+    {
+      "name": "magic-short-name-__esModule-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__esModule"
+      },
+      "expected": "__esModule"
+    },
+    {
+      "name": "magic-short-name-__esModule-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__esModule"
+      },
+      "expected": "__esModule"
+    },
+    {
+      "name": "magic-short-name-__esModule-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__esModule"
+      },
+      "expected": "__esModule"
+    },
+    {
+      "name": "magic-short-name-__esModule-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__esModule"
+      },
+      "expected": "__esModule"
+    },
+    {
+      "name": "magic-short-name-__attribute__visibility__-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__attribute__visibility__"
+      },
+      "expected": "__attribute__visibility__"
+    },
+    {
+      "name": "magic-short-name-__attribute__visibility__-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__attribute__visibility__"
+      },
+      "expected": "__attribute__visibility__"
+    },
+    {
+      "name": "magic-short-name-__attribute__visibility__-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__attribute__visibility__"
+      },
+      "expected": "__attribute__visibility__"
+    },
+    {
+      "name": "magic-short-name-__attribute__visibility__-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__attribute__visibility__"
+      },
+      "expected": "__attribute__visibility__"
+    },
+    {
+      "name": "magic-short-name-__attribute__visibility__-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__attribute__visibility__"
+      },
+      "expected": "__attribute__visibility__"
+    },
+    {
+      "name": "magic-short-name-//github-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//github"
+      },
+      "expected": "//github"
+    },
+    {
+      "name": "magic-short-name-//github-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "//github"
+      },
+      "expected": "//github"
+    },
+    {
+      "name": "magic-short-name-//github-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "//github"
+      },
+      "expected": "//github"
+    },
+    {
+      "name": "magic-short-name-//github-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "//github"
+      },
+      "expected": "//github"
+    },
+    {
+      "name": "magic-short-name-//github-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "//github"
+      },
+      "expected": "//github"
+    },
+    {
+      "name": "magic-short-name-//cdn/lib/app-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//cdn/lib/app"
+      },
+      "expected": "//cdn/lib/app"
+    },
+    {
+      "name": "magic-short-name-//cdn/lib/app-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "//cdn/lib/app"
+      },
+      "expected": "//cdn/lib/app"
+    },
+    {
+      "name": "magic-short-name-//cdn/lib/app-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "//cdn/lib/app"
+      },
+      "expected": "//cdn/lib/app"
+    },
+    {
+      "name": "magic-short-name-//cdn/lib/app-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "//cdn/lib/app"
+      },
+      "expected": "//cdn/lib/app"
+    },
+    {
+      "name": "magic-short-name-//cdn/lib/app-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "//cdn/lib/app"
+      },
+      "expected": "//cdn/lib/app"
+    },
+    {
+      "name": "magic-short-name-///home/app/src-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "///home/app/src"
+      },
+      "expected": "///home/app/src"
+    },
+    {
+      "name": "magic-short-name-///home/app/src-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "///home/app/src"
+      },
+      "expected": "///home/app/src"
+    },
+    {
+      "name": "magic-short-name-///home/app/src-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "///home/app/src"
+      },
+      "expected": "///home/app/src"
+    },
+    {
+      "name": "magic-short-name-///home/app/src-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "///home/app/src"
+      },
+      "expected": "///home/app/src"
+    },
+    {
+      "name": "magic-short-name-///home/app/src-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "///home/app/src"
+      },
+      "expected": "///home/app/src"
+    },
+    {
+      "name": "magic-short-name-/-/health-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "/-/health"
+      },
+      "expected": "/-/health"
+    },
+    {
+      "name": "magic-short-name-/-/health-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "/-/health"
+      },
+      "expected": "/-/health"
+    },
+    {
+      "name": "magic-short-name-/-/health-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "/-/health"
+      },
+      "expected": "/-/health"
+    },
+    {
+      "name": "magic-short-name-/-/health-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "/-/health"
+      },
+      "expected": "/-/health"
+    },
+    {
+      "name": "magic-short-name-/-/health-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "/-/health"
+      },
+      "expected": "/-/health"
+    },
+    {
+      "name": "magic-short-name-_-_-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "_-_"
+      },
+      "expected": "_-_"
+    },
+    {
+      "name": "magic-short-name-_-_-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "_-_"
+      },
+      "expected": "_-_"
+    },
+    {
+      "name": "magic-short-name-_-_-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "_-_"
+      },
+      "expected": "_-_"
+    },
+    {
+      "name": "magic-short-name-_-_-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "_-_"
+      },
+      "expected": "_-_"
+    },
+    {
+      "name": "magic-short-name-_-_-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "_-_"
+      },
+      "expected": "_-_"
+    },
+    {
+      "name": "magic-short-name-__git_complete_config_variable_name_and_value-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__git_complete_config_variable_name_and_value"
+      },
+      "expected": "__git_complete_config_variable_name_and_value"
+    },
+    {
+      "name": "magic-short-name-__git_complete_config_variable_name_and_value-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "__git_complete_config_variable_name_and_value"
+      },
+      "expected": "__git_complete_config_variable_name_and_value"
+    },
+    {
+      "name": "magic-short-name-__git_complete_config_variable_name_and_value-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__git_complete_config_variable_name_and_value"
+      },
+      "expected": "__git_complete_config_variable_name_and_value"
+    },
+    {
+      "name": "magic-short-name-__git_complete_config_variable_name_and_value-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "__git_complete_config_variable_name_and_value"
+      },
+      "expected": "__git_complete_config_variable_name_and_value"
+    },
+    {
+      "name": "magic-short-name-__git_complete_config_variable_name_and_value-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "__git_complete_config_variable_name_and_value"
+      },
+      "expected": "__git_complete_config_variable_name_and_value"
+    },
+    {
+      "name": "magic-short-name-_-4kTq9vXzR1mWc7LpYb2N-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "_-4kTq9vXzR1mWc7LpYb2N"
+      },
+      "expected": "_-4kTq9vXzR1mWc7LpYb2N"
+    },
+    {
+      "name": "magic-short-name-_-4kTq9vXzR1mWc7LpYb2N-request_headers",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_headers",
+        "path": "X-Payload",
+        "value": "_-4kTq9vXzR1mWc7LpYb2N"
+      },
+      "expected": "_-4kTq9vXzR1mWc7LpYb2N"
+    },
+    {
+      "name": "magic-short-name-_-4kTq9vXzR1mWc7LpYb2N-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "_-4kTq9vXzR1mWc7LpYb2N"
+      },
+      "expected": "_-4kTq9vXzR1mWc7LpYb2N"
+    },
+    {
+      "name": "magic-short-name-_-4kTq9vXzR1mWc7LpYb2N-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "_-4kTq9vXzR1mWc7LpYb2N"
+      },
+      "expected": "_-4kTq9vXzR1mWc7LpYb2N"
+    },
+    {
+      "name": "magic-short-name-_-4kTq9vXzR1mWc7LpYb2N-indexed_paths",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "metadata.langgraph_path.0",
+        "value": "_-4kTq9vXzR1mWc7LpYb2N"
+      },
+      "expected": "_-4kTq9vXzR1mWc7LpYb2N"
+    },
+    {
+      "name": "magic-short-name-__start__-router-text",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "{\"output\": \"__start__\"}"
+      },
+      "expected": "{\"output\": \"__start__\"}"
+    },
+    {
+      "name": "magic-short-name-__start__-router-object",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "output": "__start__",
+          "path": [
+            "__pregel_pull",
+            "__start__"
+          ]
+        }
+      },
+      "expected": {
+        "output": "__start__",
+        "path": [
+          "__pregel_pull",
+          "__start__"
+        ]
+      }
+    },
+    {
+      "name": "magic-short-name-__start__-map-key",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "__start__": "node"
+        }
+      },
+      "expected": {
+        "__start__": "node"
+      }
+    },
+    {
+      "name": "magic-short-name-__start__-prose",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "edge __start__ to __end__"
+      },
+      "expected": "edge __start__ to __end__"
+    },
+    {
+      "name": "magic-short-name-__start__-query",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_query",
+        "path": "",
+        "value": "https://example.invalid/?node=__start__"
+      },
+      "expected": "https://example.invalid/?node=__start__"
+    },
+    {
+      "name": "magic-short-name-__end__-router-text",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "{\"output\": \"__end__\"}"
+      },
+      "expected": "{\"output\": \"__end__\"}"
+    },
+    {
+      "name": "magic-short-name-__end__-router-object",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "output": "__end__",
+          "path": [
+            "__pregel_pull",
+            "__end__"
+          ]
+        }
+      },
+      "expected": {
+        "output": "__end__",
+        "path": [
+          "__pregel_pull",
+          "__end__"
+        ]
+      }
+    },
+    {
+      "name": "magic-short-name-__end__-map-key",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "__end__": "node"
+        }
+      },
+      "expected": {
+        "__end__": "node"
+      }
+    },
+    {
+      "name": "magic-short-name-__end__-prose",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "edge __end__ to __end__"
+      },
+      "expected": "edge __end__ to __end__"
+    },
+    {
+      "name": "magic-short-name-__end__-query",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_query",
+        "path": "",
+        "value": "https://example.invalid/?node=__end__"
+      },
+      "expected": "https://example.invalid/?node=__end__"
+    },
+    {
+      "name": "magic-short-name-__init__-router-text",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "{\"output\": \"__init__\"}"
+      },
+      "expected": "{\"output\": \"__init__\"}"
+    },
+    {
+      "name": "magic-short-name-__init__-router-object",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "output": "__init__",
+          "path": [
+            "__pregel_pull",
+            "__init__"
+          ]
+        }
+      },
+      "expected": {
+        "output": "__init__",
+        "path": [
+          "__pregel_pull",
+          "__init__"
+        ]
+      }
+    },
+    {
+      "name": "magic-short-name-__init__-map-key",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "__init__": "node"
+        }
+      },
+      "expected": {
+        "__init__": "node"
+      }
+    },
+    {
+      "name": "magic-short-name-__init__-prose",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "edge __init__ to __end__"
+      },
+      "expected": "edge __init__ to __end__"
+    },
+    {
+      "name": "magic-short-name-__init__-query",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_query",
+        "path": "",
+        "value": "https://example.invalid/?node=__init__"
+      },
+      "expected": "https://example.invalid/?node=__init__"
+    },
+    {
+      "name": "magic-short-name-__main__-router-text",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.value",
+        "value": "{\"output\": \"__main__\"}"
+      },
+      "expected": "{\"output\": \"__main__\"}"
+    },
+    {
+      "name": "magic-short-name-__main__-router-object",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "output": "__main__",
+          "path": [
+            "__pregel_pull",
+            "__main__"
+          ]
+        }
+      },
+      "expected": {
+        "output": "__main__",
+        "path": [
+          "__pregel_pull",
+          "__main__"
+        ]
+      }
+    },
+    {
+      "name": "magic-short-name-__main__-map-key",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "__main__": "node"
+        }
+      },
+      "expected": {
+        "__main__": "node"
+      }
+    },
+    {
+      "name": "magic-short-name-__main__-prose",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "free_text_urls",
+        "path": "",
+        "value": "edge __main__ to __end__"
+      },
+      "expected": "edge __main__ to __end__"
+    },
+    {
+      "name": "magic-short-name-__main__-query",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "request_query",
+        "path": "",
+        "value": "https://example.invalid/?node=__main__"
+      },
+      "expected": "https://example.invalid/?node=__main__"
+    },
+    {
+      "name": "magic-mp3-frame-standard-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 68 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-standard-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "//uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 68 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-standard-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.attachment",
+        "value": "//uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 68 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-urlsafe-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "__uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 68 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-urlsafe-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "__uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 68 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-urlsafe-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.attachment",
+        "value": "__uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 68 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-unpadded-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": "<omitted: 67 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-unpadded-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "//uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": "<omitted: 67 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-unpadded-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.attachment",
+        "value": "//uQZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": "<omitted: 67 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-wrapped-magic_bytes",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//uQ\r\nZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 70 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-wrapped-response_body",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "content",
+        "value": "//uQ\r\nZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 70 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-frame-wrapped-attribute_keys",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "attribute_keys",
+        "path": "output.attachment",
+        "value": "//uQ\r\nZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      "expected": "<omitted: 70 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-chars-63",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//uQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": "//uQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "name": "magic-mp3-chars-64",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//uQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": "<omitted: 64 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-chars-65",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "magic_bytes",
+        "path": "arbitrary",
+        "value": "//uQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": "<omitted: 65 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-short-audio.data",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "audio.data",
+        "value": "//uQZAAA"
+      },
+      "expected": "<omitted: 8 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-short-input_audio.0",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "input_audio.0",
+        "value": "//uQZAAA"
+      },
+      "expected": "<omitted: 8 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-short-output.audio_base64",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "indexed_paths",
+        "path": "output.audio_base64",
+        "value": "//uQZAAA"
+      },
+      "expected": "<omitted: 8 base64 chars>"
+    },
+    {
+      "name": "magic-mp3-short-mime",
+      "covers": [
+        "magic-min-chars"
+      ],
+      "input": {
+        "site": "response_body",
+        "path": "",
+        "value": {
+          "mime_type": "audio/mpeg",
+          "data": "//uQZAAA"
+        }
+      },
+      "expected": {
+        "mime_type": "audio/mpeg",
+        "data": "<omitted: 8 base64 chars>"
       }
     }
   ]

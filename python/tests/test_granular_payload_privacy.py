@@ -27,6 +27,18 @@ def test_opaque_payloads_are_not_evaluated(flag, keys):
     assert config.mask("gen_ai.usage.input_tokens", 12) == 12
 
 
+@pytest.mark.parametrize("flag", ["hide_inputs", "hide_input_messages", "hide_input_text"])
+@pytest.mark.parametrize("key", [
+    "gen_ai.prompts", "gen_ai.prompts.0", "gen_ai.system_instructions",
+    "gen_ai.retrieval.query", "gen_ai.reranker.query", "reranker.query",
+    "gen_ai.reranker.input_documents", "reranker.input_documents.0.document.content",
+    "gen_ai.image.prompt", "gen_ai.image.negative_prompt",
+])
+def test_input_text_outside_messages_follows_every_text_setting(flag, key):
+    assert TraceConfig(**{flag: True}).mask(key, "private") == REDACTED_VALUE
+    assert TraceConfig(hide_outputs=True, hide_input_images=True).mask(key, "visible") == "visible"
+
+
 @pytest.mark.parametrize("direction,opposite", [("input", "output"), ("output", "input")])
 def test_text_privacy_is_directional(direction, opposite):
     config = TraceConfig(**{"hide_" + direction + "_text": True})

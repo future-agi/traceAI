@@ -4,6 +4,7 @@ import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "
 import { FITracer } from "../trace/trace-config/FITracer";
 import { TraceConfigOptions } from "../trace/trace-config/types";
 import { capBase64Images } from "../trace/trace-config/imageCap";
+import { textRule } from "../privacy-text-rule";
 
 // These tests import existing public paths at b068b715; no new-helper import is
 // needed for a RED. Assertions inspect actual completed in-memory SDK exports.
@@ -124,12 +125,16 @@ describe("class-fix", () => {
   });
   it.each([7, 8, 9])("encoded depth %i", (depth) => {
     let raw = '{"data":"' + PAYLOAD + '","media_type":"image/png"}';
-    for (let i = 0; i < depth; i++) raw = JSON.stringify(raw);
+    let expected = '{"data":"' + MARK + '","media_type":"image/png"}';
+    for (let i = 0; i < depth; i++) { raw = JSON.stringify(raw); expected = JSON.stringify(expected); }
     const result = valueExport(raw);
     expect(result).not.toContain("TAILPAYLOAD");
-    // A string literal is read as raw text, as the reference reads it, so a payload this deep in backslashes is not found as the member of
-    // an object: the value is taken out whole by the image cap instead of being re-encoded around a marker.
-    expect(result).toBe("[image-redacted]");
+    expect(result).toBe(expected);
+    // With the text rule a string literal is read as raw text, as the reference reads it, so a payload this deep in backslashes is not found
+    // as the member of an object: the value is taken out whole by the image cap instead of being re-encoded around a marker.
+    exporter.reset();
+    textRule.on = true;
+    try { expect(valueExport(raw)).toBe("[image-redacted]"); } finally { textRule.on = false; }
   });
   it.each(["complete", "missing-close", "unterminated-string"])("escaped declared %s", (kind) => {
     const stem = '{"\\u006dedia_type":"image\\/png","d\\u0061ta":"';

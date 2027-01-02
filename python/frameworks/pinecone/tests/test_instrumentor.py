@@ -108,6 +108,7 @@ class TestPineconeQuery:
         assert endpoint[1][0][1]["vector"] == [0.1, 0.2, 0.3]
         span, = in_memory_span_exporter.get_finished_spans()
         assert span.name == "pinecone query"
+        assert span.attributes["gen_ai.span.kind"] == "VECTOR_DB"
         assert span.attributes["db.system"] == "pinecone"
         assert span.attributes["db.operation.name"] == "query"
         assert span.attributes["db.vector.results.count"] == 1

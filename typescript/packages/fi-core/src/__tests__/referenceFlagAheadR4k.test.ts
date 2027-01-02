@@ -1,5 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
 import { scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A credential flag without a value leaves the following flag to read its own value, on the same or the next line. A single dash
 // starts that next flag only for a credential or undecided name followed by real whitespace and more text. Percent forms in its

@@ -665,23 +665,23 @@ def test_plain_grpc_rpc_method_without_livekit_co_marker_is_not_typed_as_tool():
     assert "tool_call.function.name" not in grpc_span
 
 
-def test_sip_attributes_map_camel_case_livekit_18_fields():
-    """LiveKit 1.8 camelCase SIP attributes map phone, callStatus, callID, and trunkID."""
+@pytest.mark.parametrize("number_key", ["lk.pii.sip.phoneNumber", "lk.sip.phoneNumber"])
+def test_sip_attributes_map_the_call_and_leave_the_number_in_place(number_key):
+    """callStatus, callID and trunkID are mapped; the caller's number stays in LiveKit's attribute."""
     v18 = _map_attributes_to_fi_conventions(
         {
             "lk.sip.callID": "sip-call-123",
             "lk.sip.trunkID": "trunk-9",
             "lk.sip.callStatus": "active",
-            "lk.pii.sip.phoneNumber": "+15550100",
+            number_key: "+15550100",
         }
     )
-    assert json.loads(v18[SpanAttributes.INPUT_VALUE]) == "+15550100"
     assert json.loads(v18[SpanAttributes.OUTPUT_VALUE]) == "active"
     meta = json.loads(v18[SpanAttributes.METADATA])
     assert meta["lk.sip.callID"] == "sip-call-123"
     assert meta["lk.sip.trunkID"] == "trunk-9"
     assert meta["lk.sip.callStatus"] == "active"
-    assert meta["lk.pii.sip.phoneNumber"] == "+15550100"
+    assert {key for key, value in v18.items() if "+15550100" in str(value)} == {number_key}
 
 
 def test_amd_span_maps_category_and_reason():

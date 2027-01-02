@@ -34,13 +34,6 @@ import static net.bytebuddy.matcher.ElementMatchers.*;
  */
 public final class IncomingRequests {
     static final String INTEGRATION = "servlet";
-    /**
-     * System property holding this JVM's {@code Method[] {enter, exit}} for the servlet advice. Advice code is
-     * inlined into application classes and cannot keep a static field, so this per-JVM entry is its cache. It is
-     * published only while the servlet integration is enabled. Its value is not a String: code that writes every
-     * system property out through {@code Properties.store} or {@code Properties.list} meets it.
-     */
-    static final String ADVICE = "traceai.auto.servlet.advice";
     private static final Set<String> SERVLETS = Set.of("jakarta.servlet.http.HttpServlet", "javax.servlet.http.HttpServlet");
     private static final Set<String> REQUESTS = Set.of("jakarta.servlet.http.HttpServletRequest", "javax.servlet.http.HttpServletRequest");
     /** Set while the outermost service call of a request runs on this thread; nested calls change nothing. */
@@ -74,8 +67,13 @@ public final class IncomingRequests {
             return String.join(",", values);
         }
     };
-    /** Undo record for the outermost service call; scope is null when the request carried no valid parent. */
-    private record Token(Scope scope) {}
+    /**
+     * Undo record for the outermost service call; scope is null when the request carried no valid parent. The advice runs
+     * it as a {@code Runnable}, a type every class loader has, so the end of the call needs no lookup.
+     */
+    private record Token(Scope scope) implements Runnable {
+        @Override public void run() { exit(this); }
+    }
 
     static void install(Instrumentation instrumentation) {
         try {
@@ -104,19 +102,7 @@ public final class IncomingRequests {
                 .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(ServiceAdvice.class).on(named("service").and(isPublic())
                     .and(takesArguments(2)).and(takesArgument(0, namedOneOf("jakarta.servlet.ServletRequest", "javax.servlet.ServletRequest"))))))
                 .installOn(instrumentation);
-            if (TraceAIAuto.transportEnabled(INTEGRATION)) publishAdvice();
         } catch (Throwable ignored) { TraceAIAuto.integrationFailed(INTEGRATION); }
-    }
-
-    /**
-     * Resolves the advice targets once, as the advice itself would (through the system class loader), and publishes
-     * them for every servlet call in this JVM. The first copy of the agent to publish keeps the entry.
-     */
-    static void publishAdvice() {
-        try {
-            Class<?> type = ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests");
-            System.getProperties().putIfAbsent(ADVICE, new Method[] {type.getMethod("enter", Object.class), type.getMethod("exit", Object.class)});
-        } catch (Throwable ignored) { }
     }
 
     /** Called reflectively from the servlet advice; returns an undo token, or null when nothing changed. */
@@ -132,7 +118,7 @@ public final class IncomingRequests {
             return new Token(scope);
         } catch (Throwable ignored) { return null; }
     }
-    /** Called reflectively when service returns or throws, on the thread that entered it. */
+    /** Called through the token when service returns or throws, on the thread that entered it. */
     public static void exit(Object token) {
         if (!(token instanceof Token undo)) return;
         try { if (undo.scope() != null) undo.scope().close(); }
@@ -152,22 +138,16 @@ public final class IncomingRequests {
     }
 
     public static class ServiceAdvice {
-        // The handles come from the published entry (ADVICE is a compile-time constant, so the inlined code holds the
-        // key itself); the lookup below runs only while the entry is absent.
+        // This code is inlined into application classes and looks its target up on each call. The Method is not kept in the
+        // system properties: a value there that is not text breaks Properties.store and list in the application.
+        // Class.forName takes no lock for a loaded class, which ClassLoader.loadClass does.
         @Advice.OnMethodEnter(suppress = Throwable.class)
         public static Object enter(@Advice.Argument(0) Object request) throws Exception {
-            Object handles = System.getProperties().get(ADVICE);
-            Method enter = handles instanceof Method[] ? ((Method[])handles)[0]
-                : ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("enter", Object.class);
-            return enter.invoke(null, request);
+            return Class.forName("ai.traceai.auto.IncomingRequests", false, ClassLoader.getSystemClassLoader()).getMethod("enter", Object.class).invoke(null, request);
         }
         @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)
-        public static void exit(@Advice.Enter Object token) throws Exception {
-            if (token == null) return;
-            Object handles = System.getProperties().get(ADVICE);
-            Method exit = handles instanceof Method[] ? ((Method[])handles)[1]
-                : ClassLoader.getSystemClassLoader().loadClass("ai.traceai.auto.IncomingRequests").getMethod("exit", Object.class);
-            exit.invoke(null, token);
+        public static void exit(@Advice.Enter Object token) {
+            if (token instanceof Runnable) ((Runnable)token).run();
         }
     }
     private IncomingRequests() {}

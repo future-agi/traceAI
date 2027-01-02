@@ -117,15 +117,36 @@ func (c *config) traceRequest(req *http.Request, next option.MiddlewareNext, op 
 		return res, err
 	}
 	span.SetAttributes(attribute.Int(HTTPResponseStatusCode, res.StatusCode))
+	secrets := requestSecrets(req)
 	switch {
 	case res.StatusCode >= 400:
-		c.endHTTPError(span, res)
+		c.endHTTPError(span, res, secrets)
 	case isEventStream(res):
-		res.Body = newStreamBody(reqCtx, res.Body, span, c.tc, op)
+		res.Body = newStreamBody(reqCtx, res.Body, span, c.tc, op, secrets)
 	default:
-		c.endJSON(reqCtx, span, res, op)
+		c.endJSON(reqCtx, span, res, op, secrets)
 	}
 	return res, nil
+}
+
+// requestSecrets returns the credentials on the request, so that error text
+// which repeats one is scrubbed before it is written to a span.
+func requestSecrets(req *http.Request) []string {
+	var secrets []string
+	_, token, _ := strings.Cut(req.Header.Get("Authorization"), " ")
+	for _, v := range []string{token, req.Header.Get("Api-Key")} {
+		if v = strings.TrimSpace(v); len(v) >= 8 {
+			secrets = append(secrets, v)
+		}
+	}
+	return secrets
+}
+
+func scrub(s string, secrets []string) string {
+	for _, v := range secrets {
+		s = strings.ReplaceAll(s, v, RedactedValue)
+	}
+	return s
 }
 
 // readRequestBody returns a copy of the JSON request body without consuming
@@ -180,7 +201,7 @@ func isJSON(res *http.Response) bool {
 
 // endJSON reads a non-streaming response, restores the body for the SDK and
 // ends the span with the response attributes.
-func (c *config) endJSON(reqCtx context.Context, span trace.Span, res *http.Response, op operation) {
+func (c *config) endJSON(reqCtx context.Context, span trace.Span, res *http.Response, op operation, secrets []string) {
 	if res.Body == nil || !isJSON(res) {
 		span.End()
 		return
@@ -197,14 +218,14 @@ func (c *config) endJSON(reqCtx context.Context, span trace.Span, res *http.Resp
 	acc := newAccumulator()
 	acc.addJSON(b, op)
 	span.SetAttributes(c.tc.Filter(acc.attributes(c.tc))...)
-	setResponseError(span, acc.streamErr, c.tc, op)
+	setResponseError(span, acc.streamErr, c.tc, op, secrets)
 	span.End()
 }
 
 // endHTTPError ends the span for a 4xx/5xx response. The error type and code
 // are kept; the API's error message only while inputs and outputs are both
 // captured.
-func (c *config) endHTTPError(span trace.Span, res *http.Response) {
+func (c *config) endHTTPError(span trace.Span, res *http.Response, secrets []string) {
 	var b []byte
 	if res.Body != nil {
 		orig := res.Body
@@ -221,7 +242,7 @@ func (c *config) endHTTPError(span trace.Span, res *http.Response) {
 		desc += " " + e.Code
 	}
 	attrs := []attribute.KeyValue{attribute.String(ErrorType, errType)}
-	if msg := truncate(e.Message, maxErrorMessage); msg != "" {
+	if msg := truncate(scrub(e.Message, secrets), maxErrorMessage); msg != "" {
 		attrs = append(attrs, attribute.String(ErrorMessage, msg))
 		if c.tc.errorMessageAllowed() {
 			desc += ": " + msg

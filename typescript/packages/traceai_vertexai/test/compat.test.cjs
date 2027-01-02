@@ -29,6 +29,7 @@ function instrument(config = {}) {
   return instrumentation;
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+const recorded = (spans = exporter.getFinishedSpans()) => JSON.stringify(spans.map(({ attributes, status, events }) => ({ attributes, status, events })));
 beforeEach(() => {
   exporter.reset(); requests = []; reply = response(); failure = false; streamBody = undefined;
   global.fetch = async (url, options) => {
@@ -157,9 +158,126 @@ test('manual instrumentation disables and re-enables without duplicate spans', a
   await m.generateContent('two');
   assert.equal(exporter.getFinishedSpans().length, 1);
   instrumentation.enable();
-  instrumentation.manuallyInstrument(sdk);
   await m.generateContent('three');
   assert.equal(exporter.getFinishedSpans().length, 2);
+  instrumentation.manuallyInstrument(sdk);
+  await m.generateContent('four');
+  assert.equal(exporter.getFinishedSpans().length, 3);
+  // Passed while disabled: recorded from the next enable() on.
+  instrumentation.disable();
+  instrumentation = new VertexAIInstrumentation();
+  instrumentation.setTracerProvider(provider);
+  instrumentation.disable();
+  instrumentation.manuallyInstrument(sdk);
+  await m.generateContent('five');
+  assert.equal(exporter.getFinishedSpans().length, 3);
+  instrumentation.enable();
+  await m.generateContent('six');
+  assert.equal(exporter.getFinishedSpans().length, 4);
+});
+
+test('the spans have the names of the earlier versions', async () => {
+  instrument();
+  const m = model();
+  await m.generateContent('q');
+  await (await m.generateContentStream('q')).response; await settle();
+  await m.startChat().sendMessage('q');
+  await (await m.startChat().sendMessageStream('q')).response; await settle();
+  await m.countTokens('q');
+  const spans = exporter.getFinishedSpans();
+  assert.deepEqual(spans.map(span => span.name), ['Vertex AI Generate Content', 'Vertex AI Generate Content Stream',
+    'Vertex AI Chat Send Message', 'Vertex AI Chat Send Message Stream', 'Vertex AI Count Tokens']);
+  assert.deepEqual(spans.map(span => span.attributes['vertexai.operation']), [undefined, undefined, undefined, undefined, 'count_tokens']);
+});
+
+test('text-only messages hold their text, finish reasons are a JSON text', async () => {
+  instrument({});
+  await model().generateContent({ systemInstruction: { parts: [{ text: 'be brief' }] }, contents: [{ role: 'user', parts: [{ text: 'question' }] }] });
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.deepEqual(JSON.parse(attributes[S.LLM_INPUT_MESSAGES]), [{ role: 'system', content: 'be brief' }, { role: 'user', content: 'question' }]);
+  assert.deepEqual(JSON.parse(attributes[S.LLM_OUTPUT_MESSAGES]), [{ role: 'model', content: 'hello' }]);
+  assert.equal(attributes[S.GEN_AI_RESPONSE_FINISH_REASONS], '["STOP"]');
+});
+
+test('the raw request and response are recorded without media and file addresses', async () => {
+  instrument();
+  const request = { contents: [{ role: 'user', parts: [{ text: 'question' }, { inlineData: { mimeType: 'image/png', data: 'MEDIA_SENTINEL' } }, { fileData: { mimeType: 'image/png', fileUri: 'gs://URI_SENTINEL' } }] }],
+    tools: [{ retrieval: { vertexAiSearch: { datastore: 'DATASTORE_SENTINEL' } } }], generationConfig: { topK: 4 } };
+  reply.candidates[0].safetyRatings = [{ category: 'HARM', probability: 'LOW' }];
+  reply.candidates[0].content.parts.push({ inlineData: { mimeType: 'image/png', data: 'MEDIA_SENTINEL' } });
+  await model().generateContent(request);
+  await (await model().generateContentStream(request)).response; await settle();
+  await model().startChat().sendMessage('question');
+  await model().countTokens('question');
+  const [whole, stream, chat, count] = exporter.getFinishedSpans().map(({ attributes }) => attributes);
+  for (const attributes of [whole, stream]) {
+    const raw = JSON.parse(attributes[S.RAW_INPUT]);
+    assert.equal(raw.contents[0].parts[0].text, 'question');
+    assert.deepEqual(raw.generationConfig, { topK: 4 });
+    assert.doesNotMatch(JSON.stringify(attributes), /SENTINEL/);
+  }
+  const { usageMetadata, candidates } = JSON.parse(whole[S.RAW_OUTPUT]);
+  assert.equal(usageMetadata.totalTokenCount, 3);
+  assert.deepEqual(candidates[0].safetyRatings, reply.candidates[0].safetyRatings);
+  assert.equal(JSON.parse(stream[S.RAW_OUTPUT]).length, 1);
+  assert.equal(JSON.parse(stream[S.RAW_OUTPUT])[0].usageMetadata.totalTokenCount, 3);
+  assert.equal(chat[S.RAW_INPUT], undefined);
+  assert.match(chat[S.RAW_OUTPUT], /hello/);
+  assert.deepEqual([count[S.RAW_INPUT], count[S.RAW_OUTPUT]], [undefined, undefined]);
+});
+
+for (const flag of ['hideInputs', 'hideInputMessages', 'hideInputText', 'hideOutputs', 'hideOutputMessages', 'hideOutputText']) {
+  test(`${flag} leaves the raw values and the reason of a failure out`, async () => {
+    instrument({ traceConfig: { [flag]: true } });
+    await model().generateContent('question');
+    failure = true;
+    await assert.rejects(model().generateContent('question'));
+    const [ok, failed] = exporter.getFinishedSpans();
+    assert.deepEqual([ok.attributes[S.RAW_INPUT], ok.attributes[S.RAW_OUTPUT], failed.attributes[S.RAW_INPUT]], [undefined, undefined, undefined]);
+    assert.equal(failed.status.code, 2);
+    assert.doesNotMatch(recorded([failed]), /secret-provider-error/);
+    assert.equal(failed.events[0].attributes['exception.type'], 'ClientError');
+  });
+}
+
+for (const streaming of [false, true]) {
+  test(`a failed ${streaming ? 'stream' : 'call'} has the reason of its failure`, async () => {
+    instrument(); failure = true;
+    const call = () => model()[streaming ? 'generateContentStream' : 'generateContent']('question').then(result => result.response);
+    const error = await call().then(() => assert.fail('no error'), reason => reason);
+    await settle();
+    const [span] = exporter.getFinishedSpans();
+    assert.match(span.status.message, /secret-provider-error/);
+    assert.equal(span.status.message, error.message);
+    assert.equal(span.events.length, 1);
+    assert.deepEqual([span.events[0].name, span.events[0].attributes['exception.type'], span.events[0].attributes['exception.message']], ['exception', error.name, error.message]);
+    assert.ok(span.attributes['error.type']);
+  });
+}
+
+test('hideErrorDetails keeps only the type of the error, false keeps the reason next to hidden content', async () => {
+  failure = true;
+  for (const [traceConfig, shown] of [[{ hideErrorDetails: true }, false], [{ hideInputs: true, hideErrorDetails: false }, true]]) {
+    exporter.reset(); instrument({ traceConfig });
+    await assert.rejects(model().generateContent('question'));
+    assert.equal(/secret-provider-error/.test(recorded()), shown);
+    assert.ok(exporter.getFinishedSpans()[0].attributes['error.type']);
+    instrumentation.disable();
+  }
+});
+
+test('an error that quotes an address keeps the address without its login and query', async () => {
+  instrument();
+  const failing = message => { global.fetch = async () => new Response(JSON.stringify({ error: { message } }), { status: 400 }); };
+  for (const address of ['https://name:LOGIN_SENTINEL@files.test/a/b.pdf?X-Goog-Signature=QUERY_SENTINEL&x=1#QUERY_SENTINEL',
+    'https://files.test/a/b.pdf?sig=QUERY_SENTINEL%2Fx', 'http://files.test?token=QUERY_SENTINEL']) {
+    exporter.reset(); failing(`Cannot fetch content from ${address}, "why".`);
+    const error = await model().generateContent('question').then(() => assert.fail('no error'), reason => reason);
+    assert.ok(error.message.includes('QUERY_SENTINEL')); // The application's own error is unchanged.
+    assert.match(exporter.getFinishedSpans()[0].status.message, /Cannot fetch content from https?:\/\/files\.test[^ ]*\?<redacted>/);
+    assert.match(exporter.getFinishedSpans()[0].status.message, /why/);
+    assert.doesNotMatch(recorded(), /SENTINEL/);
+  }
 });
 
 test('suppressed calls are not traced', async () => {
@@ -168,16 +286,135 @@ test('suppressed calls are not traced', async () => {
   assert.equal(exporter.getFinishedSpans().length, 0);
 });
 
-test('all candidates and tool calls are captured; provider error messages stay out of spans', async () => {
+test('all candidates and tool calls are captured', async () => {
   instrument();
   reply.candidates.push({ index: 1, content: { role: 'model', parts: [{ functionCall: { name: 'weather', args: { city: 'Paris' } } }] }, finishReason: 'STOP' });
   await model().generateContent('question');
   assert.match(exporter.getFinishedSpans()[0].attributes[S.LLM_OUTPUT_MESSAGES], /weather/);
-  failure = true;
-  await assert.rejects(model().generateContent('question'));
-  assert.equal(exporter.getFinishedSpans()[1].status.code, 2);
-  assert.doesNotMatch(JSON.stringify(exporter.getFinishedSpans().map(({ attributes, status, events }) => ({ attributes, status, events }))), /secret-provider-error/);
 });
+
+for (const preview of [false, true]) {
+  for (const method of ['generateContent', 'generateContentStream', 'sendMessage', 'sendMessageStream']) {
+    test(`${preview ? 'preview' : 'stable'} ${method} records the plain request and answer next to the messages`, async () => {
+      instrument();
+      streamBody = ['Hello ', 'wörld'].map(text => `data: ${JSON.stringify(response(text))}\n\n`).join('');
+      reply.candidates[0].content.parts = [{ text: 'Hello ' }, { text: 'wörld' }];
+      reply.candidates.push(response('second candidate').candidates[0]);
+      const target = method.startsWith('send') ? model(preview).startChat() : model(preview);
+      const result = await target[method]('question é');
+      await result.response; await settle();
+      const attributes = exporter.getFinishedSpans()[0].attributes;
+      assert.equal(attributes[S.INPUT_VALUE], '"question é"');
+      assert.equal(attributes[S.INPUT_MIME_TYPE], 'application/json');
+      assert.equal(attributes[S.OUTPUT_VALUE], 'Hello wörld');
+      assert.match(attributes[S.LLM_INPUT_MESSAGES], /question é/);
+    });
+  }
+}
+
+/** Base64 of a file that starts as real files of its type do. */
+const mediaFile = (header) => Buffer.concat([Buffer.from(header, 'latin1'), Buffer.alloc(3000 - header.length, 'MEDIA')]).toString('base64');
+const PNG = mediaFile('\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0');
+const WAV = mediaFile('RIFF\xb0\x0b\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data');
+
+test('media in a request has the same text in the plain request in both spellings', async () => {
+  instrument();
+  const media = [
+    ['image/png', PNG], ['image/jpeg', mediaFile('\xff\xd8\xff\xe0\0\x10JFIF\0\x01\x01')], ['image/webp', mediaFile('RIFF\xb0\x0b\0\0WEBPVP8 ')],
+    ['audio/wav', WAV], ['audio/mpeg', mediaFile('ID3\x04\0\0\0\0\0\0\xff\xfb\x90\x64')],
+    ['application/pdf', mediaFile('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n')], ['video/mp4', mediaFile('\0\0\0\x18ftypmp42\0\0\0\0mp42isom')],
+  ];
+  const ask = (parts) => model().generateContent({ contents: [{ role: 'user', parts }] });
+  await ask(media.map(([mimeType, data]) => ({ inlineData: { mimeType, data } })));
+  await ask(media.map(([mime_type, data]) => ({ inline_data: { mime_type, data } })));
+  const [camel, snake] = exporter.getFinishedSpans().map(({ attributes }) => JSON.parse(attributes[S.INPUT_VALUE]).contents[0].parts);
+  const expected = media.map(([mimeType]) => mimeType.startsWith('image/') ? '[image-redacted]' : '<omitted: 4000 base64 chars>');
+  assert.deepEqual(camel.map(({ inlineData }) => inlineData.data), expected);
+  // The adapter leaves this spelling to fi-core.
+  assert.deepEqual(snake.map(({ inline_data }) => inline_data.data), expected);
+});
+
+test('the plain request keeps its members, without media, file addresses and retrieval resources', async () => {
+  instrument();
+  const contents = (image, audio, fileUri) => [{ role: 'user', parts: [
+    { text: 'x'.repeat(10000) },
+    { inlineData: { mimeType: 'image/png', data: image } },
+    { inlineData: { mimeType: 'audio/wav', data: audio } },
+    { fileData: { mimeType: 'application/pdf', fileUri } },
+    { functionResponse: { name: 'lookup', response: { tools: ['kept'] } } },
+  ] }];
+  const rest = { generationConfig: { temperature: 0.1 }, safetySettings: [{ category: 'a', threshold: 'b' }] };
+  const declarations = { functionDeclarations: [{ name: 'lookup' }] };
+  await model().generateContent({ contents: contents('MEDIA_SENTINEL', WAV, 'gs://URI_SENTINEL/x.pdf'), ...rest,
+    tools: [declarations, { retrieval: { vertexAiSearch: { datastore: 'DATASTORE_SENTINEL' } } }] });
+  assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL.*DATASTORE_SENTINEL/);
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.deepEqual(JSON.parse(attributes[S.INPUT_VALUE]), { contents: contents('[image-redacted]', '<omitted: 4000 base64 chars>', '<omitted: media>'), ...rest,
+    tools: [declarations, { retrieval: { type: 'vertexAiSearch' } }] });
+  assert.doesNotMatch(JSON.stringify(attributes), /SENTINEL/);
+  assert.ok(!JSON.stringify(attributes).includes(WAV.slice(0, 40)));
+});
+
+test('functions and schemas may use the names of media parts for their own members', async () => {
+  instrument();
+  const named = { type: 'OBJECT', properties: { fileData: { type: 'STRING' }, inlineData: { type: 'STRING' } } };
+  const request = {
+    contents: [
+      { role: 'user', parts: [{ text: 'q' }] },
+      { role: 'model', parts: [{ functionCall: { name: 'save', args: { fileData: 'line one', inlineData: { rows: 3 } } } }] },
+      { role: 'function', parts: [{ functionResponse: { name: 'save', response: { inlineData: { rows: 3 }, fileData: 'line one' } } }] },
+    ],
+    tools: [{ functionDeclarations: [{ name: 'save', parameters: named }] }],
+    generationConfig: { responseSchema: named },
+    labels: { fileData: 'blue' },
+  };
+  await model().generateContent(request);
+  assert.deepEqual(JSON.parse(exporter.getFinishedSpans()[0].attributes[S.INPUT_VALUE]), request);
+});
+
+test('media is replaced in chat parts, system instructions and next to function results', async () => {
+  instrument();
+  const part = (data) => ({ inlineData: { mimeType: 'image/png', data } });
+  const file = (fileUri) => ({ fileData: { mimeType: 'image/png', fileUri } });
+  const result = (parts) => ({ functionResponse: { name: 'f', response: { ok: 1 }, parts } });
+  const message = (image, uri) => ['look', part(image), file(uri)];
+  const sent = ['MEDIA_SENTINEL', 'gs://MEDIA_SENTINEL'], recorded = ['[image-redacted]', '<omitted: media>'];
+  await model().startChat().sendMessage(message(...sent));
+  const generate = (image, uri) => ({
+    contents: [{ role: 'function', parts: [result([part(image)])] }],
+    systemInstruction: { role: 'system', parts: [part(image), file(uri)] },
+  });
+  await model().generateContent(generate(...sent));
+  const inputs = exporter.getFinishedSpans().map(({ attributes }) => JSON.parse(attributes[S.INPUT_VALUE]));
+  assert.deepEqual(inputs, [message(...recorded), generate(...recorded)]);
+  assert.match(JSON.stringify(requests[0].body), /MEDIA_SENTINEL/);
+});
+
+test('countTokens records its plain request and result', async () => {
+  instrument();
+  await model().countTokens('count me');
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.equal(attributes[S.INPUT_VALUE], '"count me"');
+  assert.deepEqual(JSON.parse(attributes[S.OUTPUT_VALUE]), { totalTokens: 0 });
+});
+
+test('a tool call without text leaves the plain output out', async () => {
+  instrument();
+  reply.candidates[0].content.parts = [{ functionCall: { name: 'weather', args: {} } }];
+  await model().generateContent('question');
+  assert.equal(exporter.getFinishedSpans()[0].attributes[S.OUTPUT_VALUE], undefined);
+});
+
+for (const flag of ['hideInputs', 'hideInputMessages', 'hideInputText', 'hideOutputs', 'hideOutputMessages', 'hideOutputText']) {
+  test(`${flag} replaces the plain value of its side only`, async () => {
+    instrument({ traceConfig: { [flag]: true } });
+    await model().generateContent('question');
+    const { attributes } = exporter.getFinishedSpans()[0];
+    const input = flag.startsWith('hideInput');
+    assert.equal(attributes[S.INPUT_VALUE], input ? '__REDACTED__' : '"question"');
+    assert.equal(attributes[S.OUTPUT_VALUE], input ? 'hello' : '__REDACTED__');
+  });
+}
 
 test('raw binary media and URIs are never exported', async () => {
   instrument();
@@ -207,7 +444,7 @@ for (const preview of [false, true]) {
     assert.equal(spans.length, 1);
     const attrs = spans[0].attributes;
     assert.equal(attrs[S.GEN_AI_OPERATION_NAME], 'count_tokens');
-    assert.deepEqual(JSON.parse(attrs[S.LLM_INPUT_MESSAGES]), [{ role: 'user', content: [{ type: 'text', text: 'COUNTED_REQUEST' }] }]);
+    assert.deepEqual(JSON.parse(attrs[S.LLM_INPUT_MESSAGES]), [{ role: 'user', content: 'COUNTED_REQUEST' }]);
     assert.equal(attrs['gen_ai.request.temperature'], undefined);
     assert.equal(attrs['gen_ai.request.max_tokens'], undefined);
     assert.equal(attrs['vertexai.total_tokens'], 0);
@@ -269,7 +506,7 @@ test('stream aggregate preserves repeated parts and final usage without double c
   assert.equal(chunks.length, 2);
   assert.equal(exporter.getFinishedSpans().length, 1);
   const span = exporter.getFinishedSpans()[0];
-  assert.equal(JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES])[0].content.map(part => part.text).join(''), 'samesame');
+  assert.equal(JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES])[0].content, 'samesame');
   assert.equal(span.attributes[S.LLM_TOKEN_COUNT_PROMPT], aggregate.usageMetadata.promptTokenCount);
 });
 
@@ -337,19 +574,60 @@ test('function-result chat messages retain the SDK role', async () => {
   assert.equal(messages.at(-1).role, requests[0].body.contents.at(-1).role);
 });
 
-test('bounded history keeps the latest request when tools add a prefix message', async () => {
+for (const size of [7, 4000]) {
+  test(`a history of 40 messages of ${size} characters keeps the latest request when tools add a prefix message`, async () => {
+    instrument();
+    const contents = Array.from({ length: 39 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: 'h'.repeat(size) }] }));
+    contents.push({ role: 'user', parts: [{ text: 'LATEST_REQUEST' }] });
+    await model().generateContent({ contents, tools: [{ functionDeclarations: [{ name: 'weather' }] }] });
+    const { attributes } = exporter.getFinishedSpans()[0];
+    const messages = JSON.parse(attributes[S.LLM_INPUT_MESSAGES]);
+    assert.equal(messages.at(-1).content, 'LATEST_REQUEST');
+    assert.equal(messages.length === 41, size === 7);
+    assert.equal(attributes['vertexai.capture.truncated'], size === 7 ? undefined : true);
+  });
+}
+
+test('messages of up to 120,000 characters are whole, with fewer escaped characters', async () => {
   instrument();
-  const contents = Array.from({ length: 39 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: 'history' }] }));
-  contents.push({ role: 'user', parts: [{ text: 'LATEST_REQUEST' }] });
-  await model().generateContent({ contents, tools: [{ functionDeclarations: [{ name: 'weather' }] }] });
-  assert.match(exporter.getFinishedSpans()[0].attributes[S.LLM_INPUT_MESSAGES], /LATEST_REQUEST/);
+  const prose = 'word '.repeat(24_000), code = '"'.repeat(12_000);
+  for (const text of [prose, code]) {
+    reply = response(text);
+    await model().generateContent(text);
+  }
+  const [whole, bounded] = exporter.getFinishedSpans().map(({ attributes }) => attributes);
+  assert.equal(JSON.parse(whole[S.LLM_INPUT_MESSAGES])[0].content, prose);
+  assert.equal(JSON.parse(whole[S.LLM_OUTPUT_MESSAGES])[0].content, prose);
+  assert.equal(whole['vertexai.capture.truncated'], undefined);
+  assert.equal(JSON.parse(whole[S.RAW_INPUT]), prose);
+  assert.ok(whole[S.RAW_OUTPUT].includes(prose));
+  assert.equal(bounded['vertexai.capture.truncated'], true);
+  assert.deepEqual([bounded[S.RAW_INPUT], bounded[S.RAW_OUTPUT]], [undefined, undefined]);
+  assert.equal(JSON.parse(bounded[S.INPUT_VALUE]), code);
+  assert.equal(bounded[S.OUTPUT_VALUE], code);
+});
+
+test('a message that is cut has no half emoji at its end', async () => {
+  const text = 'x'.repeat(4095) + '😀'.repeat(1_000_000), name = 'n'.repeat(127) + '😀';
+  instrument();
+  reply.candidates[0].content.parts = [{ text }, { functionCall: { name: 'draw', args: { [name]: 1 } } }];
+  await model().generateContent(text);
+  const { attributes } = exporter.getFinishedSpans()[0];
+  assert.equal(attributes['vertexai.capture.truncated'], true);
+  for (const key of [S.LLM_INPUT_MESSAGES, S.LLM_OUTPUT_MESSAGES]) {
+    assert.ok(attributes[key].includes('x'.repeat(4095)));
+    assert.doesNotMatch(attributes[key], /\\ud[89a-f]/i);
+  }
 });
 
 test('list truncation is marked independently from the text budget', async () => {
   instrument();
   reply.candidates[0].content.parts = Array.from({ length: 40 }, () => ({ text: 'x' }));
   await model().generateContent('question');
-  assert.equal(exporter.getFinishedSpans()[0].attributes['vertexai.capture.truncated'], true);
+  assert.equal(JSON.parse(exporter.getFinishedSpans()[0].attributes[S.LLM_OUTPUT_MESSAGES])[0].content, 'x'.repeat(40));
+  reply.candidates[0].content.parts.push({ text: 'x'.repeat(125_000) });
+  await model().generateContent('question');
+  assert.equal(exporter.getFinishedSpans()[1].attributes['vertexai.capture.truncated'], true);
 });
 
 test('bounded capture marks truncation while leaving the SDK response intact', async () => {
@@ -372,23 +650,23 @@ for (const preview of [false, true]) {
       assert.deepEqual(request, ['ARRAY_STRING_SENTINEL', { text: 'part-object' }]);
       assert.equal(requests[0].body.contents.at(-1).parts[0].text, request[0]);
       const messages = JSON.parse(exporter.getFinishedSpans()[0].attributes[S.LLM_INPUT_MESSAGES]);
-      assert.deepEqual(messages.at(-1).content, request.map(part => ({ type: 'text', text: typeof part === 'string' ? part : part.text })));
+      assert.equal(messages.at(-1).content, 'ARRAY_STRING_SENTINELpart-object');
     });
 
     test(`${preview ? 'preview' : 'stable'} ${method} budgets the current turn before recent history`, async () => {
       instrument();
-      const history = Array.from({ length: 10 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: `history-${i} ${'h'.repeat(4000)}` }] }));
+      const history = Array.from({ length: 10 }, (_, i) => ({ role: i % 2 ? 'model' : 'user', parts: [{ text: `history-${i} ${'h'.repeat(14000)}` }] }));
       const result = await model(preview).startChat({ history })[method]('CURRENT_QUESTION_SENTINEL');
       await result.response; await settle();
       assert.equal(requests[0].body.contents.at(-1).parts[0].text, 'CURRENT_QUESTION_SENTINEL');
       const span = exporter.getFinishedSpans()[0];
       const messages = JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES]);
-      assert.deepEqual(messages.at(-1), { role: 'user', content: [{ type: 'text', text: 'CURRENT_QUESTION_SENTINEL' }] });
+      assert.deepEqual(messages.at(-1), { role: 'user', content: 'CURRENT_QUESTION_SENTINEL' });
       assert.match(JSON.stringify(messages.at(-2)), /history-9/);
       assert.equal(span.attributes['vertexai.capture.truncated'], true);
       assert.ok(span.attributes[S.LLM_INPUT_MESSAGES].length < 26000);
-      assert.ok(messages.every(message => typeof message.role === 'string' && Array.isArray(message.content)));
-      const indices = messages.slice(0, -1).map(message => Number(message.content[0].text.match(/history-(\d+)/)[1]));
+      assert.ok(messages.every(message => typeof message.role === 'string' && typeof message.content === 'string'));
+      const indices = messages.slice(0, -1).map(message => Number(message.content.match(/history-(\d+)/)[1]));
       assert.deepEqual(indices, [...indices].sort((a, b) => a - b));
     });
   }
@@ -417,21 +695,17 @@ for (const preview of [false, true]) {
 for (const method of ['generateContent', 'generateContentStream']) {
   test(`${method} preserves output message and part structure when the budget runs out`, async () => {
     instrument();
-    reply.candidates = Array.from({ length: 8 }, (_, index) => ({ index, content: { role: 'model', parts: [{ text: 'r'.repeat(4000) }] }, finishReason: 'STOP' }));
+    reply.candidates = Array.from({ length: 8 }, (_, index) => ({ index, content: { role: 'model', parts: [{ text: 'r'.repeat(16000) }] }, finishReason: 'STOP' }));
     const result = await model()[method]('question');
     const aggregate = await result.response; await settle();
     assert.equal(aggregate.candidates.length, 8);
-    assert.equal(aggregate.candidates[7].content.parts[0].text.length, 4000);
+    assert.equal(aggregate.candidates[7].content.parts[0].text.length, 16000);
     const span = exporter.getFinishedSpans()[0];
     const messages = JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES]);
     assert.ok(messages.length > 0);
     for (const message of messages) {
       assert.equal(message.role, 'model');
-      assert.ok(Array.isArray(message.content));
-      for (const part of message.content) {
-        assert.equal(part.type, 'text');
-        assert.equal(typeof part.text, 'string');
-      }
+      assert.match(message.content, /^r+$/);
     }
     assert.equal(span.attributes['vertexai.capture.truncated'], true);
     assert.ok(span.attributes[S.LLM_OUTPUT_MESSAGES].length < 26000);
@@ -441,22 +715,22 @@ for (const method of ['generateContent', 'generateContentStream']) {
 test('large instructions and tool declarations cannot spend the current request budget', async () => {
   instrument();
   await model().generateContent({
-    systemInstruction: { parts: Array.from({ length: 10 }, () => ({ text: 's'.repeat(4000) })) },
-    tools: [{ functionDeclarations: Array.from({ length: 10 }, (_, i) => ({ name: `tool_${i}`, description: 'd'.repeat(4000) })) }],
+    systemInstruction: { parts: Array.from({ length: 10 }, () => ({ text: 's'.repeat(7000) })) },
+    tools: [{ functionDeclarations: Array.from({ length: 10 }, (_, i) => ({ name: `tool_${i}`, description: 'd'.repeat(7000) })) }],
     contents: [{ role: 'user', parts: [{ text: 'CURRENT_QUESTION_SENTINEL' }] }],
   });
   const span = exporter.getFinishedSpans()[0];
   const messages = JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES]);
-  assert.deepEqual(messages.at(-1), { role: 'user', content: [{ type: 'text', text: 'CURRENT_QUESTION_SENTINEL' }] });
-  assert.ok(messages.every(message => typeof message.role === 'string' && Array.isArray(message.content)));
+  assert.deepEqual(messages.at(-1), { role: 'user', content: 'CURRENT_QUESTION_SENTINEL' });
+  assert.ok(messages.every(message => typeof message.role === 'string' && message.content.length > 0));
   assert.equal(span.attributes['vertexai.capture.truncated'], true);
 });
 
 test('budget exhaustion within a message preserves part envelopes and does not modify responses', async () => {
   instrument();
   reply.candidates[0].content.parts = Array.from({ length: 20 }, (_, i) => i % 2
-    ? { functionCall: { name: `tool_${i}`, args: { payload: 'a'.repeat(4000) } } }
-    : { text: 't'.repeat(4000) });
+    ? { functionCall: { name: `tool_${i}`, args: { payload: 'a'.repeat(7000) } } }
+    : { text: 't'.repeat(7000) });
   const result = await model().generateContent('question');
   const span = exporter.getFinishedSpans()[0];
   const messages = JSON.parse(span.attributes[S.LLM_OUTPUT_MESSAGES]);
@@ -501,6 +775,6 @@ test('concurrent streaming calls keep their own FI session and user context', as
     const span = spans.find(span => span.attributes['session.id'] === `session-${id}`);
     assert.ok(span);
     assert.equal(span.attributes['user.id'], `user-${id}`);
-    assert.equal(JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES])[0].content[0].text, id);
+    assert.equal(JSON.parse(span.attributes[S.LLM_INPUT_MESSAGES])[0].content, id);
   }
 });

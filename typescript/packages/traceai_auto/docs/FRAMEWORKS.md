@@ -17,6 +17,7 @@ Use Next's `instrumentation.ts` at the project root (or inside `src` when that i
 ```ts
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    // @ts-expect-error The module has no types: it only starts the agent.
     await import("@traceai/auto/register");
   }
 }

@@ -61,7 +61,7 @@ test('manual RTC module with Room also instruments audio and waits for rejection
   let reject!: (error: Error) => void;
   class AudioSource { captureFrame(_frame: any) { return new Promise<void>((_, r) => { reject = r; }); } }
   const sdk = { ...client(), AudioSource };
-  instrument(sdk);
+  instrument(sdk, { captureFrames: true });
   const pending = new sdk.AudioSource().captureFrame({ sampleRate: 48000, samplesPerChannel: 480, channels: 1 });
   expect(exporter.getFinishedSpans()).toHaveLength(0);
   const error = new Error('capture failed');
@@ -154,8 +154,67 @@ test('constructor privacy config applies without calling enable again and provid
 
 test('capture spans propagate context and preserve synchronous video returns', () => {
   class VideoSource { captureFrame(_frame: any) { return trace.getActiveSpan()?.spanContext().spanId; } }
-  instrument({ VideoSource });
+  instrument({ VideoSource }, { captureFrames: true });
   const result = new VideoSource().captureFrame({ width: 100, height: 200 });
   expect(exporter.getFinishedSpans()).toHaveLength(1);
   expect(result).toBe(exporter.getFinishedSpans()[0].spanContext().spanId);
+});
+
+test('audio and video frames give no span unless captureFrames is set', async () => {
+  class AudioSource { async captureFrame(frame: any) { return frame; } }
+  class VideoSource { captureFrame(frame: any) { return frame; } }
+  const originals = [AudioSource.prototype.captureFrame, VideoSource.prototype.captureFrame];
+  const inst = instrument({ ...client(), AudioSource, VideoSource });
+  expect([AudioSource.prototype.captureFrame, VideoSource.prototype.captureFrame]).toEqual(originals);
+  await new AudioSource().captureFrame({ sampleRate: 48000 });
+  new VideoSource().captureFrame({ width: 16 });
+  // The automatic loader passes the SDK version; no version turns the frames on.
+  const loader = (inst as any).init().find((definition: any) => definition.name === '@livekit/rtc-node');
+  loader.patch({ AudioSource, VideoSource }, '0.5.1');
+  await new AudioSource().captureFrame({ sampleRate: 48000 });
+  expect(exporter.getFinishedSpans()).toHaveLength(0);
+});
+
+test('the connect span is named after the room once it is known, without reading the token', async () => {
+  const sdk = client();
+  instrument(sdk);
+  const token = ['header', Buffer.from(JSON.stringify({ video: { room: 'token-room' } })).toString('base64'), 'signature'].join('.');
+  await new sdk.Room().connect('wss://example.test/path', token);
+  const [span] = exporter.getFinishedSpans();
+  expect(span.name).toBe('LiveKit Room Connect: assigned-room');
+  expect(span.attributes['input.value']).toBe('{"url":"wss://example.test","roomName":"assigned-room"}');
+  expect(JSON.stringify(span.attributes)).not.toContain('token-room');
+});
+
+test('the disconnect span has the length of its own call, also with two rooms of one name', async () => {
+  const wait = (ms: number) => new Promise(done => setTimeout(done, ms));
+  class Room {
+    name = 'support-room';
+    async connect() { await wait(20); }
+    async disconnect() {}
+  }
+  instrument({ Room });
+  const [short, long] = [new Room(), new Room()];
+  await Promise.all([short.connect(), long.connect()]);
+  await wait(50);
+  await short.disconnect();
+  await wait(200);
+  await long.disconnect();
+  await long.disconnect();
+  const spans = exporter.getFinishedSpans();
+  const lengths = spans.slice(2).map(span => span.attributes['livekit.room_duration_ms'] as number);
+  expect(spans.slice(0, 2).every(span => span.attributes['livekit.room_duration_ms'] === undefined)).toBe(true);
+  expect(lengths[0]).toBeGreaterThanOrEqual(65);
+  expect(lengths[1]).toBeGreaterThanOrEqual(lengths[0] + 190);
+  // A second disconnect() is no second call.
+  expect(lengths[2]).toBeUndefined();
+});
+
+test('connect works without a receiver, as livekit-client allows', async () => {
+  class Room { name = 'room'; connect = async () => 'connected'; disconnect = async () => 'disconnected'; }
+  const wrapped = instrument(null).manuallyInstrument({ Room });
+  const { connect, disconnect } = new wrapped.Room();
+  await expect(connect()).resolves.toBe('connected');
+  await expect(disconnect()).resolves.toBe('disconnected');
+  expect(exporter.getFinishedSpans().map(span => span.status.code)).toEqual([SpanStatusCode.OK, SpanStatusCode.OK]);
 });

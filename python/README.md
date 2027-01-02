@@ -27,11 +27,18 @@ environment (`python -m pip install agent-learning-kit==0.3.7`). It provides
 `fi.alk.evals` and depends on the **base** tracing distribution. Normal HTTP
 or gRPC tracing does not require the standalone `ai-evaluation` wheel.
 
-The `[evaluation]` extra of `fi-instrumentation-otel==1.5.0` still declares
-both `ai-evaluation` and the platform SDK `futureagi`. Keep existing pinned
-environments separate; do not add that extra to your kit environment, and do
-not install the kit over `futureagi==0.7.0`. Those two wheels overwrite some
-of the same `fi/` files, even when their dependencies resolve successfully.
+The `[evaluation]` extra installs the platform SDK `futureagi`. From
+`fi-instrumentation-otel` 1.5.3 on, it does not install `ai-evaluation`. If your
+code imports `fi.evals`, install that package yourself. Both wheels write some of
+the same `fi/` files, so run these two commands in this order:
+
+```bash
+pip install ai-evaluation
+pip install --force-reinstall --no-deps futureagi
+```
+
+Do not add the extra to your Agent Learning Kit environment, and do not install
+the kit over `futureagi==0.7.0`.
 
 ## Quickstart
 
@@ -144,13 +151,13 @@ On an `FITracer`, `@tracer.tool(tool_call_id_arg="call_id")` records the value o
 
 Use `using_attributes(session_id=..., user_id=..., metadata=...)` to attach application context. The core also provides `using_session`, `using_user`, `using_tags`, and `suppress_tracing`.
 
-When you decorate a generator with `@using_session(...)`, spans inside the generator keep that session across yields. The caller's context is restored between items.
+When you decorate a generator with `@using_session(...)`, spans inside the generator keep that session across yields. The caller's context is restored between items. If the event loop shuts down with an async generator still open, its cleanup runs once in the generator's session.
 
 Content capture is on by default. Configure `FI_HIDE_INPUTS`, `FI_HIDE_OUTPUTS`, `FI_HIDE_INPUT_MESSAGES`, `FI_HIDE_OUTPUT_MESSAGES`, `FI_HIDE_INPUT_TEXT`, `FI_HIDE_OUTPUT_TEXT`, `FI_HIDE_INPUT_IMAGES`, and `FI_HIDE_EMBEDDING_VECTORS` before initialization. Set each to `true` to hide that content.
 
 `FI_HIDE_ERROR_DETAILS=true` hides error descriptions, exception messages, and stack traces while keeping status and error types. When unset, it follows the input/output value, message, and text hide flags. Explicit `false` overrides the derived value. See the [configuration implementation](fi_instrumentation/instrumentation/config.py) and the [cross-language privacy guide](../README.md#privacy-controls).
 
-With zero-code tracing, the copy of each span sent to Future AGI also passes the shared traceAI privacy catalog, after the settings above. Values under credential-like names (including `pwd`, `pass`, `passphrase`, `passwd`, `passcode` and `pin` as a name or part of one) become `<redacted>`, and so does the value of every credential-named pair in text, in URLs (query, fragment and path) and in JSON text, to the true end of the value. Object and attribute keys go through the same rules, and a value under a name of more than 32 components becomes `<redacted>` whole. Your own exporters receive the original spans. See [Privacy](../docs/python/auto-instrumentation.md#privacy) in the zero-code guide.
+With zero-code tracing, the copy of each span sent to Future AGI also passes the shared traceAI privacy catalog, after the settings above. Values under credential-like names become `<redacted>`, also in JSON text, and so do credential values in URLs (query, fragment and path). Object and attribute keys go through the same rules, and a value under a name of more than 32 components becomes `<redacted>` whole. Your own exporters receive the original spans. See [Privacy](../docs/python/auto-instrumentation.md#privacy) in the zero-code guide.
 
 ## Use your OpenTelemetry pipeline
 
@@ -169,6 +176,10 @@ This applies to the HTTP exporter that `register()`, `fi_instrumentation.init()`
 `OTEL_EXPORTER_OTLP_TRACES_HEADERS` and `OTEL_EXPORTER_OTLP_HEADERS` describe the collector you configured for OpenTelemetry, which may be a different backend. The exporters traceAI creates for Future AGI (`HTTPSpanExporter` and `GRPCSpanExporter` whose resolved endpoint is the default or the `FI_BASE_URL` / `FI_TRACES_URL` / `FI_GRPC_URL` host, `register()` and zero-code auto-instrumentation) send the Future AGI keys and the headers you pass in; OTLP headers from the environment are not included. Headers are settled when the exporter is created, not at export time. An exporter you point at another endpoint yourself, such as `HTTPSpanExporter(endpoint="https://collector.example/v1/traces")`, and any OpenTelemetry exporter you build, keep standard OpenTelemetry behaviour: they use the environment headers and do not receive `FI_API_KEY` / `FI_SECRET_KEY`. If an OpenTelemetry exporter release keeps its headers in a layout this release cannot set, an exporter bound for Future AGI raises `UnsupportedOTLPExporterError` instead of sending; the supported exporter versions are 1.29.0 to 1.45.x.
 
 [Provider setup](fi_instrumentation/otel.py) · [Examples](examples/)
+
+### Evaluation setup at start
+
+`EvalTag(...)` and `register(eval_tags=...)` ask Future AGI about each evaluation before your program goes on. Every request waits up to 60 seconds for the connection, and then up to 60 seconds for the answer. If your network or server needs longer, set `FI_SETUP_TIMEOUT` to a higher number of seconds; it changes both limits.
 
 ## Troubleshooting: 401 Unauthorized when exporting traces
 
@@ -220,6 +231,7 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-ag2` | [ag2](frameworks/ag2/) |
 | `traceAI-ag2-classic` | [ag2-classic](frameworks/ag2-classic/) |
 | `traceAI-agent-framework` | [agent-framework](frameworks/agent-framework/) |
+| `traceAI-agentscope` | [agentscope](frameworks/agentscope/) |
 | `traceAI-agentspec` | [agentspec](frameworks/agentspec/) |
 | `traceai-agno` | [agno](frameworks/agno/) |
 | `traceAI-anthropic` | [anthropic](frameworks/anthropic/) |
@@ -242,8 +254,10 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-google-genai` | [google-genai](frameworks/google-genai/) |
 | `traceAI-google-generativeai` | [google-generativeai](frameworks/google-generativeai/) |
 | `traceAI-google-genai-live` | [google-genai-live](frameworks/google-genai-live/) |
+| `traceAI-grafi` | [grafi](frameworks/grafi/) |
 | `traceAI-groq` | [groq](frameworks/groq/) |
 | `traceAI-guardrails` | [guardrails](frameworks/guardrails/) |
+| `traceai-harbor` | [harbor](frameworks/harbor/) |
 | `traceAI-haystack` | [haystack](frameworks/haystack/) |
 | `traceAI-hermes-agent` | [hermes-agent](frameworks/hermes-agent/) |
 | `traceAI-huggingface` | [huggingface](frameworks/huggingface/) |
@@ -265,6 +279,8 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-openai` | [openai](frameworks/openai/) |
 | `traceAI-openai-agents` | [openai-agents](frameworks/openai-agents/) |
 | `traceAI-openai-realtime` | [openai-realtime](frameworks/openai-realtime/) |
+| `traceAI-openrouter` | [openrouter](frameworks/openrouter/) |
+| `traceAI-openwebui` | [openwebui](frameworks/openwebui/) |
 | `traceAI-parallel` | [parallel](frameworks/parallel/) |
 | `traceAI-pgvector` | [pgvector](frameworks/pgvector/) |
 | `traceAI-pinecone` | [pinecone](frameworks/pinecone/) |
@@ -281,7 +297,9 @@ Each package below links to its own installation instructions, supported SDK ver
 | `traceAI-smolagents` | [smolagents](frameworks/smolagents/) |
 | `traceai-strands` | [strands](frameworks/strands/) |
 | `traceAI-tavily` | [tavily](frameworks/tavily/) |
+| `traceAI-temporal` | [temporal](frameworks/temporal/) |
 | `traceAI-together` | [together](frameworks/together/) |
+| `traceAI-transformers` | [transformers](frameworks/transformers/) |
 | `traceAI-typesafe` | [typesafe](frameworks/typesafe/) |
 | `traceAI-vertexai` | [vertexai](frameworks/vertexai/) |
 | `traceAI-vllm` | [vllm](frameworks/vllm/) |

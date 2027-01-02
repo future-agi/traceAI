@@ -43,7 +43,7 @@ type privacyBudget struct {
 	emitNodes    int // separate traversal of the already-walked final tree
 	takeEmitText func(int) bool
 	mask         func(string) string
-	registered   []string // admitted values of mask, for mapping an already-masked piece
+	registered   *KnownValues // the values of mask, for mapping an already-masked piece
 	// degraded is the fail-closed media mode (see PrivacyValueFailClosed): a
 	// limit or fallback may have separated MIME/type context from its payload.
 	degraded bool
@@ -51,6 +51,20 @@ type privacyBudget struct {
 	// cutText follows a possibly-truncated string into decoded JSON tokens and
 	// URL query values; their shorter lengths cannot disprove the original cut.
 	cutText bool
+	// pairs applies the text rule to this one walk or emission (see PrivacyPairRuleValue).
+	pairs bool
+}
+
+// pairRule reports that this walk reads credential pairs in its texts.
+func (b *privacyBudget) pairRule() bool { return b.pairs || textRule.Load() }
+
+// shapeRules are the readings of the value shapes this walk applies, in order (see shapeRuns): the one of the switch, and before
+// it the text rule's own when only this walk follows that rule.
+func (b *privacyBudget) shapeRules() []bool {
+	if b.pairs && !textRule.Load() {
+		return []bool{true, false}
+	}
+	return []bool{textRule.Load()}
 }
 
 func newPrivacyBudget() *privacyBudget {
@@ -74,18 +88,73 @@ func (b *privacyBudget) take(bytes, depth int) bool {
 
 // PrivacyAttributeString also handles values whose structural key is provided
 // separately by OpenTelemetry rather than inside a serialized JSON object.
-func PrivacyAttributeString(key, value string, secrets []string) string {
-	return PrivacyValue(value, key, nil, secrets).(string)
+func PrivacyAttributeString(key, value string, secrets []string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return privacyAttributeString(key, value, secrets)
 }
-func PrivacyAttributeStringWithMasker(key, value string, mask func(string) string, registered ...string) string {
-	return PrivacyValueWithMasker(value, key, nil, mask, registered...).(string)
+func privacyAttributeString(key, value string, secrets []string) string {
+	return privacyValue(value, key, nil, secrets).(string)
+}
+func PrivacyAttributeStringWithMasker(key, value string, mask func(string) string, registered ...string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return privacyAttributeStringWithMasker(key, value, mask, registered...)
+}
+func privacyAttributeStringWithMasker(key, value string, mask func(string) string, registered ...string) string {
+	return privacyValueWithMasker(value, key, nil, mask, registered...).(string)
+}
+
+// PrivacyPairRuleValue is PrivacyValueWithMasker, or with risk PrivacyValueFailClosed, for a value whose texts always follow the
+// credential pair rule with the vocabulary words (see KnownValues.PairRuleValue).
+func PrivacyPairRuleValue(value any, path string, siblings map[string]any, mask func(string) string, risk *MediaRisk, registered ...string) (out any) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return IndexKnownValues(registered).PairRuleValue(value, path, siblings, mask, risk)
+}
+
+// PrivacyPairRuleString is PrivacyPairRuleValue and the final emission of one text.
+func PrivacyPairRuleString(key, value string, mask func(string) string, risk *MediaRisk, registered ...string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return IndexKnownValues(registered).PairRuleString(key, value, mask, risk)
 }
 
 // PrivacyString is shared by core attributes, status descriptions and OTel
 // context attributes. Untouched JSON retains its original whitespace.
-func PrivacyString(s string, secrets []string) string {
-	return PrivacyValue(s, "", nil, secrets).(string)
+func PrivacyString(s string, secrets []string) (out string) {
+	defer func() {
+		if recover() != nil {
+			out = CredentialRedacted
+		}
+	}()
+	return privacyString(s, secrets)
 }
+func privacyString(s string, secrets []string) string {
+	return privacyValue(s, "", nil, secrets).(string)
+}
+
+// Unguarded runs the same filters as the exported entry points without their
+// recover, for callers in this module. Where a caller has a fallback of its
+// own, that fallback decides what the span keeps.
+var Unguarded = struct {
+	PrivacyString                    func(s string, secrets []string) string
+	PrivacyAttributeStringWithMasker func(key, value string, mask func(string) string, registered ...string) string
+	PrivacyValueWithMasker           func(value any, path string, siblings map[string]any, mask func(string) string, registered ...string) any
+	PrivacyValueFailClosed           func(value any, path string, siblings map[string]any, mask func(string) string, risk MediaRisk, registered ...string) any
+}{privacyString, privacyAttributeStringWithMasker, privacyValueWithMasker, privacyValueFailClosed}
 
 func jsonSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 func stringEnd(s string, start int) int {
@@ -159,8 +228,11 @@ func privacyStringToken(raw string, cut bool) (token string, ok bool) {
 }
 
 func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int) string {
-	var out strings.Builder
-	last := 0
+	registered := budget.registered
+	if registered == nil {
+		registered = IndexKnownValues(orderedSecrets(secrets))
+	}
+	var writes []sourceEdit
 	for i := 0; i < len(s); i++ {
 		if s[i] != '"' {
 			continue
@@ -180,7 +252,13 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 			for start < len(s) && jsonSpace(s[start]) {
 				start++
 			}
-			if CredentialAttributeKey(key) {
+			if len(pathParts(key)) > privacyRules.Limits.Depth || credentialNameRule(key, budget.pairRule()) {
+				if !budget.pairRule() {
+					stop = partialValueEnd(s, start)
+					writes = append(writes, sourceEdit{start, stop, dump(CredentialRedacted)})
+					i = stop - 1
+					continue
+				}
 				// The pair rule reads a credential member's value to its end by
 				// the quoted-name ruling, over the whole text. It does not decode the
 				// escapes of a name, so the value of a member whose name is written
@@ -190,13 +268,12 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 				if nameEscaped {
 					if stop := partialValueEnd(s, start); stop > start {
 						if value := s[start:stop]; value != CredentialRedacted && value != dump(CredentialRedacted) {
-							out.WriteString(s[last:start])
+							written := CredentialRedacted
 							if value[0] == '"' {
-								out.WriteString(dump(CredentialRedacted))
-							} else {
-								out.WriteString(CredentialRedacted)
+								written = dump(CredentialRedacted)
 							}
-							last, i = stop, stop-1
+							writes = append(writes, sourceEdit{start, stop, written})
+							i = stop - 1
 						}
 					}
 				}
@@ -219,10 +296,6 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 			// its privacy floor, but don't re-encode the whole piece just to
 			// replace userinfo (or manufacture a quote on an open piece).
 			if strings.Contains(raw, `\`) {
-				registered := budget.registered
-				if registered == nil {
-					registered = orderedSecrets(secrets)
-				}
 				edits := budget.spellingEdits(raw, registered)
 				if len(edits) > 0 {
 					mapped := applySourceEdits(raw, edits)
@@ -231,17 +304,48 @@ func partialPrivacy(s string, secrets []string, budget *privacyBudget, depth int
 					}
 				}
 			}
-			out.WriteString(s[last:start])
-			out.WriteString(written)
-			last = stop
+			writes = append(writes, sourceEdit{start, stop, written})
 		}
 		i = stop - 1
 	}
-	if last == 0 {
-		return s
+	if !budget.pairRule() {
+		writes = budget.wholeSecrets(s, writes, registered)
 	}
-	out.WriteString(s[last:])
-	return out.String()
+	return applySourceEdits(s, writes)
+}
+
+// wholeSecrets widens each write on s that holds only a part of a registered secret, in its raw or an escaped spelling, to the
+// whole secret.
+func (b *privacyBudget) wholeSecrets(s string, writes []sourceEdit, registered *KnownValues) []sourceEdit {
+	if len(writes) == 0 || registered.empty() {
+		return writes
+	}
+	var view *spellingView
+	if strings.Contains(s, `\`) {
+		b.chargeSpellings(len(s))
+		v := newSpellingView(s)
+		view = &v
+	}
+	var cut []sourceEdit
+	k := 0
+	for _, run := range secretOccurrences(s, registered, view) {
+		for k < len(writes) && writes[k].end <= run.start {
+			k++
+		}
+		for _, w := range writes[k:] {
+			if w.start >= run.end {
+				break
+			}
+			// A write that leaves its part of the secret as it is needs nothing: the text around it is read next, with the
+			// whole secret in it.
+			before, after := run.start < w.start, w.end < run.end
+			if before && !strings.HasPrefix(w.text, s[w.start:min(w.end, run.end)]) || after && !strings.HasSuffix(w.text, s[max(w.start, run.start):w.end]) {
+				cut = append(cut, sourceEdit{run.start, run.end, dump(CredentialRedacted)})
+				break
+			}
+		}
+	}
+	return mergeSourceEdits(writes, cut)
 }
 
 // Only walk already-parsed JSON/native form values. Credential ancestry is kept
@@ -284,9 +388,9 @@ func scrubResult(r *Result, req Request) {
 	}()
 	// Value masking for agent exports waits until S1; structural privacy applies
 	// here too, without replacing a known prefix of a later-discovered secret.
-	r.Name = PrivacyString(r.Name, secrets)
-	r.Description = PrivacyString(r.Description, secrets)
-	clean := PrivacyValue(r.Attributes, "", nil, secrets).(map[string]any)
+	r.Name = privacyString(r.Name, secrets)
+	r.Description = privacyString(r.Description, secrets)
+	clean := privacyValue(r.Attributes, "", nil, secrets).(map[string]any)
 	for key, value := range clean {
 		if original, ok := r.Attributes[key].([]string); ok {
 			if values, ok := value.([]any); ok {
@@ -326,7 +430,7 @@ func privacyResultFallback(attrs map[string]any, secrets []string) (out map[stri
 			}
 		}
 	}
-	clean := PrivacyValue(retained, "", nil, secrets).(map[string]any)
+	clean := privacyValue(retained, "", nil, secrets).(map[string]any)
 	for key, value := range clean {
 		out[key] = value
 	}

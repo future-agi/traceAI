@@ -73,13 +73,15 @@ def test_full_text_stream_input_privacy(
     assert attrs["gen_ai.usage.input_tokens"] == 1
     assert received[-1]["details"]["prefill"] == [{"text": MARKER}]
     assert attrs["huggingface.finish_reason"] == "eos_token"
-    output = json.loads(attrs["output.value"])
     if enabled:
         assert MARKER.encode() not in wire
-        assert output["generated_text"] == (ANSWER if include_tokens else "")
-        assert "prefill" not in output["details"]
         if include_tokens:
+            assert attrs["output.value"] == ANSWER
             assert attrs["gen_ai.output.messages.0.message.content"] == ANSWER
+        else:
+            output = json.loads(attrs["output.value"])
+            assert output["generated_text"] == ""
+            assert "prefill" not in output["details"]
         if flag == "hide_input_text":
             assert "input.value" not in attrs
             assert attrs["gen_ai.input.messages.0.message.content"] == "__REDACTED__"
@@ -88,7 +90,7 @@ def test_full_text_stream_input_privacy(
     else:
         assert MARKER.encode() in wire
         assert attrs["input.value"] == MARKER
-        assert output["generated_text"] == MARKER + ANSWER
+        assert attrs["output.value"] == MARKER + ANSWER
         assert attrs["gen_ai.output.messages.0.message.content"] == MARKER + ANSWER
 
 

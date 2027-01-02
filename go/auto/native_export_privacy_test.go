@@ -60,6 +60,7 @@ func s6Attribute(value any) attribute.Value {
 // Exercise the native OTel adapter, not only the JSON/reference-facing helper.
 // attrs is the identical export path for spans, resources, events, links, scopes.
 func TestNativeExportPrivacyFixtures(t *testing.T) {
+	t.Cleanup(wire.SetTextRule(true))
 	data, err := os.ReadFile("internal/wire/privacy-fixtures.json")
 	if err != nil {
 		t.Fatal(err)

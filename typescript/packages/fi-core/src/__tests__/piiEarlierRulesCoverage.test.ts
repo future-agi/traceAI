@@ -7,10 +7,9 @@ import { isLongNumericPiece, occurrences, priorScan, replacedPieces } from "./he
 // order. A fixed table gives the exact output of both scans for each input. A
 // second table gives the exact output of the current scan and of the prior scan
 // (helpers/priorPiiRedaction.ts), the one this SDK used before its card step
-// took whole digit runs. A seeded corpus checks that no long numeric piece the
-// prior scan replaced occurs more often in the current output than in the prior
-// scan's output, and that a piece the earlier scan replaced is held to the same
-// rule except where the prior scan keeps it too.
+// took whole digit runs. A seeded corpus checks that no long numeric piece either
+// scan replaced occurs more often in the current output than in the output of
+// that scan.
 const EARLIER_QUICK_CHECK = /[0-9]|(?:sk|pk)[-_](?:live|test|prod)[-_]/;
 
 function isAsciiLetter(code: number): boolean {
@@ -526,14 +525,16 @@ const PRIOR_FIXTURES: PriorFixture[] = [
   {
     name: "a phone after dotted numbers glued to a word",
     input: "INV123.456.1800 555 0199",
-    headExpected: "INV123.456.<PHONE_NUMBER>",
+    headExpected: "INV<PHONE_NUMBER> 555 0199",
     priorExpected: "INV123.456.<PHONE_NUMBER>",
+    reason: "a phone number may start right after a letter, as in the earlier scan, and the first match counts",
   },
   {
     name: "a number that fails the card checksum",
     input: "request 4111111111111112 failed",
-    headExpected: "request 4111111111111112 failed",
+    headExpected: "request <CREDIT_CARD> failed",
     priorExpected: "request 4111111111111112 failed",
+    reason: "every number of card length is hidden, as in the earlier scan; the prior scan needed the checksum",
   },
   {
     name: "a card followed by more digit groups",
@@ -590,24 +591,17 @@ for (const row of PRIOR_FIXTURES) {
 it("keeps no long numeric piece the prior or earlier scan replaced, on a seeded corpus", () => {
   // A piece can also stand elsewhere in the input where neither scan replaces
   // it, so a piece counts as kept only when the current output holds more
-  // occurrences of it than a reference scan's own output does. A piece the
-  // earlier scan replaced may stay only where the prior scan keeps it too.
+  // occurrences of it than a reference scan's own output does.
   const leaks: Array<{ input: string; output: string; piece: string }> = [];
   for (const input of seededCorpus(4000)) {
     const output = redactPiiInString(input);
     const earlier = earlierScan(input);
     const prior = priorScan(input);
-    for (const piece of replacedPieces(input, prior.replaced)) {
-      if (isLongNumericPiece(piece) && occurrences(output, piece) > occurrences(prior.output, piece)) {
-        leaks.push({ input, output, piece });
-      }
-    }
-    for (const piece of replacedPieces(input, earlier.replaced)) {
-      if (
-        isLongNumericPiece(piece) &&
-        occurrences(output, piece) > Math.max(occurrences(earlier.output, piece), occurrences(prior.output, piece))
-      ) {
-        leaks.push({ input, output, piece });
+    for (const reference of [prior, earlier]) {
+      for (const piece of replacedPieces(input, reference.replaced)) {
+        if (isLongNumericPiece(piece) && occurrences(output, piece) > occurrences(reference.output, piece)) {
+          leaks.push({ input, output, piece });
+        }
       }
     }
   }

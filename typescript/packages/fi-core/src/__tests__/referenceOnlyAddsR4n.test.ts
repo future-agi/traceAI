@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import { scrubText, scrubValue } from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // A registered value only adds redaction, and the check that keeps it so stays linear and fails closed.
 // 1. When the joined read (value shapes and pair rule on the text before any registered value is replaced) and the reference-order
@@ -27,43 +30,48 @@ const apis: [name: string, run: (text: string, secrets: string[]) => unknown][] 
 ];
 const RUNS = 5, LIMIT = 5.5, FLOOR_MS = 5;
 const time = (run: () => unknown) => { const before = process.cpuUsage(); run(); const used = process.cpuUsage(before); return (used.user + used.system) / 1000; };
-// Each 4x ratio compares the least of RUNS timings (CPU time) of each size after a warm-up run. The sizes are timed in turn in every
-// round, so other work on the machine slows them alike, and while a ratio is at or above the limit up to two more rounds of RUNS are
-// taken. A smaller size under FLOOR_MS counts as FLOOR_MS, so a few milliseconds of noise do not inflate a ratio. A linear search
-// grows about 4x per 4x and a quadratic one about 16x, so the 5.5 limit over the least times still fails a quadratic search.
-const ratios = (make: (n: number) => string, secrets: string[], run: (text: string, secrets: string[]) => unknown, sizes: number[]) => {
-  const texts = sizes.map(make);
-  run(texts[0], secrets);
-  const low = texts.map(() => Infinity);
-  const round = () => { for (let r = 0; r < RUNS; r++) texts.forEach((text, i) => { low[i] = Math.min(low[i], time(() => run(text, secrets))); }); };
-  const ratio = (i: number) => low[i + 1] / Math.max(low[i], FLOOR_MS);
+// The ratio compares the least of RUNS timings (CPU time) of two texts after a warm-up run. The texts are timed in turn in every round,
+// so other work on the machine slows them alike, and while the ratio is at or above the limit up to two more rounds of RUNS are taken.
+// A smaller text under FLOOR_MS counts as FLOOR_MS, so a few milliseconds of noise do not inflate the ratio.
+const ratio = (small: string, large: string, secrets: string[], run: (text: string, secrets: string[]) => unknown, limit: number) => {
+  run(small, secrets);
+  let least = Infinity, most = Infinity;
+  const round = () => { for (let r = 0; r < RUNS; r++) { least = Math.min(least, time(() => run(small, secrets))); most = Math.min(most, time(() => run(large, secrets))); } };
+  const now = () => most / Math.max(least, FLOOR_MS);
   round();
-  for (let attempt = 0; attempt < 2 && texts.slice(1).some((_, i) => ratio(i) >= LIMIT); attempt++) round();
-  return texts.slice(1).map((_, i) => ratio(i));
+  for (let attempt = 0; attempt < 2 && now() >= limit; attempt++) round();
+  return now();
 };
+// The mean growth for four times the text, over sixteen times the text. A text that no longer fits the processor's cache costs more per
+// character, and where that step lies depends on the machine and its load, so one fourfold step alone can pass 5.5 with a linear search.
+// Over both steps a linear search takes about 16 times as long, or somewhat more, a quadratic one about 256 times (4 and 16 in the mean).
+const growth = (make: (n: number) => string, secrets: string[], run: (text: string, secrets: string[]) => unknown, size: number) =>
+  Math.sqrt(ratio(make(size), make(16 * size), secrets, run, LIMIT ** 2));
 
 describe("forced pieces are looked for in linear time", () => {
   afterEach(() => { jest.restoreAllMocks(); });
-  test.each(apis)("%s: the userinfo shape at 16k, 64k and 256k repeats", (_, run) => {
-    for (const ratio of ratios(userinfo, userinfoSecrets, run, [16_000, 64_000, 256_000])) expect(ratio).toBeLessThan(LIMIT);
+  test.each(apis)("%s: the userinfo shape at 16k and 256k repeats", (_, run) => {
+    expect(growth(userinfo, userinfoSecrets, run, 16_000)).toBeLessThan(LIMIT);
     const output = run(userinfo(1000), userinfoSecrets) as string;
     expect(output).not.toContain("PLNTx");
   }, 300_000);
-  test.each(apis)("%s: many forced pieces at 80k, 320k and 1.28M characters", (_, run) => {
-    for (const ratio of ratios(manyPieces, pieceSecrets, run, [80_000, 320_000, 1_280_000])) expect(ratio).toBeLessThan(LIMIT);
+  test.each(apis)("%s: many forced pieces at 80k and 1.28M characters", (_, run) => {
+    expect(growth(manyPieces, pieceSecrets, run, 80_000)).toBeLessThan(LIMIT);
   }, 300_000);
-  // A long shown run and forced pieces of more and more lengths (up to 30): the search reads the reference-order output a bounded
-  // number of times however many lengths there are.
-  const growingLengths = (length: number) => {
-    const count = Math.min(30, Math.floor(length / 20_000));
+  // A long shown run and forced pieces of up to 30 lengths: the search is linear in the text, and it reads the reference-order output a
+  // bounded number of times however many lengths there are. Each is measured with the other one held constant.
+  const manyLengths = (length: number, count = 30) => {
     let text = pieceSeed + "\n\n" + ("s".repeat(63) + " ").repeat(Math.floor((length - 4096) / 64)) + "\n\ncfg ";
     for (let i = 0; i < count; i++) text += "PLNTpre password=sk-" + i.toString(36).padStart(4, "0") + "q".repeat(26 + i) + " ";
     return text;
   };
-  test.each(apis)("%s: forced pieces of a growing number of lengths at 80k, 320k and 1.28M characters", (_, run) => {
-    for (const ratio of ratios(growingLengths, pieceSecrets, run, [80_000, 320_000, 1_280_000])) expect(ratio).toBeLessThan(LIMIT);
+  test.each(apis)("%s: forced pieces of 30 lengths at 160k and 2.56M characters", (_, run) => {
+    expect(growth(manyLengths, pieceSecrets, run, 160_000)).toBeLessThan(LIMIT);
+  }, 300_000);
+  test.each(apis)("%s: forced pieces of 30 lengths take about as long as those of 2 lengths", (_, run) => {
+    expect(ratio(manyLengths(640_000, 2), manyLengths(640_000), pieceSecrets, run, 2)).toBeLessThan(2);
     for (const length of [80_000, 1_280_000]) {
-      const output = run(growingLengths(length), pieceSecrets) as string;
+      const output = run(manyLengths(length), pieceSecrets) as string;
       for (const shown of ["PLNTpre pass", "sk-0", "qqqq", "MKE58F7"]) expect(output).not.toContain(shown);
     }
   }, 300_000);

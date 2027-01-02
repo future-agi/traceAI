@@ -2,6 +2,59 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { redact, redactStructured } = require("../dist/src/privacy.js");
 
+const KEY_LINES = ["Zq101MIIEvQIBADANBg", "Zq102MIIEvQIBADANBg"];
+const block = (label, separator = "\n") =>
+  [`-----BEGIN ${label}-----`, ...KEY_LINES, `-----END ${label}-----`].join(separator);
+const shows = (text) => KEY_LINES.some((line) => text.includes(line));
+
+test("private keys are hidden in every form, and the text around them stays", () => {
+  for (const label of ["PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"])
+    for (const separator of ["\n", "\r\n", "\\n"])
+      for (const text of [
+        `$ cat server.key\n${block(label, separator)}\nport: 1`,
+        `PRIVATE_KEY=${block(label, separator)}\nport: 1`,
+        `PRIVATE_KEY="${block(label, separator)}"\nport: 1`,
+        `private_key: ${block(label, separator)}\nport: 1`,
+        `token: ${block(label, separator)}\nport: 1`,
+        `private_key: |\n  ${block(label, `${separator}  `)}\nport: 1`,
+        `tls:\n  key: |\n    ${block(label, `${separator}    `)}\nport: 1`,
+        `+${block(label, `${separator}+`)}\nport: 1`,
+        `const a = "${block(label, separator)}";\nport: 1`,
+      ]) {
+        for (const clean of [redact(text), JSON.parse(redact(JSON.stringify({ output: text }))).output, redactStructured({ output: text }).output]) {
+          assert.ok(!shows(clean), `${text}\n${clean}`);
+          assert.match(clean, /port: 1$/);
+        }
+      }
+  const pem = JSON.parse(redact(JSON.stringify({ pem: block("PRIVATE KEY"), private_key: block("PRIVATE KEY"), n: 1 })));
+  assert.deepEqual(pem, { pem: "<redacted>", private_key: "<redacted>", n: 1 });
+});
+test("a private key without its END line is hidden to the end of the text, inside JSON to the end of the value", () => {
+  const cut = `line 1\n${block("PRIVATE KEY").split("-----END")[0]}`;
+  assert.equal(redact(cut), "line 1\n<redacted>");
+  assert.deepEqual(JSON.parse(redact(JSON.stringify([{ text: cut }, { text: "line 2" }]))), [{ text: "line 1\n<redacted>" }, { text: "line 2" }]);
+  assert.ok(!shows(redact(JSON.stringify({ text: cut, n: 1 }).slice(0, -9))));
+});
+test("public keys, certificates and texts without a key block stay as they are", () => {
+  for (const text of [`a\n${block("PUBLIC KEY")}\nb`, `a\n${block("CERTIFICATE")}\nb`, `a\n${block("PGP PUBLIC KEY BLOCK")}\nb`, "-----BEGIN", "-----BEGIN x\nPRIVATE KEY-----"])
+    assert.equal(redact(text), text);
+});
+test("a credential name can start with an underscore", () => {
+  assert.equal(
+    redact("registry=https:x\n//registry.example.com/:_authToken=npm_0123456789\n_password = abc\nalways-auth=true"),
+    "registry=https:x\n//registry.example.com/:[REDACTED]\n[REDACTED]\nalways-auth=true",
+  );
+  for (const text of ["_name=x\n__init__: 5\n_: 1", "a_b = _c", "def __init__(self, _token_count=5): pass"])
+    assert.equal(redact(text), text);
+});
+test("many BEGIN lines are read once", () => {
+  for (const text of ["-----BEGIN PRIVATE KEY-----\n".repeat(35_000), "-----BEGIN CERTIFICATE-----\n".repeat(35_000), `${block("PRIVATE KEY")}\n`.repeat(10_000), "-----BEGIN AAAAAAAAAAAAAAAA ".repeat(35_000)]) {
+    const start = performance.now();
+    assert.ok(!redact(text).includes("Zq101"));
+    assert.ok(performance.now() - start < 2_000);
+  }
+});
+
 test("shared redaction protects normalized sensitive-key aliases, nested objects and encoded JSON", () => {
   const keys = [
     "secretkey",

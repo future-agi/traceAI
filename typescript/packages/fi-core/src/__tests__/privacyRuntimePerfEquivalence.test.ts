@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
 import * as runtime from "../privacy-runtime";
+import { textRule } from "../privacy-text-rule";
+
+textRule.on = true; // These tests read texts with the credential pair rule.
 
 // Verbatim oracle functions from 15c96fdcc12af3eba0a6c4859930f34cc7781a0f.
 // Evaluate them in their original module scope so scrubAttribute uses the OLD
@@ -253,8 +256,107 @@ const BASE_RUNTIME_SHA256 = "411d30cc45c3cdc801a6a9e172ddd3cf41a6ffdc4b193861cec
 // counters). Runtime seals and all equivalence assertions are unchanged;
 // genkitContentPolicy.test.ts checks valid counts, invalid values and media hints.
 const BASE_CATALOG_SHA256 = "7a9d3fc046ecdb8fde45d06440e892bdcdfa46117700eaabc2f49c09cb587f60";
-const source = readFileSync(join(__dirname, "..", "privacy-runtime.ts"), "utf8");
-const currentCatalogSource = readFileSync(join(__dirname, "..", "privacy.json"), "utf8");
+const currentSource = readFileSync(join(__dirname, "..", "privacy-runtime.ts"), "utf8");
+// The text rule switch (privacy-text-rule.ts) and what the runtime reads while it is off came after every pin below. They are taken out
+// first, so the pins still describe the whole file byte for byte, and the candidate runs with the switch on. An entry is
+// [current, before], or [start, stop, before] for a section that ends before `stop`.
+const TEXT_RULE_RESTORE: ([current: string, before: string] | [start: string, stop: string, before: string])[] = [
+  ["import { textRule } from \"./privacy-text-rule\";\n", ""],
+  ["/** The value shapes while the", "const signed", ""],
+  ["/** The URL patterns for one k", "const dataTe", "// Fragment-only references own their delimiters without becoming query URLs.\nconst ASSIGNMENT_URL_TOKEN = String.raw`(?:${URL_TOKEN}|(?<!\\S)#${URL_BODY})`;\nconst URL_WHOLE = new RegExp(`^(?:${URL_TOKEN})$`, \"i\");\nconst TEXT = new RegExp(`(${URL_TOKEN})|(${DATA})`, \"gi\");\nconst DISCOVERY_URLS = new RegExp(URL_TOKEN, \"gi\");\n"],
+  ["The whole-URL pattern", "URL_WHOLE"],
+  ["(urlTokens().whole", "(URL_WHOLE"],
+  ["urlTokens().whole", "URL_WHOLE"],
+  ["  for (const shape of activeShapes()) v", "  for (const shape of valueShapes) v"],
+  ["word character (the word side of \\\\b): Python's \\\\w, or JS \\\\w while the text rule is off", "Python \\\\w character (the word side of \\\\b)"],
+  ["  if (!textRule.on) return isRunCode(low) && low !== 45;\n", ""],
+  [" * Returns the text and the sp", "  // A priva", " * Returns the text and the spans the catalog wrote in it (see spanUnion), by position. */\nfunction catalogText(value: string, incomplete: boolean, secrets: readonly string[], pairs = true): [string, Span[]] {\n"],
+  [", beside: OccurrenceRun[] = []", ""],
+  [".\n  for (const [start, stop, data] of scanText(textScan(value), value, 2)) {\n", ".\n  for (const [start, stop, data] of scanText(typeof value === \"string\" ? TEXT_SCAN : new RegExp(TEXT.source, TEXT.flags), value, 2)) {\n"],
+  ["    if (whole && start > end &", "    if (!dat", ""],
+  ["  let crossing = whole ? [...b", "  const foun", "  if (!secretIn(value, secrets)) return [output, spans];\n"],
+  ["  return spanUnion(output, edi", "}\n/** Whethe", "  return spanUnion(output, edits, spans, byStart(found, forcedRuns(value, output, spans, edits, found, pairs, false)), value.length);\n"],
+  ["a] of scanText(textScan(value", "a] of scanText(typeof value === \"string\" ? TEXT_SCAN : new RegExp(TEXT.source, TEXT.flags"],
+  ["  const read = (known: readonl", "}\nfunction o", "  return typeof value === \"string\" && secretIn(value, secrets) ? onlyAdds(value, undefined, () => orderedText(value, secrets, framed, incomplete, pairs, bare)) : orderedText(value, secrets, framed, incomplete, pairs, bare);\n"],
+  [", !textRule.on", ""],
+  ["{\n  if (!textRule.on) return false;\n", "{\n"],
+  ["r textScan", "r TEXT"],
+  ["/** The scanner of URLs and da", "function sub", "const TEXT_SCAN = new RegExp(TEXT.source, TEXT.flags);\n"],
+  ["  if (!textRule.on) return text;\n", ""],
+  ["}\n  for (const shape of activeShapes()) {\n", "}\n  for (const shape of valueShapes) {\n"],
+  [" * pair in the segment or the ", "  let path =", " * pair in the segment or the segment end. The scheme and authority of an absolute URL are not path segments. */\nfunction pathPairs(base: string, out: Rewrite): void {\n"],
+  ["  if (!textRule.on) {\n    cons", "    path = b", "  if (base.slice(0, 7).toLowerCase() === \"http://\" || base.slice(0, 8).toLowerCase() === \"https://\") {\n"],
+  ["While the text rule\n * is off, the scheme can stand inside a path that is written right before it. ", ""],
+  ["(textRule.on ? /^https?:\\/\\//i : /https?:\\/\\//i)", "/^https?:\\/\\//i"],
+  [".index + scheme", ""],
+  ["(textRule.on ? pySpace(c) : JS_SPACE.test(c)", "pySpace(c"],
+  ["pathPairs(base.slice(0, userinfo.start), out", "out.keep(base.slice(0, userinfo.start)"],
+  [", !!userinfo", ""],
+  ["];\n  for (const shape of activeShapes()) {\n", "];\n  for (const shape of valueShapes) {\n"],
+  ["// While the text rule is off, the read with no known secret is joined with this one instead (withRulesRead).\n  if (!forcing || !textRule.on", "if (!forcing"],
+  ["    // A key takes the joined ", "  });\n}\nfunc", "    // A key takes the joined edits and the overlap union as a string value does (overlapUnion); no budget is passed for a key.\n    const union = unionReading ? undefined : overlapUnion(name, secrets, undefined, true, incomplete, false);\n    return union ? union.close(text(union.text, secrets, true, incomplete, true)) : text(name, secrets, true, incomplete, true);\n"],
+  ["extScan(value", "ypeof value === \"string\" ? TEXT_SCAN : new RegExp(TEXT.source, TEXT.flags"],
+  ["0;\n  for (const [start, stop, data] of [...scanText(textScan(text), text, 2)]) {\n", "0;\n  for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {\n"],
+  ["g][] = [];\n  for (const [start, stop, data] of [...scanText(textScan(text), text, 2)]) {\n", "g][] = [];\n  for (const [start, stop, data] of [...scanText(TEXT_SCAN, text, 2)]) {\n"],
+  ["textScan(text)", "TEXT_SCAN"],
+  ["While the text rule is off, an output that a pass wrote again\n * as JSON (so it has no place in the source) is kept where it shows nothing of a run (runsHidden). ", ""],
+  ["&& (textRule.on || !runsHidden(source, output, spans)) ", ""],
+  ["}\n/** Whether `output` shows n", "}\n/** The jo", ""],
+  ["  // While the text rule is off, a t", "  if ((budge", "  if (scanTally ? ++scanTally.nodes >= catalog.limits.max_nodes || depth > catalog.limits.max_depth : left < 0 || depth > catalog.limits.max_depth) throw new Error(\"Privacy structure budget\");\n"],
+  ["textScan(view)", "TEXT_SCAN"],
+  ["  // Read as text, owner by owner, while the text rule is off.\n  if (!textRule.on) return false;\n", ""],
+  ["he values of text assignments, by position: they use the same catalog predicate as structured fields. */\nfunction assignedValues(value: string, owners: readonly TextOwner[]): SourceRange[]", "ext assignments use the same catalog predicate as structured fields. */\nfunction scrubAssignments(value: string, owners: readonly TextOwner[] = []): string"],
+  ["urlTokens().assignment", "new RegExp(ASSIGNMENT_URL_TOKEN, \"gi\")"],
+  ["const ranges: SourceRange[] = [];\n  let", "let result = \"\", offset = 0,"],
+  ["anges.push({ start, end, text: JSON.stringify(replacement) })", "esult += value.slice(offset, start) + JSON.stringify(replacement);\n    offset = end"],
+  ["  return ranges;", "  return result + value.slice(offset);"],
+  ["const KEY_BLOCK_START = /-----", " * or a nega", "/** End (exclusive) of the quoted string that opens at `start`, read as /\"(?:\\\\.|[^\"\\\\])*\"/ reads it ('.' stops at a line terminator),\n"],
+  ["for (const match of value.matchAll(textMatches(value", "TEXT.lastIndex = 0;\n  for (const match of value.matchAll(typeof value === \"string\" ? TEXT : new RegExp(TEXT.source, TEXT.flags"],
+  ["/** Whether the range stands i", "/** Reconcil", ""],
+  ["const urls = [...value.matchAll(textMatches(value", "TEXT.lastIndex = 0;\n  const urls = [...value.matchAll(typeof value === \"string\" ? TEXT : new RegExp(TEXT.source, TEXT.flags"],
+  [" While the text rule is off, one that holds a bracket and stands in one string is a piece of it.", ""],
+  ["]/.test(value.slice(range.start, range.end)) || /[[\\]{}]/.test(value.slice(range.start, range.end)) && (textRule.on || !inOneString(value, enclosing, range", "[\\]{}]/.test(value.slice(range.start, range.end"],
+  ["activeShapes()", "valueShapes"],
+  ["/** While the text rule is off: the k", "/** S1's add", ""],
+  ["  const given = value;\n", ""],
+  ["  if (!textRule.on && !document && typeof value === \"string\" && secrets.length) value = replaceEdits(value, joinedSecrets(value, secrets, depth));\n", ""],
+  ["|| !textRule.on ", ""],
+  ["  if (union) out = union.close", "}\n/** Whethe", "  return union ? union.close(out) : out;\n"],
+  ["/** While the text rule is off", "  if (depth ", "function embeddedText(value: string, secrets: readonly string[], depth: number, budget: PrivacyBudget, framed: boolean, incomplete = false, incompleteURLs = false, payloadRole = false, nested = false): string {\n"],
+  ["  // While the text rule is off, the c", "  // A union", "  if (!nested && !wholeContainer(value)) { [value, owned] = catalogText(value, incomplete || incompleteURLs, secrets); catalogued = true; }\n"],
+  [" && textRule.on", ""],
+  ["  // While the text rule is off, t", "  let end = ", ""],
+  ["   out += prose", "   out += bareGaps"],
+  ["deep(read)", "read"],
+  ["  out += depth + 1 > catalog.limits.max_depth ? deep(raw)", "  out += depth + 1 > catalog.limits.max_depth ? raw"],
+  ["deep(raw)", "raw"],
+  ["= prose", "= bareGaps"],
+  ["  const placeholder = JSON.stringify(replacement);\n  l", "  for (const", "  const k = decodedRead(kept), placeholder = JSON.stringify(replacement);\n"],
+  ["showsWithin(k, d) && !joined(", "hidesAtLeast(k, d) || !windowsWithin(k, "],
+  ["{ if (joined(d)) continue; return placeholder; }", "return placeholder;"],
+  [" && !joined(d)", ""],
+  ["  return shows", "  return hidesAtLeast(b, r) && windows"],
+  ["for (const match of value.matchAll(urlTokens().url", "DISCOVERY_URLS.lastIndex = 0;\n      for (const match of value.matchAll(DISCOVERY_URLS"],
+  [", or as bareText\n * reads them while the text rule is off. Both are read once per s", ". Read once per\n * s"],
+  ["bare?: ReadonlySet<string>; given?", "runs"],
+  [", kind = textRule.on ? \"given\" : \"bare\"", ""],
+  ["  const same = cached && cached.input.length === input.length && input.every((secret, i) => secret === cached.input[i]) ? cached : undefined;\n  if (same?.[kind]) return same[kind];\n", "  if (cached && cached.input.length === input.length && input.every((secret, i) => secret === cached.input[i])) return cached.runs;\n"],
+  ["Array.from(textRule.on ? secret : bareText(secret))", "Array.from(secret)"],
+  ["  if (same) same[kind] = runs;\n  else if (keyed", "  if (keyed"],
+  ["{ [kind]: runs, input: input.map(secret => typeof secret === \"string\" ? secret.split(\"\").join(\"\") : secret) }", "{ input: input.map(secret => typeof secret === \"string\" ? secret.split(\"\").join(\"\") : secret), runs }"],
+  [" While the text rule is off, the secrets and both reads are compared\n * as bareText reads them: either read can have written a JSON part again, so its quotes and blanks are no part of a secret.", ""],
+  ["  const read = textRule.on ? (text: string) => text : bareText;\n", ""],
+  ["shownRuns(read(clean), runs)", "shownRuns(clean, runs)"],
+  ["shownRuns(read(fallback()), runs)", "shownRuns(fallback(), runs)"],
+  ["/** Quotes, brackets and the n", "/** S1's add", ""],
+  ["              let source = numbersQuoted(read), node: unknown = parsed;\n              try { if (source !== read) node = JSON.parse(source); } catch { source = read; }\n", ""],
+  ["scrubJSON(source, node, secrets, below", "scrubJSON(read, parsed, secrets, below"],
+  ["JSON.parse(replaced = numbersQuoted(replaced))", "JSON.parse(replaced)"],
+  ["source = numbersQuoted(replaced), pair = /^(\"(?:[^\"\\\\]|\\\\.)*\")(\\s*:\\s*)([\\s\\S]*)$/.exec(source)", "pair = /^(\"(?:[^\"\\\\]|\\\\.)*\")(\\s*:\\s*)([\\s\\S]*)$/.exec(replaced)"],
+  ["readField(source, key, pair", "readField(replaced, key, pair"],
+  ["numbersQuoted(knownSecretText(catalogText(value, incompleteURLs, [])[0], secrets))", "knownSecretText(catalogText(value, incompleteURLs, [])[0], secrets)"],
+];
+const source = TEXT_RULE_RESTORE.reduce((text, [from, to, before]) => before === undefined ? swapOnce(text, from, to) : replaceSection(text, from, to, before), currentSource);const currentCatalogSource =readFileSync(join(__dirname, "..", "privacy.json"), "utf8");
 // Strip each additive declaration section explicitly; neither belongs to 1.2.0.
 // credentials.vocabulary (shared privacy spec v4) is an additive declaration; strip it like video/image.
 let catalogSource = replaceSection(currentCatalogSource, '    "vocabulary": {\n', '    "exclusions": [\n', "");
@@ -270,6 +372,9 @@ catalogSource = replaceSection(catalogSource, '    "image": {\n', '    "audio": 
 catalogSource = catalogSource
   .replace('"\\\\bsk-[A-Za-z0-9_-]{20,}"', '"\\\\bsk-[A-Za-z0-9_-]{20,}\\\\b"')
   .replace('"\\\\beyJ[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}"', '"\\\\beyJ[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}\\\\.[A-Za-z0-9_-]{8,}\\\\b"');
+// The minimum length of the MP3 signature is an additive declaration too.
+if (catalogSource.split('        "min_chars": 64,\n').length !== 2) throw new Error("Privacy oracle source boundary drift");
+catalogSource = catalogSource.replace('        "min_chars": 64,\n', "");
 const catalog = JSON.parse(currentCatalogSource);
 const MAX_TEXT: number = catalog.limits.max_text_chars;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -650,12 +755,99 @@ function restoreV4(input: string): string {
   for (const [, current, base] of CROSS_OWNER_RESTORE) out = swapOnce(out, current, base);
   return out;
 }
-const v4Section = source.slice(source.indexOf(V4_START), source.indexOf(V4_END) + V4_END.length);
+/** The one search for many registered values (fixedSecrets, indexSecrets) is new with no change of a result: the runtime without it, which
+ * the pins and the oracles read. The candidate runs with it. manyRegisteredValues.test.ts compares the two. */
+function beforeSecretIndex(input: string): string {
+  const native = "  // A value that ends in no part it begins with never overlaps itself: the native search finds each occurrence past the one before.\n";
+  let out = replaceSection(input, "/** The order of each list `fixedSecrets` admitted.", "function prepareSecrets(", "");
+  out = swapOnce(out, "  const fixed = fixedOrders.get(secrets);\n  if (fixed) return fixed;\n", "");
+  if (out.split("occurring(value, prepareSecrets(secrets))").length !== 6) throw new Error("Privacy oracle source boundary drift: occurring");
+  out = out.split("occurring(value, prepareSecrets(secrets))").join("prepareSecrets(secrets)");
+  out = replaceSection(out, "  const list = prepareSecrets(secrets), present =", "    charge(budget, depth);\n    let remaining", "  for (const secret of prepareSecrets(secrets)) {\n");
+  out = swapOnce(out, "  if (present !== list) absent(list.length);\n", "");
+  out = replaceSection(out, native + "  if (!border[", "  for (let i = 0, k = 0; i < value.length; i++) {", "");
+  out = replaceSection(out, native + "  if (!back[", "  for (let i = 0, m = 0; i < text.length; i++) {", "");
+  out = replaceSection(out, "/** `count` charges one after another;", "/** A scan of a text (its known secrets", "");
+  out = replaceSection(out, "  const held: number[] = [], spans: [number, number, boolean, number][]", "  if (run && raw) runs.push(run);\n  return runs;", `  const held: number[] = [], spans: [number, number, boolean][] = [];
+  for (let at = text.indexOf(replacement); at >= 0; at = text.indexOf(replacement, at + replacement.length)) held.push(at);
+  for (const secret of list) {
+    let h = 0;
+    eachStart(text, secret, start => {
+      const end = start + secret.length;
+      while (h < held.length && held[h] + replacement.length <= start) h++;
+      if (h === held.length || held[h] >= end) spans.push([start, end, true]);
+    });
+    if (view) eachStart(view.view, secret, start => { const span = escapedSpan(view, start, start + secret.length); if (span) spans.push([span[0], span[1], false]); });
+  }
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const runs: UnionRun[] = [];
+  let run: UnionRun | undefined, raw = false;
+  for (const [start, end, isRaw] of spans) {
+    if (run && start < run.end) { run.end = Math.max(run.end, end); run.count++; run.escaped ||= !isRaw; raw ||= isRaw; continue; }
+    if (run && raw) runs.push(run);
+    run = { start, end, count: 1, escaped: !isRaw }; raw = isRaw;
+  }
+`);
+  const swaps: [string, string][] = [
+    ["occurring(value, prepareSecrets(secrets), true)", "prepareSecrets(secrets)"],
+    ["        for (const secret of occurring(view.view, list)) {", "        for (const secret of list) {"],
+    ["for (const secret of occurring(view.view, list)) eachStart(", "for (const secret of list) eachStart("],
+    ["rawPassRuns(text, occurring(text, list))", "rawPassRuns(text, list)"],
+    ["fixedOrders.get(secrets) ?? unionSecrets(secrets)", "unionSecrets(secrets)"],
+    ["occurring(value, list, true).some(", "list.some("],
+    ["    // A long list keeps no tables: the few values a text holds are prepared for that text.\n    if (!tables && !secretIndexes.has(snapshot)) ", "    if (!tables) "],
+    ["of occurring(view, snapshot)) for", "of snapshot) for"],
+  ];
+  for (const [current, before] of swaps) out = swapOnce(out, current, before);
+  return out;
+}
+const unindexedSource = beforeSecretIndex(source);
+const v4Section = unindexedSource.slice(unindexedSource.indexOf(V4_START), unindexedSource.indexOf(V4_END) + V4_END.length);
 const ESCAPED_VIEW_START = "/** Source offsets in UTF-16 (as used by", ESCAPED_VIEW_END = "/** Two already ordered streams;";
 if (source.split(ESCAPED_VIEW_START).length !== 2 || source.indexOf(ESCAPED_VIEW_END) < source.indexOf(ESCAPED_VIEW_START)) {
   throw new Error("Privacy oracle source boundary drift: escapedView");
 }
 const ESCAPED_VIEW = source.slice(source.indexOf(ESCAPED_VIEW_START), source.indexOf(ESCAPED_VIEW_END, source.indexOf(ESCAPED_VIEW_START)));
+/** Reading a long text once (readOnce) is new with no change of a result: the runtime without it, which the pins and the oracles read. The
+ * candidate holds it; longTextReads.test.ts compares it with a read each time. */
+function beforeReadOnce(input: string): string {
+  let out = swapOnce(input, "  if (depth > deepest) deepest = depth;\n", "");
+  out = swapOnce(out, "{ deepest = Infinity; return true; }", "return true;");
+  out = replaceSection(out, "/** What a read that changed nothing charged,", "function dataEntries(", "");
+  out = swapOnce(out, "    deepest = Infinity;\n", "");
+  out = replaceSection(out, "function textValue(", "/**\n * Next `name", "");
+  out = replaceSection(out, "    const ctx = context(path, hints, inheritedMedia, inheritedAudio, true), payloadRole", "  }\n  const clean = replaceMedia(value, path,", String.raw`    // A text that begins as a JSON object or array and is not one JSON value: the placeholder when it repeats a member name or holds
+    // a credential name (version 6, round 3); any other such text takes the text path.
+    const opening = jsonTextStart(value);
+    if (value[opening] === "{" || value[opening] === "[") {
+      let one = false;
+      try { JSON.parse(value); one = true; } catch { /* not one JSON value */ }
+      if (!one && unreadableJSON(value, opening, secrets, depth, budget, context(path, hints, inheritedMedia, inheritedAudio), incomplete)) return replacement;
+    }
+    // JSON tool arguments are independently framed. Share budgets across nested encodings.
+    if (/^\s*[\[{"]/.test(value)) {
+      let parsed: unknown; let valid = false;
+      try { parsed = JSON.parse(value); valid = true; } catch { /* Prose is handled below. */ }
+      // The reference reads only an object or an array as JSON: a string literal, number or keyword is read as raw text at the depth of
+      // the value that holds it, with its quotes and backslashes as they stand.
+      if (valid && (parsed === null || typeof parsed !== "object")) valid = false;
+      if (valid) {
+        const ctx = context(path, hints, inheritedMedia, inheritedAudio);
+        // Source-number origins and budgets remain private to this JSON owner.
+        // Never reprocess complete JSON as prose or match a rounded numeric alias.
+        const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
+        const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);
+        return policy ? logicalText(base, secrets, budget) : base;
+      }
+    }
+    const payloadRole = !!numbers?.payloadRole || context(path, hints, inheritedMedia, inheritedAudio, true).payload;
+    // Text is read at the depth of the value that holds it, as the reference reads a string leaf: only a container or a parsed JSON text
+    // goes one level deeper.
+    const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);
+    return policy ? logicalText(base, secrets, budget) : base;
+`);
+  return swapOnce(out, "logicalOnce(", "logicalText(");
+}
 // Python's sorted(secrets, key=lambda s: (-len(s), s)): longest first in code points, equal lengths by code point. Written with
 // code point arrays, apart from the runtime's own comparator.
 const ORACLE_SECRET_ORDER = `function referenceSecretOrder(a: string, b: string): number {
@@ -700,10 +892,11 @@ function extendOracleV4(input: string): string {
 }
 // Reconstruct the older BASE, not the candidate. Keep all source/catalog digest checks intact.
 function beforeEscapedSpellings(input: string): string {
-  let out = replaceSection(input, "/** All starts, including self-overlaps,", "interface OccurrenceRun {", "");
+  let out = replaceSection(beforeSecretIndex(input), "/** All starts, including self-overlaps,", "interface OccurrenceRun {", "");
   const kmp = V4_ORACLE_TEXT.slice(V4_ORACLE_TEXT.indexOf('    if (typeof secret !== "string"'), V4_ORACLE_TEXT.indexOf("      while (j < count"));
   out = replaceSection(out, "    let run: OccurrenceRun | undefined, j = 0;", "      // The first edit that ends after the occurrence starts.", kmp);
   out = replaceSection(out, "/** Source offsets in UTF-16 (as used by", "function unspell(", "");
+  out = beforeReadOnce(out);
   out = replaceSection(out, "  return baseText(value, secrets, depth, newBudget());", "  return withForcedSecrets(secrets, () => pathBudgeted(() => {", "  const budget = newBudget(); charge(budget, depth, value.length);\n");
   out = swapOnce(out, "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean, budget = newBudget())", "function attributeText(value: string, secrets: readonly string[], incompleteURLs: boolean)");
   out = swapOnce(out, 'return withForcedSecrets(secrets, () => walkValue(value, secrets, "", 0, false, budget, noHints, true, false, false, true, undefined, false, urlContext));', 'return walkValue(value, secrets, "", 0, false, newBudget(), noHints, true, false, false, true, undefined, false, urlContext);');
@@ -721,7 +914,25 @@ function beforeEscapedSpellings(input: string): string {
   out = swapOnce(out, "const base = structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);\n        return policy ? logicalText(base, secrets, budget) : base;", "return structuredText(scrubJSON(value, parsed, secrets, depth + 1, budget, ctx.audio, ctx.media, incomplete, numbers?.incompleteURLs, payloadRole), parsed, secrets, framed, incomplete);");
   return swapOnce(out, "const base = scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);\n    return policy ? logicalText(base, secrets, budget) : base;", "return scrubEmbeddedText(value, secrets, depth, budget, framed, incomplete, numbers?.incompleteURLs, payloadRole);");
 }
-const baseRuntimeSource = restoreV4(beforeEscapedSpellings(source));
+// A media signature can need a minimum length (media.magic, min_chars). The pinned sources predate it: it is taken out for the
+// digests and put into the oracle and the parent again, so that all three read short text the same way.
+const MIN_CHARS_SWAPS: [current: string, pinned: string][] = [
+  ["    magic: { min_chars?: number; tests: {", "    magic: { tests: {"],
+  ["\nconst magicMinChars = media.magic.map(rule => rule.min_chars ?? 0);\n", "\n"],
+  ["magicRules.some((tests, rule) => value.length >= magicMinChars[rule] && tests.every(", "magicRules.some(tests => tests.every("],
+];
+const withoutMinChars = (input: string) => MIN_CHARS_SWAPS.reduce((out, [current, pinned]) => swapOnce(out, current, pinned), input);
+function withMinChars(input: string): string {
+  const [[type, pinnedType], [definition], [check, pinnedCheck]] = MIN_CHARS_SWAPS;
+  const out = swapOnce(swapOnce(input, pinnedType, type), pinnedCheck, check);
+  return swapOnce(out, "\nfunction magic(value: string", definition + "function magic(value: string");
+}
+// The pinned sources read each piece of a streamed text on its own; the runtime reads the pieces of one text as a whole.
+function beforeStreamPieces(input: string): string {
+  const out = replaceSection(input, "  // Every text of a stream comes in pieces,", "  for (const root of responseRoots(value, budget)) {\n    const choices = own(root, \"choices\");", "");
+  return replaceSection(swapOnce(out, "      collect(choice);\n", ""), "  for (const { text, at } of pieces.values())", "  return walkValue(", "");
+}
+const baseRuntimeSource = restoreV4(beforeEscapedSpellings(withoutMinChars(beforeStreamPieces(source))));
 if (digest(baseRuntimeSource) !== BASE_V4_RUNTIME_SHA256) throw new Error("Privacy oracle no longer restores the pre-v4 runtime");
 let releasedSource = replaceSection(baseRuntimeSource, "    video: {", "    audio: {", "");
 releasedSource = replaceSection(releasedSource, "    image: {", "    audio: {", "");
@@ -786,8 +997,8 @@ if (digest(oracleSource) !== BASE_RUNTIME_SHA256 || digest(catalogSource) !== BA
 }
 
 // The pins above are intact. Now extend both oracles with the v4 rules (never strip them out).
-const extendedOracleSource = extendOracleV4(oracleSource);
-const extendedParentSource = extendOracleV4(parentSource);
+const extendedOracleSource = withMinChars(extendOracleV4(oracleSource));
+const extendedParentSource = withMinChars(extendOracleV4(parentSource));
 
 type TestRange = { start: number; end: number };
 type TestOwner = TestRange & { kind: "json" | "wrapper" | "tail" | "field"; parsed?: unknown; key?: string; valueStart?: number; keyEnd?: number };
@@ -824,16 +1035,17 @@ function loadRuntime(input: string, exposeMemo = false): LoadedRuntime {
   // written to disk and private helpers do not become production exports.
   const evaluate = new Function("require", "module", "exports", compiled.outputText
     + "\nmodule.exports.__perfInternals = { knownSecretText, knownSecretRanges, text, textOwners, redactCrossOwnerSecrets, scrubEmbeddedText, discover,"
-    + " textRanges: value => [...value.matchAll(new RegExp(TEXT.source, TEXT.flags))].map(match => ({start: match.index, end: match.index + match[0].length}))"
+    + ` textRanges: value => [...value.matchAll(new RegExp(${/^const TEXT = /m.test(input) ? "TEXT" : "urlTokens().text"}, "gi"))].map(match => ({start: match.index, end: match.index + match[0].length}))`
     + (exposeMemo ? ", normalizedPrivacyNames, prepareSecrets, preparedMemo: () => preparedSecrets, admissions: () => preparedSecretAdmissions" : "") + " };\n");
   evaluate((id: string) => {
+    if (id === "./privacy-text-rule") return { textRule: { on: true } };
     if (id !== "./privacy.json") throw new Error("Unexpected privacy fixture import");
     return catalog;
   }, module, module.exports);
   return module.exports as LoadedRuntime;
 }
 const oracle = loadRuntime(extendedOracleSource);
-const candidate = loadRuntime(source, true);
+const candidate = loadRuntime(currentSource, true);
 const parent = loadRuntime(extendedParentSource);
 
 type Outcome = { kind: "return"; value: unknown } | {

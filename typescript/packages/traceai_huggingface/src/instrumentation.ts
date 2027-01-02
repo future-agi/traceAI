@@ -78,9 +78,17 @@ interface HFTextGenerationOutput {
   generated_text: string;
 }
 
+interface HFToolCall {
+  id?: string;
+  type?: string;
+  function: { name?: string; arguments?: string };
+}
+
 interface HFChatMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content?: string | null;
+  tool_calls?: HFToolCall[];
+  tool_call_id?: string;
 }
 
 interface HFChatCompletionInput {
@@ -432,7 +440,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         args: HFTextGenerationInput,
         ...options: unknown[]
       ) {
-        if (!instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
+        if (!args || !instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
           return original.apply(this, [args, ...options]);
         }
         const span = instrumentation.fiTracer.startSpan(
@@ -475,7 +483,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
 
         const wrappedPromise = (execPromise as Promise<HFTextGenerationOutput>).then((result) => {
           span.setAttributes({
-            [SemanticConventions.OUTPUT_VALUE]: result.generated_text,
+            [SemanticConventions.OUTPUT_VALUE]: result?.generated_text,
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
@@ -505,7 +513,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         args: HFChatCompletionInput,
         ...options: unknown[]
       ) {
-        if (!instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
+        if (!args || !instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
           return original.apply(this, [args, ...options]);
         }
         const span = instrumentation.fiTracer.startSpan(
@@ -519,7 +527,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
               [SemanticConventions.INPUT_MIME_TYPE]: MimeType.JSON,
               [SemanticConventions.LLM_PROVIDER]: LLMProvider.HUGGINGFACE,
               [SemanticConventions.GEN_AI_OPERATION_NAME]: "chat",
-              ...getChatInputMessagesAttributes(args),
+              ...readAttributes(() => getChatInputMessagesAttributes(args)),
               [SemanticConventions.RAW_INPUT]: safelyJSONStringify(safeInput(args)) ?? "",
             },
           },
@@ -545,12 +553,14 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
           span.setAttributes({
             [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-            [SemanticConventions.LLM_MODEL_NAME]: result.model,
-            [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result.model,
-            [SemanticConventions.GEN_AI_RESPONSE_ID]: result.id,
-            [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c.finish_reason)) ?? "[]",
-            ...getChatOutputMessagesAttributes(result),
-            ...getUsageAttributes(result),
+            [SemanticConventions.LLM_MODEL_NAME]: result?.model,
+            [SemanticConventions.GEN_AI_RESPONSE_MODEL]: result?.model,
+            [SemanticConventions.GEN_AI_RESPONSE_ID]: result?.id,
+            ...readAttributes(() => ({
+              [SemanticConventions.GEN_AI_RESPONSE_FINISH_REASONS]: safelyJSONStringify(result.choices.map(c => c.finish_reason)) ?? "[]",
+            })),
+            ...readAttributes(() => getChatOutputMessagesAttributes(result)),
+            ...readAttributes(() => getUsageAttributes(result)),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -580,7 +590,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
       // Keep the SDK's synchronous AsyncIterable API, including for-await without
       // an await. Start lazily so an unconsumed iterator does not leak a span.
       return (async function* () {
-        if (!instrumentation.isEnabled() || isTracingSuppressed(parent)) {
+        if (!args[0] || !instrumentation.isEnabled() || isTracingSuppressed(parent)) {
           yield* await original.apply(receiver, args);
           return;
         }
@@ -595,14 +605,16 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             [SemanticConventions.INPUT_VALUE]: chat ? safelyJSONStringify(safeInput(input)) ?? "" : input.inputs,
             [SemanticConventions.INPUT_MIME_TYPE]: chat ? MimeType.JSON : MimeType.TEXT,
             [SemanticConventions.RAW_INPUT]: safelyJSONStringify(safeInput(input)) ?? "",
-            ...(chat ? getChatInputMessagesAttributes(input) : {}),
+            ...(chat ? readAttributes(() => getChatInputMessagesAttributes(input)) : {}),
           } }, parent,
         );
         const active = trace.setSpan(parent, span);
         let iterator: AsyncIterator<any> | undefined;
         let complete = false;
         let content = "";
-        const chatMessages = new Map<number, { index: number; role: string; content: string }>();
+        // The span is written once, at the end: each write is checked for credentials.
+        const collected: Attributes = {};
+        const chatMessages = new Map<number, { index: number; role: string; content: string; calls: Map<number, HFToolCall> }>();
         try {
           const stream = await context.with(active, () => original.apply(receiver, args));
           iterator = stream[Symbol.asyncIterator]();
@@ -610,20 +622,23 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             const item = await context.with(active, () => iterator!.next());
             if (item.done) { complete = true; break; }
             const chunk = item.value;
-            if (chat) {
-              for (const choice of chunk.choices ?? []) {
-                const index = choice.index ?? 0;
-                const message = chatMessages.get(index) ?? { index, role: "assistant", content: "" };
-                if (choice.delta?.role) message.role = choice.delta.role;
-                message.content += choice.delta?.content ?? "";
-                chatMessages.set(index, message);
+            try {
+              if (chat) {
+                for (const choice of chunk.choices ?? []) {
+                  const index = choice.index ?? 0;
+                  const message = chatMessages.get(index) ?? { index, role: "assistant", content: "", calls: new Map<number, HFToolCall>() };
+                  if (choice.delta?.role) message.role = choice.delta.role;
+                  message.content += choice.delta?.content ?? "";
+                  appendToolCalls(message.calls, choice.delta?.tool_calls);
+                  chatMessages.set(index, message);
+                }
+                for (const [key, value] of Object.entries(getUsageAttributes(chunk))) if (value != null) collected[key] = value;
+                if (chunk.model) collected[SemanticConventions.GEN_AI_RESPONSE_MODEL] = chunk.model;
+                if (chunk.id) collected[SemanticConventions.GEN_AI_RESPONSE_ID] = chunk.id;
+              } else {
+                content = chunk.generated_text ?? (content + (chunk.token?.text ?? chunk.choices?.[0]?.text ?? ""));
               }
-              span.setAttributes(getUsageAttributes(chunk));
-              if (chunk.model) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_MODEL, chunk.model);
-              if (chunk.id) span.setAttribute(SemanticConventions.GEN_AI_RESPONSE_ID, chunk.id);
-            } else {
-              content = chunk.generated_text ?? (content + (chunk.token?.text ?? chunk.choices?.[0]?.text ?? ""));
-            }
+            } catch { /* Recording must not change what the client delivers. */ }
             yield chunk;
           }
           span.setStatus({ code: SpanStatusCode.OK });
@@ -641,14 +656,22 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
             span.setStatus({ code: SpanStatusCode.ERROR, message: (error as Error).message });
             throw error;
           } finally {
-            const messages = [...chatMessages.values()].sort((a, b) => a.index - b.index);
-            span.setAttributes({
-              [SemanticConventions.OUTPUT_VALUE]: chat
-                ? messages.length > 1 ? JSON.stringify(messages) : messages[0]?.content ?? ""
-                : content,
-              [SemanticConventions.OUTPUT_MIME_TYPE]: chat && messages.length > 1 ? MimeType.JSON : MimeType.TEXT,
-              ...(chat ? { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" } : {}),
-            });
+            span.setAttributes({ ...collected, ...readAttributes(() => {
+              const messages = [...chatMessages.values()].sort((a, b) => a.index - b.index).map(({ calls, ...message }) => ({
+                ...message,
+                ...(calls.size ? { tool_calls: [...calls].sort(([a], [b]) => a - b).map(([, call]) => call) } : {}),
+              }));
+              // One plain text is the output itself. Several choices, or an answer that
+              // is only a tool call, need the messages.
+              const asJson = chat && (messages.length > 1 || (messages.length === 1 && !messages[0].content && "tool_calls" in messages[0]));
+              return {
+                [SemanticConventions.OUTPUT_VALUE]: chat
+                  ? asJson ? JSON.stringify(messages.length > 1 ? messages : messages[0]) : messages[0]?.content ?? ""
+                  : content,
+                [SemanticConventions.OUTPUT_MIME_TYPE]: asJson ? MimeType.JSON : MimeType.TEXT,
+                ...(chat ? { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" } : {}),
+              };
+            }) });
             span.end();
           }
         }
@@ -667,7 +690,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         args: HFFeatureExtractionInput,
         ...options: unknown[]
       ) {
-        if (!instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
+        if (!args || !instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
           return original.apply(this, [args, ...options]);
         }
         const inputTexts = Array.isArray(args.inputs) ? args.inputs : [args.inputs];
@@ -709,7 +732,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
           span.setAttributes({
             [SemanticConventions.OUTPUT_VALUE]: JSON.stringify(result),
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.JSON,
-            ...(!instrumentation.resolvedTraceConfig.hideOutputs ? getEmbeddingOutputAttributes(result, inputTexts.length) : {}),
+            ...(!instrumentation.resolvedTraceConfig.hideOutputs ? readAttributes(() => getEmbeddingOutputAttributes(result, inputTexts.length)) : {}),
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
           span.setStatus({ code: SpanStatusCode.OK });
@@ -738,7 +761,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         args: HFSummarizationInput,
         ...options: unknown[]
       ) {
-        if (!instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
+        if (!args || !instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
           return original.apply(this, [args, ...options]);
         }
         const span = instrumentation.fiTracer.startSpan(
@@ -778,7 +801,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
 
         const wrappedPromise = (execPromise as Promise<HFSummarizationOutput>).then((result) => {
           span.setAttributes({
-            [SemanticConventions.OUTPUT_VALUE]: result.summary_text,
+            [SemanticConventions.OUTPUT_VALUE]: result?.summary_text,
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
@@ -808,7 +831,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         args: HFTranslationInput,
         ...options: unknown[]
       ) {
-        if (!instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
+        if (!args || !instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
           return original.apply(this, [args, ...options]);
         }
         const span = instrumentation.fiTracer.startSpan(
@@ -844,7 +867,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
 
         const wrappedPromise = (execPromise as Promise<HFTranslationOutput>).then((result) => {
           span.setAttributes({
-            [SemanticConventions.OUTPUT_VALUE]: result.translation_text,
+            [SemanticConventions.OUTPUT_VALUE]: result?.translation_text,
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
@@ -874,7 +897,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
         args: HFQuestionAnsweringInput,
         ...options: unknown[]
       ) {
-        if (!instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
+        if (!args || !instrumentation.isEnabled() || isTracingSuppressed(context.active())) {
           return original.apply(this, [args, ...options]);
         }
         const span = instrumentation.fiTracer.startSpan(
@@ -910,7 +933,7 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
 
         const wrappedPromise = (execPromise as Promise<HFQuestionAnsweringOutput>).then((result) => {
           span.setAttributes({
-            [SemanticConventions.OUTPUT_VALUE]: result.answer,
+            [SemanticConventions.OUTPUT_VALUE]: result?.answer,
             [SemanticConventions.OUTPUT_MIME_TYPE]: MimeType.TEXT,
             [SemanticConventions.RAW_OUTPUT]: safelyJSONStringify(result) ?? "",
           });
@@ -952,10 +975,43 @@ export class HuggingFaceInstrumentation extends InstrumentationBase {
   }
 }
 
+/** Builds span attributes. A request or an answer in another shape is traced without them; it never fails the call. */
+function readAttributes(read: () => Attributes): Attributes {
+  try {
+    return read();
+  } catch (error) {
+    diag.debug("@traceai/huggingface: could not record part of a call", error);
+    return {};
+  }
+}
+
 /** Do not export credentials accepted by the SDK's standalone task functions. */
 function safeInput(input: object): object {
   const { accessToken: _token, apiKey: _key, headers: _headers, endpointUrl: _endpointUrl, ...rest } = input as Record<string, unknown>;
   return rest;
+}
+
+type HFToolCallFragment = Partial<HFToolCall> & { index?: number };
+
+/**
+ * Joins streamed tool-call fragments by the provider's index; providers send the
+ * arguments in pieces. Older client types declare one object instead of a list.
+ */
+function appendToolCalls(
+  calls: Map<number, HFToolCall>,
+  fragments: HFToolCallFragment | HFToolCallFragment[] | null | undefined,
+): void {
+  const list = Array.isArray(fragments) ? fragments : [fragments];
+  list.forEach((fragment, position) => {
+    if (!fragment || typeof fragment !== "object") return;
+    const index = fragment.index ?? position;
+    const call = calls.get(index) ?? { type: "function", function: { name: "", arguments: "" } };
+    if (fragment.id) call.id = fragment.id;
+    if (fragment.type) call.type = fragment.type;
+    call.function.name += fragment.function?.name ?? "";
+    call.function.arguments += fragment.function?.arguments ?? "";
+    calls.set(index, call);
+  });
 }
 
 /**
@@ -967,6 +1023,8 @@ function getChatInputMessagesAttributes(request: HFChatCompletionInput): Attribu
     if (message.content) {
       obj.content = message.content;
     }
+    if (message.tool_calls?.length) obj.tool_calls = message.tool_calls;
+    if (message.tool_call_id) obj.tool_call_id = message.tool_call_id;
     return obj;
   });
   return { [SemanticConventions.LLM_INPUT_MESSAGES]: safelyJSONStringify(serialized) ?? "[]" };
@@ -979,6 +1037,7 @@ function getChatOutputMessagesAttributes(response: HFChatCompletionOutput): Attr
   const messages = response.choices.map(choice => {
     const msg: Record<string, unknown> = { index: choice.index, role: choice.message.role };
     if (choice.message.content) msg.content = choice.message.content;
+    if (choice.message.tool_calls?.length) msg.tool_calls = choice.message.tool_calls;
     return msg;
   });
   return { [SemanticConventions.LLM_OUTPUT_MESSAGES]: safelyJSONStringify(messages) ?? "[]" };

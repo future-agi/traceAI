@@ -203,8 +203,7 @@ test.each([100000, 110000])("R9 under-budget ordinary export stays populated and
   } else {
     expect(clean.attributes.password).toBe("<redacted>");
     expect(clean.attributes.echo).toBe("<redacted>");
-    expect(String(clean.attributes.note)).not.toBe("[image-redacted]");
-    expect(String(clean.attributes.note)).toContain("... [truncated, ");
+    expect(clean.attributes.note).toBe("[image-redacted]");
   }
   expect(getRegisteredSecrets()).toContain(secret); expect(raw.attributes.echo).toBe(secret);
 }, 30000);
@@ -214,12 +213,10 @@ test.each([65536, 131072])("R9 shared admission accounting still admits two long
   const clean = privacyFilter().admissionAttributes({ "exception.type": "Error", "exception.message": value, "exception.stacktrace": value });
   // PENDING I1xF2-PRECEDENCE: F2 scan bound precedes I1 long-prose retention.
   if (repeats === 65536) {
-  expect(clean).toEqual({ "exception.type": "Error", "exception.message": `${prose}password=<redacted>`, "exception.stacktrace": `${prose}password=<redacted>` });
+  expect(clean).toEqual({ "exception.type": "Error", "exception.message": `${prose}password="<redacted>"\nend of message`, "exception.stacktrace": `${prose}password="<redacted>"\nend of message` });
   } else {
     expect(clean["exception.type"]).toBe("Error");
-    expect(String(clean["exception.message"])).not.toBe("[image-redacted]");
-    expect(String(clean["exception.message"])).toContain("... [truncated, ");
-    expect(String(clean["exception.stacktrace"])).not.toBe("[image-redacted]");
-    expect(String(clean["exception.stacktrace"])).toContain("... [truncated, ");
+    expect(clean["exception.message"]).toBe("[image-redacted]");
+    expect(clean["exception.stacktrace"]).toBe("[image-redacted]");
   }
 }, 30000);

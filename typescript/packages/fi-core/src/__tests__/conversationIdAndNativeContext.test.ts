@@ -9,10 +9,11 @@ import {
   setUser,
 } from "../trace/contextAttributes";
 import { FITracer } from "../trace/trace-config/FITracer";
+import { privacyFilter } from "../export-privacy";
 import { register } from "../otel";
 import { ProjectType } from "../fi_types";
 
-describe("gen_ai.conversation.id and native OTel span context propagation", () => {
+describe("context attributes on FITracer and native OTel spans", () => {
   beforeEach(() => {
     context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
   });
@@ -21,18 +22,15 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
     context.disable();
   });
 
-  it("emits both session.id and gen_ai.conversation.id from setSession and clears both", () => {
+  it("emits session.id from setSession and clears it", () => {
     const withSession = setSession(ROOT_CONTEXT, { sessionId: "conv-session-42" });
-    expect(getAttributesFromContext(withSession)).toEqual({
-      "session.id": "conv-session-42",
-      "gen_ai.conversation.id": "conv-session-42",
-    });
+    expect(getAttributesFromContext(withSession)).toEqual({ "session.id": "conv-session-42" });
 
     const cleared = clearSession(withSession);
     expect(getAttributesFromContext(cleared)).toEqual({});
   });
 
-  it("propagates session.id, gen_ai.conversation.id, user.id, and tag.tags onto both FITracer and native OTel spans", async () => {
+  it("propagates session.id, user.id, and tag.tags onto FITracer spans and leaves native OTel spans as made", async () => {
     const exporter = new InMemorySpanExporter();
     const provider = register({
       projectName: "context-propagation-test",
@@ -56,7 +54,6 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
         const nativeSpan = nativeTracer.startSpan("anthropic.messages.create");
         nativeSpan.end();
 
-        // Explicit span attribute overrides must never be clobbered by context.
         const overrideSpan = nativeTracer.startSpan("anthropic.messages.override", {
           attributes: { "session.id": "explicit-session" },
         });
@@ -66,32 +63,26 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
       const spans = exporter.getFinishedSpans();
       expect(spans).toHaveLength(3);
 
-      const fiAttrs = spans[0].attributes;
-      expect(fiAttrs["session.id"]).toBe("probe-session");
-      expect(fiAttrs["gen_ai.conversation.id"]).toBe("probe-session");
-      expect(fiAttrs["user.id"]).toBe("probe-user");
-      expect(fiAttrs["tag.tags"]).toBe('["probe-one","probe-two"]');
-
-      const nativeAttrs = spans[1].attributes;
-      expect(nativeAttrs["session.id"]).toBe("probe-session");
-      expect(nativeAttrs["gen_ai.conversation.id"]).toBe("probe-session");
-      expect(nativeAttrs["user.id"]).toBe("probe-user");
-      expect(nativeAttrs["tag.tags"]).toBe('["probe-one","probe-two"]');
-
-      const overrideAttrs = spans[2].attributes;
-      expect(overrideAttrs["session.id"]).toBe("explicit-session");
-      expect(overrideAttrs["user.id"]).toBe("probe-user");
+      expect(spans.map((span) => span.attributes)).toEqual([
+        { "session.id": "probe-session", "user.id": "probe-user", "tag.tags": '["probe-one","probe-two"]' },
+        {},
+        { "session.id": "explicit-session" },
+      ]);
     } finally {
       await provider.shutdown();
     }
   });
-  it("preserves phone-shaped correlation IDs at export when piiRedaction is enabled while still redacting free-text PII and secrets", async () => {
+
+  it.each([
+    ["register() and the tracer", { piiRedaction: true }],
+    ["the tracer only", {}],
+  ])("redacts emails, phone numbers and secrets in identifiers, piiRedaction set on %s", async (_label, providerConfig) => {
     const exporter = new InMemorySpanExporter();
     const provider = register({
       projectName: "qa-pii-correlation-id",
       projectType: ProjectType.OBSERVE,
       spanProcessors: [new SimpleSpanProcessor(exporter)],
-      traceConfig: { piiRedaction: true },
+      traceConfig: providerConfig,
     });
 
     try {
@@ -99,17 +90,18 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
         tracer: provider.getTracer("fi-pii-test"),
         traceConfig: { piiRedaction: true },
       });
-      const phoneSessionId = "session-415-555-0199";
-      const phoneUserId = "415-555-0142";
-      let ctx = setSession(ROOT_CONTEXT, { sessionId: phoneSessionId });
-      ctx = setUser(ctx, { userId: phoneUserId });
+      let ctx = setSession(ROOT_CONTEXT, { sessionId: "session-415-555-0199" });
+      ctx = setUser(ctx, { userId: "jane@example.com" });
       ctx = setTags(ctx, ["tier-1", "pii-check"]);
 
       context.with(ctx, () => {
         const span = tracer.startSpan("fi-pii-span");
         span.setAttribute("input.value", "call me at 415-555-0199");
-        span.setAttribute("conversation.id", "conv-415-555-0188");
+        span.setAttribute("conversation.id", "conv-7f3a");
         span.end();
+
+        // A span of another library stays as made.
+        provider.getTracer("native-sdk").startSpan("native-span").end();
 
         const secretSpan = tracer.startSpan("fi-secret-session-span");
         secretSpan.setAttribute(
@@ -120,16 +112,16 @@ describe("gen_ai.conversation.id and native OTel span context propagation", () =
       });
 
       const spans = exporter.getFinishedSpans();
-      expect(spans).toHaveLength(2);
+      expect(spans).toHaveLength(3);
 
-      const attrs = spans[0].attributes;
-      expect(attrs["session.id"]).toBe(phoneSessionId);
-      expect(attrs["gen_ai.conversation.id"]).toBe(phoneSessionId);
-      expect(attrs["user.id"]).toBe(phoneUserId);
-      expect(attrs["conversation.id"]).toBe("conv-415-555-0188");
-      expect(attrs["input.value"]).toBe("call me at <PHONE_NUMBER>");
-
-      expect(spans[1].attributes["session.id"]).not.toContain("ghp_");
+      const privacy = privacyFilter(providerConfig);
+      const [fi, native, secret] = spans.map((span) => privacy.span(span).attributes);
+      expect(fi["session.id"]).toBe("session-<PHONE_NUMBER>");
+      expect(fi["user.id"]).toBe("<EMAIL_ADDRESS>");
+      expect(fi["conversation.id"]).toBe("conv-7f3a");
+      expect(fi["input.value"]).toBe("call me at <PHONE_NUMBER>");
+      expect(native).toEqual({});
+      expect(secret["session.id"]).not.toContain("ghp_");
     } finally {
       await provider.shutdown();
     }

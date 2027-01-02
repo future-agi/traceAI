@@ -4,27 +4,17 @@ import logging
 from contextlib import contextmanager
 from inspect import isawaitable
 from typing import Any, Callable, Iterator, Optional
+from weakref import finalize
 
-import opentelemetry.context as context_api
 from opentelemetry import trace
 from wrapt import ObjectProxy
 
+from traceai_portkey._recorded import recorded_request
 from traceai_portkey._request_attributes_extractor import get_attribute
 from traceai_portkey._with_span import _WithSpan
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
-
-
-@contextmanager
-def _suppress_nested() -> Iterator[None]:
-    token = context_api.attach(
-        context_api.set_value(context_api._SUPPRESS_INSTRUMENTATION_KEY, True)
-    )
-    try:
-        yield
-    finally:
-        context_api.detach(token)
 
 
 class _Accumulator:
@@ -82,6 +72,30 @@ class _Accumulator:
                 target[key] = target.get(key, "") + value
 
 
+def _end_stream(
+    span: _WithSpan,
+    finish: Callable[[_WithSpan, Any, trace.Status], None],
+    accumulator: _Accumulator,
+    error: Optional[BaseException] = None,
+    exhausted: bool = False,
+) -> None:
+    if span.is_finished:
+        return
+    if not exhausted:
+        span.set_attributes({"portkey.stream.incomplete": True})
+    if error is not None:
+        span.record_exception(error)
+        status = trace.Status(
+            trace.StatusCode.ERROR, f"{type(error).__name__}: {error}"
+        )
+    else:
+        # Leaving early is not evidence of a successful completion.
+        status = trace.Status(
+            trace.StatusCode.OK if exhausted else trace.StatusCode.UNSET
+        )
+    finish(span, accumulator.response, status)
+
+
 class _Stream(ObjectProxy):
     def __init__(
         self,
@@ -93,28 +107,19 @@ class _Stream(ObjectProxy):
         self._self_span = span
         self._self_finish = finish
         self._self_accumulator = _Accumulator()
+        finalize(self, _end_stream, span, finish, self._self_accumulator)
 
     @contextmanager
     def _context(self) -> Iterator[None]:
-        with self._self_span.use_span(), _suppress_nested():
+        with self._self_span.use_span(), recorded_request():
             yield
 
     def _finish(
         self, error: Optional[BaseException] = None, exhausted: bool = False
     ) -> None:
-        if self._self_span.is_finished:
-            return
-        if error is not None:
-            self._self_span.record_exception(error)
-            status = trace.Status(
-                trace.StatusCode.ERROR, f"{type(error).__name__}: {error}"
-            )
-        else:
-            # Closing early is not evidence of a successful completion.
-            status = trace.Status(
-                trace.StatusCode.OK if exhausted else trace.StatusCode.UNSET
-            )
-        self._self_finish(self._self_span, self._self_accumulator.response, status)
+        _end_stream(
+            self._self_span, self._self_finish, self._self_accumulator, error, exhausted
+        )
 
     def _add(self, chunk: Any) -> None:
         try:

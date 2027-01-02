@@ -25,7 +25,7 @@ describe("@traceai/anthropic context attribute propagation", () => {
     context.disable();
   });
 
-  it("propagates session.id, gen_ai.conversation.id, user.id, and tag.tags on Anthropic spans", async () => {
+  it("propagates session.id, user.id, and tag.tags on Anthropic spans", async () => {
     const exporter = new InMemorySpanExporter();
     const provider = register({
       projectName: "anthropic-context-test",
@@ -71,7 +71,6 @@ describe("@traceai/anthropic context attribute propagation", () => {
       expect(spans).toHaveLength(1);
       const attrs = spans[0].attributes;
       expect(attrs["session.id"]).toBe("anth-session-99");
-      expect(attrs["gen_ai.conversation.id"]).toBe("anth-session-99");
       expect(attrs["user.id"]).toBe("anth-user-7");
       expect(attrs["tag.tags"]).toBe('["anth-tag-1","anth-tag-2"]');
     } finally {
@@ -79,7 +78,7 @@ describe("@traceai/anthropic context attribute propagation", () => {
     }
   });
 
-  it("propagates session.id, gen_ai.conversation.id, user.id, and tag.tags on streaming Anthropic calls and plain NodeTracerProvider", async () => {
+  it("propagates session.id, user.id, and tag.tags on streaming Anthropic calls and plain NodeTracerProvider", async () => {
     const exporter = new InMemorySpanExporter();
     const provider = new NodeTracerProvider({
       spanProcessors: [new OTelSimpleSpanProcessor(exporter)],
@@ -138,7 +137,6 @@ describe("@traceai/anthropic context attribute propagation", () => {
       expect(spans).toHaveLength(1);
       const attrs = spans[0].attributes;
       expect(attrs["session.id"]).toBe("anth-stream-sess");
-      expect(attrs["gen_ai.conversation.id"]).toBe("anth-stream-sess");
       expect(attrs["user.id"]).toBe("anth-stream-user");
       expect(attrs["tag.tags"]).toBe('["stream-a","stream-b"]');
     } finally {
@@ -146,7 +144,7 @@ describe("@traceai/anthropic context attribute propagation", () => {
     }
   });
 
-  it("propagates active FI context attributes onto native Anthropic SDK spans via register()", async () => {
+  it("leaves native Anthropic SDK spans on a register() provider as made", async () => {
     const exporter = new InMemorySpanExporter();
     const provider = register({
       projectName: "anthropic-native-context-test",
@@ -167,13 +165,9 @@ describe("@traceai/anthropic context attribute propagation", () => {
         span.end();
       });
 
-      const spans = exporter.getFinishedSpans();
-      expect(spans).toHaveLength(1);
-      const attrs = spans[0].attributes;
-      expect(attrs["session.id"]).toBe("native-anth-sess");
-      expect(attrs["gen_ai.conversation.id"]).toBe("native-anth-sess");
-      expect(attrs["user.id"]).toBe("native-anth-user");
-      expect(attrs["tag.tags"]).toBe('["native-1","native-2"]');
+      expect(exporter.getFinishedSpans().map((span) => span.attributes)).toEqual([
+        { "gen_ai.system": "anthropic", "gen_ai.operation.name": "chat" },
+      ]);
     } finally {
       await provider.shutdown();
     }

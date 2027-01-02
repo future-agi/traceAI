@@ -117,7 +117,7 @@ def test_async_messages_tool_use_only_serializes_output_without_invalid_type_war
         provider.shutdown()
 
 
-def test_async_messages_text_and_tool_use_serializes_valid_json(caplog):
+def test_async_messages_text_and_tool_use_records_the_text(caplog):
     provider, exporter, instrumentor = _setup()
 
     async def run():
@@ -136,11 +136,10 @@ def test_async_messages_text_and_tool_use_serializes_valid_json(caplog):
         spans = exporter.get_finished_spans()
         assert len(spans) == 1
         attrs = spans[0].attributes
-        parsed = json.loads(attrs["output.value"])
-        assert parsed["id"] == "msg_mixed"
-        assert parsed["content"][0]["text"] == "Checking weather now."
-        assert parsed["content"][1]["name"] == "search"
-        assert attrs.get("output.mime_type") == "application/json"
+        assert attrs["output.value"] == "Checking weather now."
+        assert attrs["input.value"] == "Check the weather."
+        prefix = "gen_ai.output.messages.0.message.tool_calls.0.tool_call.function"
+        assert attrs[f"{prefix}.name"] == "search"
     finally:
         instrumentor.uninstrument()
         provider.shutdown()

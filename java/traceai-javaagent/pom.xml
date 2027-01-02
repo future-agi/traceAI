@@ -394,6 +394,10 @@
                                     <shadedPattern>ai.traceai.auto.shaded.core.KeyTransport</shadedPattern>
                                 </relocation>
                                 <relocation>
+                                    <pattern>ai.traceai.TracesUrl</pattern>
+                                    <shadedPattern>ai.traceai.auto.shaded.core.TracesUrl</shadedPattern>
+                                </relocation>
+                                <relocation>
                                     <pattern>ai.traceai.ContextAttributes</pattern>
                                     <shadedPattern>ai.traceai.auto.shaded.core.ContextAttributes</shadedPattern>
                                 </relocation>
@@ -442,6 +446,7 @@
                                         <include>ai/traceai/SamplingRatioSampler$*.class</include>
                                         <include>ai/traceai/KeyTransport.class</include>
                                         <include>ai/traceai/KeyTransport$*.class</include>
+                                        <include>ai/traceai/TracesUrl.class</include>
                                         <include>ai/traceai/ContextAttributes.class</include>
                                         <include>ai/traceai/ContextAttributes$*.class</include>
                                     </includes>

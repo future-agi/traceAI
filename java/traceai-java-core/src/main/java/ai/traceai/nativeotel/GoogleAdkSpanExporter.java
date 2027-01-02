@@ -1,5 +1,8 @@
 package ai.traceai.nativeotel;
 
+import ai.traceai.privacy.CredentialText;
+import ai.traceai.privacy.ErrorEvents;
+import ai.traceai.privacy.SecretReplacingSpanExporter;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -18,7 +21,10 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 
-/** Destination-local projection of ADK 1.12/1.13 spans; never creates spans or mutates originals. */
+/**
+ * Destination-local projection of ADK 1.12/1.13 spans; never creates spans or mutates originals. Credentials are replaced: every
+ * form of them in error text, and known values in all content (see {@link SecretReplacingSpanExporter}).
+ */
 final class GoogleAdkSpanExporter implements SpanExporter {
     private static final String PREFIX = "gcp.vertex.agent.";
     private static final Set<String> PRIVATE_KEYS = Set.of(
@@ -32,7 +38,7 @@ final class GoogleAdkSpanExporter implements SpanExporter {
     private final boolean captureContent;
 
     GoogleAdkSpanExporter(SpanExporter delegate, boolean captureContent) {
-        this.delegate = delegate;
+        this.delegate = SecretReplacingSpanExporter.wrap(delegate);
         this.captureContent = captureContent;
     }
 
@@ -82,7 +88,7 @@ final class GoogleAdkSpanExporter implements SpanExporter {
                 }
             }
         }
-        return result.build();
+        return ErrorEvents.withoutCredentials(result.build());
     }
 
     private static JsonElement mapJson(AttributesBuilder result, Attributes original, String source,
@@ -199,11 +205,17 @@ final class GoogleAdkSpanExporter implements SpanExporter {
     private static final class AdkSpan extends DelegatingSpanData {
         private final Attributes attributes;
         private final boolean captureContent;
+        private final StatusData status;
+        private final List<EventData> events;
 
         AdkSpan(SpanData original, Attributes attributes, boolean captureContent) {
             super(original);
             this.attributes = attributes;
             this.captureContent = captureContent;
+            this.status = StatusData.create(original.getStatus().getStatusCode(),
+                    captureContent ? CredentialText.replace(original.getStatus().getDescription()) : "");
+            this.events = captureContent
+                    ? original.getEvents().stream().map(ErrorEvents::withoutCredentials).toList() : List.of();
         }
 
         @Override public Attributes getAttributes() { return attributes; }
@@ -211,10 +223,8 @@ final class GoogleAdkSpanExporter implements SpanExporter {
             // Preserve the SDK's dropped-attribute count while accounting for the projection.
             return super.getTotalAttributeCount() - super.getAttributes().size() + attributes.size();
         }
-        @Override public StatusData getStatus() {
-            return captureContent ? super.getStatus() : StatusData.create(super.getStatus().getStatusCode(), "");
-        }
-        @Override public List<EventData> getEvents() { return captureContent ? super.getEvents() : List.of(); }
+        @Override public StatusData getStatus() { return status; }
+        @Override public List<EventData> getEvents() { return events; }
         @Override public int getTotalRecordedEvents() { return captureContent ? super.getTotalRecordedEvents() : 0; }
     }
 }
