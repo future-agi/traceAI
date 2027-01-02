@@ -436,9 +436,7 @@ class _ModuleForwardWrapper(_WithTracer):
                                 )
                             }
                             if (
-                                forward_method := getattr(
-                                    instance.__class__, "forward", None
-                                )
+                                forward_method := getattr(instance, "forward", None)
                             )
                             else {}
                         ),
@@ -942,8 +940,8 @@ def _embedder_model_name(embedder: Any) -> Iterator[Tuple[str, Any]]:
 
 JSON = FiMimeTypeValues.JSON.value
 TEXT = FiMimeTypeValues.TEXT.value
-LLM = FiSpanKindValues.LLM
-EMBEDDING = FiSpanKindValues.EMBEDDING
+LLM = FiSpanKindValues.LLM.value
+EMBEDDING = FiSpanKindValues.EMBEDDING.value
 GEN_AI_SPAN_KIND = SpanAttributes.GEN_AI_SPAN_KIND
 RETRIEVER = FiSpanKindValues.RETRIEVER
 CHAIN = FiSpanKindValues.CHAIN.value
