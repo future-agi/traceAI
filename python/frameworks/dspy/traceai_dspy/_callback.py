@@ -26,8 +26,11 @@ from traceai_dspy import (
 )
 
 from traceai_dspy._privacy import (
+    HIDDEN,
     capture_attributes,
     generation_parameters,
+    hides_inputs,
+    hides_outputs,
     lm_inputs,
     payload,
 )
@@ -196,11 +199,20 @@ class _DSPyCallback(BaseCallback):
     ) -> None:
         self._start(call_id, instance, inputs, "format")
 
-    on_adapter_format_end = _end
+    def on_adapter_format_end(
+        self, call_id: str, outputs: Any, exception: BaseException | None = None
+    ) -> None:
+        # What an adapter formats is the prompt: the settings that hide inputs cover it.
+        if hides_inputs(self._config):
+            outputs = HIDDEN
+        self._end(call_id, outputs, exception)
 
     def on_adapter_parse_start(
         self, call_id: str, instance: Any, inputs: dict[str, Any]
     ) -> None:
+        # What an adapter parses is the answer: the settings that hide outputs cover it.
+        if hides_outputs(self._config):
+            inputs = HIDDEN
         self._start(call_id, instance, inputs, "parse")
 
     on_adapter_parse_end = _end

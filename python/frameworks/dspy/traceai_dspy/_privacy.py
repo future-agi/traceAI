@@ -94,6 +94,8 @@ def sanitize(value: Any) -> Any:
 
 
 def payload(value: Any, encoder: type[json.JSONEncoder]) -> str:
+    if value is HIDDEN:
+        return REDACTED
     # The DSPy encoder exposes Example/Prediction and namedtuple fields, but
     # falls back to repr for other objects. Reprs can contain credentials with
     # no field boundaries left to sanitize. Preserve the structured cases,
@@ -139,6 +141,27 @@ def lm_inputs(
     elif isinstance(result.get("kwargs"), Mapping):
         result["kwargs"] = generation_parameters(result["kwargs"])
     return result
+
+
+# Stands for a value that a hide setting covers.
+HIDDEN: Any = object()
+
+
+def hides_inputs(config: TraceConfig) -> bool:
+    """Whether a setting covers a raw copy of a prompt."""
+    return bool(
+        config.hide_inputs
+        or config.hide_input_messages
+        or config.hide_input_text
+        or config.hide_input_images
+    )
+
+
+def hides_outputs(config: TraceConfig) -> bool:
+    """Whether a setting covers a raw copy of an answer."""
+    return bool(
+        config.hide_outputs or config.hide_output_messages or config.hide_output_text
+    )
 
 
 def capture_attributes(
@@ -187,4 +210,10 @@ def capture_attributes(
             config.hide_outputs or config.hide_embedding_vectors
         ):
             del attributes[key]
+    for value, mime_type in (
+        (SpanAttributes.INPUT_VALUE, SpanAttributes.INPUT_MIME_TYPE),
+        (SpanAttributes.OUTPUT_VALUE, SpanAttributes.OUTPUT_MIME_TYPE),
+    ):
+        if attributes.get(value) == REDACTED:
+            attributes.pop(mime_type, None)
     return attributes
