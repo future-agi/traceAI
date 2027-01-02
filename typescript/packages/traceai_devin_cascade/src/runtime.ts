@@ -1,4 +1,4 @@
-import { deliveryStatePath } from "@traceai/agent-core/config";
+import { deliveryStatePath, nextDeliveryState } from "@traceai/agent-core/config";
 import { acquireWriteLock } from "@traceai/agent-core/file-lock";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -107,8 +107,8 @@ export async function recordFailure(code: string, options: Omit<ResolveOptions, 
     if (!collectionEnabled(config)) return;
     const safe = /^[A-Z_]{1,64}$/.test(code) ? code : "HOOK_FAILED";
     await updateJson<DeliveryState>(deliveryStatePath(config), old => ({
-      pending: 0, exported: old?.exported ?? 0, dropped: (old?.dropped ?? 0) + 1,
-      activatedAt: old?.activatedAt ?? new Date().toISOString(), lastAcceptedAt: old?.lastAcceptedAt, lastError: safe,
+      ...nextDeliveryState(old, { dropped: 1, error: safe }),
+      activatedAt: old?.activatedAt ?? new Date().toISOString(),
     }));
   } catch { /* Telemetry must never affect the host. */ }
 }

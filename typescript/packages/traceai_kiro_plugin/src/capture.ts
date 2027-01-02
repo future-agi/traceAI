@@ -1,4 +1,4 @@
-import { deliveryStatePath } from "@traceai/agent-core/config";
+import { deliveryStatePath, nextDeliveryState } from "@traceai/agent-core/config";
 import { acquireWriteLock } from "@traceai/agent-core/file-lock";
 import { createCipheriv, createDecipheriv, createHmac, createHash, randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -41,9 +41,8 @@ function unseal(value: string, secret: Buffer): State {
 }
 async function diagnostic(config: ResolvedConfig, code?: string, count = 0): Promise<void> {
   await updateJson<DeliveryState>(deliveryStatePath(config), old => ({
-    pending: 0, exported: 0, dropped: 0, ...old,
+    ...nextDeliveryState(old, code ? { dropped: count, error: code } : {}),
     activatedAt: old?.activatedAt ?? new Date().toISOString(),
-    ...(code ? { lastError: code, dropped: (old?.dropped ?? 0) + count } : {}),
   })).catch(() => {});
 }
 async function prune(dir: string, target: string, config: ResolvedConfig): Promise<void> {

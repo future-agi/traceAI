@@ -7,7 +7,11 @@ import {
   JsonTraceSerializer,
   ProtobufTraceSerializer,
 } from "@opentelemetry/otlp-transformer";
-import { deliveryStatePath, type ResolvedConfig } from "./config.js";
+import {
+  deliveryStatePath,
+  nextDeliveryState,
+  type ResolvedConfig,
+} from "./config.js";
 import type { DeliveryState } from "./lifecycle.js";
 import { updateJson } from "./files.js";
 import { postOtlp, type DeliveryResult } from "./validation.js";
@@ -69,6 +73,15 @@ async function within<T>(
     if (abort) signal?.removeEventListener("abort", abort);
   }
 }
+/** Start of the newest turn whose root is among the spans, in epoch milliseconds; 0 without a root. */
+function newestTurn(spans: ReadableSpan[]): number {
+  return Math.max(
+    0,
+    ...spans
+      .filter((span) => !span.parentSpanContext)
+      .map(({ startTime: [seconds, nanos] }) => seconds * 1e3 + nanos / 1e6),
+  );
+}
 // A policy check that did not settle before its deadline or abort, as opposed to one that denied.
 const UNSETTLED = Symbol("unsettled");
 /** Finalized standard OTLP, memory-only queue. No retry after ambiguity/partial success; no exactly-once claim. */
@@ -94,6 +107,7 @@ export class BoundedSpanProcessor implements SpanProcessor {
     dropped: 0,
     error: undefined as string | undefined,
     acceptedAt: undefined as string | undefined,
+    turnStartedAt: 0,
   };
   private readonly config: ResolvedConfig;
   constructor(
@@ -150,6 +164,7 @@ export class BoundedSpanProcessor implements SpanProcessor {
     dropped: number,
     error?: string,
     acceptedAt?: string,
+    turnStartedAt = 0,
   ): void {
     this.delta.exported += exported;
     this.delta.dropped += dropped;
@@ -158,6 +173,7 @@ export class BoundedSpanProcessor implements SpanProcessor {
     if (error || !this.closing) this.lossReason = error;
     this.delta.error = error ?? this.delta.error ?? this.lossReason;
     this.delta.acceptedAt = acceptedAt ?? this.delta.acceptedAt;
+    this.delta.turnStartedAt = Math.max(turnStartedAt, this.delta.turnStartedAt);
     if (this.metadataRunning) return;
     this.metadataRunning = true;
     const path = deliveryStatePath(this.config);
@@ -169,21 +185,17 @@ export class BoundedSpanProcessor implements SpanProcessor {
           dropped: 0,
           error: undefined,
           acceptedAt: undefined,
+          turnStartedAt: 0,
         };
         try {
           await updateJson<DeliveryState>(
             path,
             (old) => ({
-              pending: 0,
+              ...nextDeliveryState(old, delta),
               ...(this.config.deliveryBinding
                 ? { binding: this.config.deliveryBinding }
                 : {}),
-              exported: (old?.exported ?? 0) + delta.exported,
-              dropped: (old?.dropped ?? 0) + delta.dropped,
               activatedAt: old?.activatedAt ?? new Date().toISOString(),
-              lastAcceptedAt: delta.acceptedAt ?? old?.lastAcceptedAt,
-              lastError:
-                delta.error ?? (delta.acceptedAt ? undefined : old?.lastError),
             }),
             { lockWaitMs: 200 },
           );
@@ -315,7 +327,13 @@ export class BoundedSpanProcessor implements SpanProcessor {
     if (result.code === "ACCEPTED") {
       this.state.exported += spans.length;
       this.state.lastAcceptedAt = result.acceptedAt;
-      this.record(spans.length, 0, undefined, result.acceptedAt);
+      this.record(
+        spans.length,
+        0,
+        undefined,
+        result.acceptedAt,
+        newestTurn(spans),
+      );
     } else {
       // Partial success identifies counts, not members: never resend any part of that batch.
       const rejected =

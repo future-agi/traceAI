@@ -2,11 +2,11 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import { gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { timingSafeEqual } from 'node:crypto';
-import { postOtlp, type ResolvedConfig } from '@traceai/agent-core';
-import { decode, encode, sanitize } from './otlp';
+import { nextDeliveryState, postOtlp, type DeliveryChange, type ResolvedConfig } from '@traceai/agent-core';
+import { decode, encode, newestTurn, sanitize } from './otlp';
 
 const unzip = promisify(gunzip);
-export interface RelayState { received: number; exported: number; dropped: number; lastExport?: string; lastError?: string; }
+export interface RelayState { received: number; exported: number; dropped: number; lastExport?: string; lastError?: string; lastDropped?: number; lastDroppedAt?: string; }
 export interface RelayOptions {
   port: number;
   token: string;
@@ -25,7 +25,11 @@ export async function startRelay(options: RelayOptions) {
   let bytes = 0, draining = false, closing = false, ingress = 0;
   let outbound: AbortController | undefined;
   const notify = (config?: ResolvedConfig) => { void Promise.resolve(options.onState?.({ ...state }, config)).catch(() => {}); };
-  const loss = (code: string, count = 1) => { state.dropped += count; state.lastError = code; notify(); };
+  const apply = (change: DeliveryChange) => {
+    const { exported, dropped, lastError, lastDropped, lastDroppedAt } = nextDeliveryState({ ...state, pending: 0 }, change);
+    Object.assign(state, { exported, dropped, lastError, lastDropped, lastDroppedAt });
+  };
+  const loss = (code: string, count = 1) => { apply({ dropped: count, error: code }); notify(); };
   async function drain() {
     if (draining || closing) return;
     draining = true;
@@ -48,10 +52,9 @@ export async function startRelay(options: RelayOptions) {
             timeoutMs: options.timeoutMs ?? 3000, signal: outbound.signal });
           outbound = undefined;
           if (result.code === 'ACCEPTED') {
-            state.exported += sanitized.count;
             state.lastExport = result.acceptedAt ?? new Date().toISOString();
-            state.lastError = undefined;
-          } else { state.dropped += sanitized.count; state.lastError = result.code; }
+            apply({ exported: sanitized.count, acceptedAt: state.lastExport, turnStartedAt: newestTurn(sanitized.body) });
+          } else apply({ dropped: sanitized.count, error: result.code });
           notify(config);
         } catch (error) {
           loss(error instanceof Error && error.message === 'WORKSPACE_ATTRIBUTION_REQUIRED' ? error.message : 'INVALID_OR_UNAVAILABLE');

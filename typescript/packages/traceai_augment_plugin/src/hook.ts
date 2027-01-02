@@ -1,4 +1,4 @@
-import { deliveryStatePath } from "@traceai/agent-core/config";
+import { deliveryStatePath, nextDeliveryState } from "@traceai/agent-core/config";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { resolveConfig, readJson, updateJson, collectionEnabled, createTurnTracer, type ResolvedConfig, type DeliveryState } from "@traceai/agent-core";
@@ -9,9 +9,8 @@ import { statePath, fresh, load, save, lockState } from "./state";
 async function diagnostic(config: ResolvedConfig, reason?: string, dropped = 0): Promise<void> {
   try {
     await updateJson<DeliveryState>(deliveryStatePath(config), (old) => ({
-      pending: old?.pending ?? 0, exported: old?.exported ?? 0, dropped: (old?.dropped ?? 0) + dropped,
-      activatedAt: old?.activatedAt ?? new Date().toISOString(), lastAcceptedAt: old?.lastAcceptedAt,
-      lastError: reason ?? old?.lastError,
+      ...nextDeliveryState(old, { dropped, error: reason }),
+      activatedAt: old?.activatedAt ?? new Date().toISOString(),
     }));
   } catch { /* Never emit raw events, stack traces or credential-bearing errors. */ }
 }

@@ -95,6 +95,7 @@ def build_tracer_provider(*, api_key: str, secret_key: str, base_url: str,
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
+    from ._delivery import Delivery, refused_spans
     from ._lifecycle import BoundedTracerProvider, ExportBudget
 
     # Validate both direct callers and shared/environment configuration before
@@ -117,6 +118,8 @@ def build_tracer_provider(*, api_key: str, secret_key: str, base_url: str,
     budget = ExportBudget()
 
     class Session(requests.Session):
+        refused = 0
+
         def request(self, *args, **kwargs):
             # The SDK logs transport exceptions and HTTP error bodies. Neither
             # is safe: requests can include header values in exception chains,
@@ -128,6 +131,7 @@ def build_tracer_provider(*, api_key: str, secret_key: str, base_url: str,
                 kwargs["allow_redirects"] = False  # never forward FI keys to a redirect
                 response = super().request(*args, **kwargs)
                 if 200 <= response.status_code < 300:
+                    self.refused = refused_spans(response.content)
                     return response
                 response.close()
             except Exception:
@@ -148,8 +152,7 @@ def build_tracer_provider(*, api_key: str, secret_key: str, base_url: str,
         session=session,
     )
     if config is not None:
-        from ._delivery import Delivery
-        exporter = Delivery(exporter, config)
+        exporter = Delivery(exporter, config, refused=lambda: session.refused)
     provider = BoundedTracerProvider(resource=resource, budget=budget)
     provider.add_span_processor(BatchSpanProcessor(exporter, max_queue_size=1024,
         max_export_batch_size=128, schedule_delay_millis=1000, export_timeout_millis=FLUSH_TIMEOUT_MILLIS))

@@ -12,13 +12,49 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from ._config import permitted, read_json, shared_writable
 
 
+LOSS = ("lastError", "lastDropped", "lastDroppedAt")
+
+
+def refused_spans(content: bytes) -> int:
+    """Spans an OTLP server refused inside a successful answer; the SDK's exporter does not read this."""
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
+    try:
+        return ExportTraceServiceResponse.FromString(content).partial_success.rejected_spans
+    except Exception:
+        return 0
+
+
 class Delivery(SpanExporter):
-    def __init__(self, exporter: SpanExporter, config: dict):
-        self.exporter, self.config = exporter, config
+    def __init__(self, exporter: SpanExporter, config: dict, refused=lambda: 0):
+        self.exporter, self.config, self.refused = exporter, config, refused
         self._lock = threading.Lock()
         self._state = dict(pending=0, exported=0, dropped=0, activatedAt=self.now(),
-                           binding=config["diagnostic_binding"])
+                           binding=config["diagnostic_binding"], **self._open_loss())
         self.record()
+
+    def _open_loss(self) -> dict:
+        """The loss an earlier process recorded; a new turn that arrives ends it, not a new process."""
+        try:
+            old = read_json(self.config["state"])
+        except Exception:
+            return {}
+        if old.get("binding") != self.config["diagnostic_binding"] or not old.get("lastDroppedAt"):
+            return {}
+        return {key: old[key] for key in LOSS if key in old}
+
+    def _lost(self, count: int, error: str) -> None:
+        self.record(dropped=self._state["dropped"] + count, lastError=error,
+                    lastDropped=(self._state.get("lastDropped") or 0) + count, lastDroppedAt=self.now())
+
+    def _settled(self, spans) -> dict:
+        """Other batches of a turn are accepted while one is refused, so only the root of a turn
+        that began after the loss ends it."""
+        dropped_at = self._state.get("lastDroppedAt")
+        if dropped_at:
+            after = datetime.datetime.fromisoformat(dropped_at).timestamp() * 1e9
+            if not any(span.parent is None and span.start_time > after for span in spans):
+                return {}
+        return dict.fromkeys(LOSS)
 
     @staticmethod
     def now():
@@ -53,13 +89,19 @@ class Delivery(SpanExporter):
 
     def export(self, spans):
         if not permitted(self.config):
-            self.record(dropped=self._state["dropped"] + len(spans), lastError="DISABLED")
+            self._lost(len(spans), "DISABLED")
             return SpanExportResult.SUCCESS  # deliberately discarded, never retry
         result = self.exporter.export(spans)
-        if result == SpanExportResult.SUCCESS:
-            self.record(exported=self._state["exported"] + len(spans), lastAcceptedAt=self.now(), lastError=None)
+        if result != SpanExportResult.SUCCESS:
+            self._lost(len(spans), "EXPORT_NOT_ACCEPTED")
+            return result
+        refused = min(self.refused(), len(spans))
+        if refused:
+            self._state["exported"] += len(spans) - refused
+            self._lost(refused, "PARTIAL_REJECTION")
         else:
-            self.record(dropped=self._state["dropped"] + len(spans), lastError="EXPORT_NOT_ACCEPTED")
+            self.record(exported=self._state["exported"] + len(spans), lastAcceptedAt=self.now(),
+                        **self._settled(spans))
         return result
 
     def shutdown(self):

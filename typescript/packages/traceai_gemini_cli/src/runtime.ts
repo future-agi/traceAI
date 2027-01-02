@@ -1,4 +1,4 @@
-import { deliveryStatePath } from "@traceai/agent-core/config";
+import { deliveryStatePath, nextDeliveryState } from "@traceai/agent-core/config";
 import { acquireWriteLock } from "@traceai/agent-core/file-lock";
 import {
   createCipheriv,
@@ -79,14 +79,7 @@ export function unseal(raw: string, config: ResolvedConfig): TurnState {
 async function diagnostic(config: ResolvedConfig, code: string): Promise<void> {
   await updateJson<DeliveryState>(
     deliveryStatePath(config),
-    (old) => ({
-      pending: 0,
-      exported: old?.exported ?? 0,
-      dropped: (old?.dropped ?? 0) + 1,
-      lastAcceptedAt: old?.lastAcceptedAt,
-      activatedAt: old?.activatedAt,
-      lastError: code,
-    }),
+    (old) => nextDeliveryState(old, { dropped: 1, error: code }),
   ).catch(() => {});
 }
 async function emit(

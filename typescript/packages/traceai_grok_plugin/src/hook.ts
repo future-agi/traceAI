@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { resolveConfig, deliveryStatePath } from "@traceai/agent-core/config";
+import { resolveConfig, deliveryStatePath, nextDeliveryState } from "@traceai/agent-core/config";
 import { updateJson } from "@traceai/agent-core/files";
 import type { DeliveryState } from "@traceai/agent-core";
 import { normalizeHook, record } from "./events.js";
@@ -33,13 +33,8 @@ export async function main(): Promise<void> {
       await updateJson<DeliveryState>(
         deliveryStatePath(config),
         (old) => ({
+          ...nextDeliveryState(old, { dropped: 1, error: code }),
           binding: config.deliveryBinding,
-          pending: 0,
-          exported: old?.exported ?? 0,
-          dropped: (old?.dropped ?? 0) + 1,
-          activatedAt: old?.activatedAt,
-          lastAcceptedAt: old?.lastAcceptedAt,
-          lastError: code,
         }),
       ).catch(() => {});
     });
