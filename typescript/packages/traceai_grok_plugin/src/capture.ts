@@ -38,8 +38,13 @@ interface State {
   events: GrokEvent[];
   paths: Record<string, string>;
   claimed: string[];
+  /** The claimed turn that each process works on: its PID by turn. */
+  working?: Record<string, number>;
   gap?: boolean;
 }
+const emptyState = (): State => ({
+  version: 1, updated: Date.now(), events: [], paths: {}, claimed: [],
+});
 const digest = (v: string): string =>
   createHash("sha256").update(v).digest("hex").slice(0, 32);
 function directory(config: ResolvedConfig): string {
@@ -83,9 +88,56 @@ async function prune(dir: string): Promise<void> {
   }
   if (entries.length >= 256) throw new Error("STATE_LIMIT");
 }
+/** The turn that this process has claimed and not finished, and the one it took over from a stopped hook. */
+let claimedTurn: { statePath: string; turnId: string; sending?: true } | undefined;
+let takenOver: { statePath: string; event: GrokEvent } | undefined;
+/** Gives up the turn of this process and tells whether one is lost. No later hook sends or counts it
+ * again. A hook that has sent nothing yet loses nothing: the waiting process takes over. */
+export async function abandonTurn(): Promise<boolean> {
+  const statePath = (claimedTurn ?? takenOver)?.statePath;
+  if (!statePath || !(takenOver || claimedTurn?.sending)) return false;
+  let lost: string[] = [];
+  await updateJson<State>(statePath, (old) => {
+    const state = old ?? emptyState();
+    lost = claimedTurn ? [claimedTurn.turnId] : openPrompts(state, takenOver!.event).map((e) => e.promptId!);
+    return withoutPrompts(state, lost);
+  });
+  return lost.length > 0;
+}
+/** The state after these prompts are given up: claimed, and no longer waiting to be finished. */
+function withoutPrompts(state: State, lost: string[]): State {
+  return {
+    ...state,
+    claimed: [...new Set([...state.claimed, ...lost])].slice(-128),
+    events: state.events.filter((e) => e.event !== "UserPromptSubmit" || !lost.includes(e.promptId!)),
+  };
+}
+/** The turns that other processes work on. */
+function othersWork(state: State, pid: number): State["working"] {
+  return Object.fromEntries(Object.entries(state.working ?? {}).filter(([, owner]) => owner !== pid));
+}
+/** Prompts of the event's session that no process has claimed. */
+function openPrompts(state: State, event: GrokEvent): GrokEvent[] {
+  return state.events.filter(
+    (e) =>
+      e.event === "UserPromptSubmit" &&
+      e.sessionId === event.sessionId &&
+      e.promptId &&
+      !state.claimed.includes(e.promptId) &&
+      // The same session can already run its next prompt when this one is finished.
+      (event.event !== "SessionEnd" || e.time <= event.time),
+  );
+}
+/** Starts a process that finishes the turn if this hook is stopped. The result tells it how far the
+ * hook is, which costs no disk write; "done" calls it off. */
+export type Guard = (
+  statePath: string,
+  event: GrokEvent,
+) => (step: "claimed" | "sending" | "sent" | "done") => void;
 export async function capture(
   event: GrokEvent,
   config: ResolvedConfig,
+  guard?: Guard,
 ): Promise<void> {
   // resolveConfig has just read the persistent disable fence for this hook.
   if (!config.enabled || !config.destinationApproved) return;
@@ -156,24 +208,49 @@ export async function capture(
   // Stop is a gate, not proof of completion: another hook can continue or cancel it.
   // The pinned host writes turn_completed after Stop returns. SessionEnd/idle notification
   // flush that turn without a service or requiring the next prompt.
+  await exportCompleted(statePath, event, config, guard);
+}
+/** Takes over from a stopped hook; setup or a privacy change in between leaves the turn unsent. */
+export async function finishTurn(
+  statePath: string,
+  event: GrokEvent,
+  config: ResolvedConfig,
+  hook: { pid: number; step?: string },
+): Promise<void> {
+  if (dirname(statePath) !== directory(config)) return;
+  takenOver = { statePath, event };
+  let lost = false;
+  await updateJson<State>(statePath, (old) => {
+    const state = old ?? emptyState();
+    const own = Object.keys(state.working ?? {}).filter((id) => state.working![id] === hook.pid);
+    const rest = { ...state, working: othersWork(state, hook.pid) };
+    // A hook that was stopped while it sent may have delivered its turn, so that turn is not sent
+    // again and counts as lost. Of a turn that it was still preparing, nothing was sent.
+    lost = hook.step === "sending" && own.length > 0;
+    return lost || hook.step === "sent"
+      ? withoutPrompts(rest, own)
+      : { ...rest, claimed: state.claimed.filter((id) => !own.includes(id)) };
+  });
   await exportCompleted(statePath, event, config);
+  takenOver = undefined;
+  if (lost) throw new Error("TIMEOUT");
 }
 async function exportCompleted(
   statePath: string,
   event: GrokEvent,
   config: ResolvedConfig,
+  guard?: Guard,
 ): Promise<void> {
-  {
+  let tell: ReturnType<Guard> | undefined;
+  try {
     const state = await readJson<State>(statePath, true, 1024 * 1024);
     if (!state || !config.enabled) return;
-    const prompts = state.events.filter(
-      (e) =>
-        e.event === "UserPromptSubmit" &&
-        e.sessionId === event.sessionId &&
-        e.promptId &&
-        !state.claimed.includes(e.promptId),
-    );
+    const prompts = openPrompts(state, event);
     if (!prompts.length) return;
+    // Grok kills every hook of a closing session after 1.5 seconds, less than the
+    // wait for turn_completed plus the start of the telemetry SDK can take.
+    if (event.event === "SessionEnd")
+      tell = guard?.(statePath, structural(event));
     const rows: unknown[] = [];
     const completed = new Set<string>();
     const home = dirname(dirname(config.paths.user));
@@ -182,7 +259,7 @@ async function exportCompleted(
       .map(([sid, path]) => ({ path, cursor: new TranscriptCursor(sid, home) }));
     // Stop must return before the host persists completion. Only wait at SessionEnd
     // for a prompt whose terminal gate was observed. Grok's SIGINT shutdown omits
-    // that gate and completion, and caps its hooks at 1.5 seconds.
+    // that gate and completion.
     const settling = prompts.filter((prompt) =>
       state.events.some((e) =>
         e.sessionId === prompt.sessionId &&
@@ -190,7 +267,7 @@ async function exportCompleted(
         ["Stop", "StopFailure", "StopCancelled"].includes(e.event),
       ),
     );
-    // Leave time for SDK startup and export inside the hook's eight-second budget.
+    // Leave time for SDK startup and export inside the finishing process's budget.
     const deadline = Date.now() +
       (event.event === "SessionEnd" && settling.length ? 6500 : 0);
     let bytesRead = 0;
@@ -237,6 +314,7 @@ async function exportCompleted(
     for (const prompt of prompts) {
       const turnId = prompt.promptId!;
       if (!completed.has(turnId) && event.event !== "SessionEnd") continue;
+      tell ??= guard?.(statePath, structural(event));
       // Load the telemetry SDK only when a finalized turn is ready, never on every tool hook.
       const { collectionEnabled, createTurnTracer } = await import(
         "@traceai/agent-core"
@@ -249,9 +327,16 @@ async function exportCompleted(
         acquired = false;
         if (!old || old.claimed.includes(turnId)) return old ?? state;
         acquired = true;
-        return { ...old, claimed: [...old.claimed, turnId].slice(-128) };
+        return {
+          ...old,
+          claimed: [...old.claimed, turnId].slice(-128),
+          working: { ...othersWork(old, process.pid), [turnId]: process.pid },
+        };
       });
       if (!acquired) continue;
+      const claim: NonNullable<typeof claimedTurn> = { statePath, turnId };
+      claimedTurn = claim;
+      tell?.("claimed");
       const next = state.events.find(
         (e) =>
           e.event === "UserPromptSubmit" &&
@@ -261,7 +346,11 @@ async function exportCompleted(
       const events = state.events.filter(
         (e) => e.time >= prompt.time && (!next || e.time < next.time),
       );
-      const tracer = createTurnTracer({ config }),
+      const beforeExport = async (): Promise<boolean> => {
+        if (!claim.sending) tell?.("sending");
+        return (claim.sending = true);
+      };
+      const tracer = createTurnTracer({ config, beforeExport }),
         observer = new GrokObserver(tracer, config);
       const inputs = new Map<string, string>(),
         outputs = new Map<string, string>();
@@ -379,6 +468,8 @@ async function exportCompleted(
             : (active.terminal ?? { ...event, outcome: "incomplete" }),
         );
       await tracer.flush();
+      tell?.("sent");
+      claimedTurn = undefined;
       await tracer.shutdown();
       for (const e of events) exportedEvents.add(JSON.stringify(e));
     }
@@ -388,7 +479,10 @@ async function exportCompleted(
       if (!old) return state;
       old.events = old.events.filter(e => !exportedEvents.has(JSON.stringify(e)));
       if (!old.events.length) old.gap = false;
+      old.working = othersWork(old, process.pid);
       return old;
     });
+  } finally {
+    tell?.("done");
   }
 }
