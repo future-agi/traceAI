@@ -11,10 +11,14 @@ internal static class WirePrivacy
     // Message is virtual. Read only the BCL's stored text, never an application's
     // override (including overrides nested inside AggregateException.Message).
     internal static string ErrorMessage(Exception error)=>RuntimeLayout.ExceptionMessage?.GetValue(error) as string??error.GetType().Name;
-    internal static bool CredentialParameter(string key)=>PrivacyCatalog.QueryName(key);
+    /// <summary>Every value under this name is replaced. The newer names (pass, pin, pwd, passphrase, passcode) are not among them: they are
+    /// decided together with their value (HidesValue).</summary>
     internal static bool CredentialKey(string key)=>PrivacyCatalog.CredentialName(key);
+    /// <summary>The value is a credential under this name. Only such a value is learned from a request: {"pass": "The answer is right."}
+    /// must not hide that sentence in every later span. user: a user name stands next to it.</summary>
+    internal static bool HidesValue(string key,string value,bool user=false)=>CredentialKey(key)||CredentialRule.Leaf(value,key,user);
     internal static string[] HeaderSecrets(IEnumerable<KeyValuePair<string,string>> headers) => headers
-        .Where(h=>CredentialKey(h.Key)).SelectMany(h=>PrivacyCatalog.Leaf(h.Key).EndsWith("authorization",StringComparison.Ordinal)
+        .Where(h=>HidesValue(h.Key,h.Value.Trim(' ','\t'))).SelectMany(h=>PrivacyCatalog.Leaf(h.Key).EndsWith("authorization",StringComparison.Ordinal)
             ?new[] { h.Value.Trim(' ','\t'),AfterScheme(h.Value.Trim(' ','\t')) }:new[] { h.Value.Trim(' ','\t') })
         .Where(s=>s.Length>=8).Distinct().OrderByDescending(s=>s.Length).ToArray();
     // Learn both the encoded and decoded query values: providers can echo either.
@@ -28,9 +32,10 @@ internal static class WirePrivacy
             if(url.Length>PrivacyCatalog.MaxText) throw new InvalidDataException("Credential query budget");
             var pairs=PrivacyCatalog.QueryPairs(url);
             if(pairs.Length>4096) throw new InvalidDataException("Credential query budget");
+            bool user=pairs.Any(pair=>pair.DecodedValue.Length>0&&CredentialRule.IsUserName(pair.DecodedName));
             foreach(var pair in pairs)
             {
-                if(pair.Separator.Length==0||!CredentialParameter(pair.DecodedName)) continue;
+                if(pair.Separator.Length==0||!PrivacyCatalog.SignedName(pair.DecodedName)&&!HidesValue(pair.DecodedName,pair.DecodedValue,user)) continue;
                 string raw=pair.Value,decoded=pair.DecodedValue;
                 if(raw.Length>KnownSecrets.MaxLength||decoded.Length>KnownSecrets.MaxLength) throw new InvalidDataException("Credential value budget");
                 if(raw.Length>=8) secrets.Add(raw);
@@ -54,20 +59,46 @@ internal static class WirePrivacy
             }
             void TextBudget(string text)
             { if((characters-=text.Length)<0) throw new InvalidDataException("Credential text budget"); }
-            void Collect(JsonNode? node,int depth,string path="")
+            void Collect(JsonNode? node,int depth,string path="",bool user=false)
             {
                 if(depth>PrivacyCatalog.MaxDepth || --remaining<0) throw new InvalidDataException("Credential traversal budget");
-                if(node is JsonObject obj) foreach(var (key,value) in obj)
+                if(node is JsonObject obj)
                 {
-                    TextBudget(key);
-                    Collect(value,depth+1,path.Length>0?path+"."+key:key);
+                    user=obj.Any(member=>CredentialRule.IsUserName(member.Key)&&WireCore.S(member.Value) is { Length:>0 } name&&!name.Contains(' '));
+                    foreach(var (key,value) in obj)
+                    {
+                        TextBudget(key);
+                        Collect(value,depth+1,path.Length>0?path+"."+key:key,user);
+                    }
                 }
-                else if(node is JsonArray array) for(int i=0;i<array.Count;i++) Collect(array[i],depth+1,path+"."+i);
+                else if(node is JsonArray array) for(int i=0;i<array.Count;i++) Collect(array[i],depth+1,path+"."+i,user);
                 else if(WireCore.S(node) is {} text)
                 {
                     TextBudget(text);
-                    if(CredentialKey(path)) Add(text);
-                    else if(PrivacyJson(text) is {} nested) Collect(nested,depth+1,path);
+                    if(HidesValue(path,text,user)) Add(text);
+                    else Nested(text,path,depth);
+                }
+            }
+            // JSON written in a string of the request. A text that is none ("[INST] Hello"), repeats a name or is very deep is a text like
+            // any other: the credential rule reads it when it is exported, and the rest of the request is still learned from.
+            void Nested(string text,string path,int depth)
+            {
+                if(depth<PrivacyCatalog.MaxDepth && text.AsSpan().TrimStart() is ['{' or '[',..] && JsonPart.Parse(text,0,()=>{ if(--remaining<0) throw new InvalidDataException("Credential traversal budget"); },out _) is {} root)
+                    Part(root,path,depth+1,false);
+            }
+            void Part(JsonPart part,string path,int depth,bool user)
+            {
+                if(part.Kind=='{')
+                {
+                    user=part.Names.Where((name,i)=>part.Items[i] is { Kind:'"',Text.Length:>0 } item&&!item.Text.Contains(' ')&&CredentialRule.IsUserName(name.Text)).Any();
+                    for(int i=0;i<part.Items.Count;i++) Part(part.Items[i],path.Length>0?path+"."+part.Names[i].Text:part.Names[i].Text,depth,user);
+                }
+                else if(part.Kind=='[') for(int i=0;i<part.Items.Count;i++) Part(part.Items[i],path+"."+i,depth,user);
+                else if(part.Kind=='"')
+                {
+                    TextBudget(part.Text);
+                    if(PrivacyCatalog.PatternName(path)||CredentialRule.Leaf(part.Text,path,user)) Add(part.Text);
+                    else Nested(part.Text,path,depth);
                 }
             }
             foreach(string secret in HeaderSecrets(request.Headers).Concat(QuerySecrets(request.Url,request))) Add(secret);
@@ -79,12 +110,13 @@ internal static class WirePrivacy
                 if(body.Length>4*1024*1024) throw new InvalidDataException("Credential body budget");
                 if(PrivacyJson(Encoding.UTF8.GetString(body.Span)) is {} node) Collect(node,0);
             }
+            bool named=request.Fields?.Any(pair=>pair.Value.Length>0&&CredentialRule.IsUserName(pair.Key))==true;
             foreach(var pair in request.Fields??[])
             {
                 if(--remaining<0) throw new InvalidDataException("Credential field budget");
                 TextBudget(pair.Key); TextBudget(pair.Value);
-                if(CredentialKey(pair.Key)) Add(pair.Value);
-                else if(PrivacyJson(pair.Value) is {} node) Collect(node,0,pair.Key);
+                if(HidesValue(pair.Key,pair.Value,named)) Add(pair.Value);
+                else Nested(pair.Value,pair.Key,0);
             }
         }
         catch { request.CredentialDiscoveryIncomplete=true; }
@@ -98,7 +130,7 @@ internal static class WirePrivacy
         // Publish fields as soon as the real-send parser sees them, including
         // duplicate names that a later part can overwrite. No response/span is
         // needed before unrelated telemetry gets the same process-wide protection.
-        if(!complete && CredentialKey(name)) return true;
+        if(!complete && HidesValue(name,value)) return true;
         var request=new RequestData { Fields=new() { [name]=value } };
         KnownSecrets.Register(RequestSecrets(request));
         return request.CredentialDiscoveryIncomplete;
@@ -194,11 +226,12 @@ internal static class WirePrivacy
         return value switch {
             null=>null,
             string text=>CarryTextShape(text,PrivacyCatalog.String(text,path,hints,secrets,framed,shapes:shapes)),
-            JsonNode node when node.GetType().Assembly==typeof(JsonNode).Assembly=>RenderNative(PrivacyCatalog.Scrub(SafeJson(node,depth,ref remaining),path,hints,secrets,framed,shapes:shapes)),
-            JsonElement element=>RenderNative(PrivacyCatalog.Scrub(JsonNode.Parse(element.GetRawText()),path,hints,secrets,framed,shapes:shapes)),
+            JsonNode node when node.GetType().Assembly==typeof(JsonNode).Assembly=>MarkNative(PrivacyCatalog.Native(SafeJson(node,depth,ref remaining),path,hints,secrets,framed,shapes)),
+            JsonElement element=>MarkNative(PrivacyCatalog.Native(JsonNode.Parse(element.GetRawText()),path,hints,secrets,framed,shapes)),
             double number when !double.IsFinite(number)=>PrivacyCatalog.String(number.ToString(System.Globalization.CultureInfo.InvariantCulture),path,hints,secrets,framed,shapes:shapes),
             float number when !float.IsFinite(number)=>PrivacyCatalog.String(number.ToString(System.Globalization.CultureInfo.InvariantCulture),path,hints,secrets,framed,shapes:shapes),
-            bool or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal=>PrivacyCatalog.Context(path,hints).Payload?PrivacyCatalog.OtherMedia:value,
+            bool or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal=>PrivacyCatalog.Context(path,hints).Payload?PrivacyCatalog.OtherMedia
+                :value is not bool&&CredentialRule.LeafNumber(Convert.ToString(value,System.Globalization.CultureInfo.InvariantCulture)!,path)?Redacted:value,
             byte[]=>Redacted,
             _=>PrivacyCatalog.String(value.GetType().FullName??value.GetType().Name,path,hints,secrets,framed,shapes:shapes)
         };
@@ -330,29 +363,12 @@ internal static class WirePrivacy
         if(!value.Contains('\\')) return false;
         try { return PrivacyJson(value) is JsonObject or JsonArray; } catch(JsonException) { return false; }
     }
-    // A string leaf containing JSON is one document: its logical strings get their escaped-spelling edits in place, then the
-    // sweep reads its original spelling. Any other text gets both written once (FinalText). The escaped-spelling read throws
-    // when the enclosing value's budget runs out (the caller withholds that value); a sweep failure withholds this string
-    // alone, as it did before the escaped-spelling read existed.
+    // A string leaf containing JSON is one document: its logical strings get their escaped-spelling edits in place. The
+    // escaped-spelling read throws when the enclosing value's budget runs out (the caller withholds that value).
     private static string FinalString(string value,bool document,string[] secrets,PrivacyCatalog.Budget budget)
-    {
-        if(!value.Contains('\\')) return value;
-        if(!document) return FinalText(value,secrets,budget);
-        string edited=DocumentSpellings(value,secrets,budget);
-        try { return PrivacyCatalog.Sweep(edited,true); } catch { return Redacted; }
-    }
-    private static string FinalKey(string key,string[] secrets,PrivacyCatalog.Budget budget)=>FinalText(key,secrets,budget);
-    /// <summary>A final string that is not a JSON document: the escaped-spelling edits and the sweep's writes, both read on this
-    /// same text, merged by position and written once. With no escaped-spelling edit the result is the sweep's own output, and a
-    /// text with no backslash is returned as it is (neither reads it or charges a budget).</summary>
-    private static string FinalText(string text,string[] secrets,PrivacyCatalog.Budget budget)
-    {
-        if(!text.Contains('\\')) return text;
-        var spellings=PrivacyCatalog.EscapedSpellingEdits(text,secrets,budget);
-        string swept; List<PrivacyCatalog.SourceEdit> writes;
-        try { swept=PrivacyCatalog.SweepWrites(text,out writes); } catch { return Redacted; }
-        return spellings.Count==0?swept:PrivacyCatalog.ApplyEdits(text,PrivacyCatalog.MergeEdits(spellings,writes));
-    }
+        =>document?DocumentSpellings(value,secrets,budget):FinalKey(value,secrets,budget);
+    private static string FinalKey(string key,string[] secrets,PrivacyCatalog.Budget budget)
+        =>PrivacyCatalog.ApplyEdits(key,PrivacyCatalog.EscapedSpellingEdits(key,secrets,budget));
 
     internal static string EmitString(string value,string[]? secrets=null,Action<int>? charge=null)
     {
@@ -486,7 +502,7 @@ internal static class WirePrivacy
     }
     /// <summary>A replacement written inside a JSON string's source: '"', '\' and control characters escaped (placeholders and
     /// omission markers have none, so they are written as they are).</summary>
-    private static string JsonStringText(string text)
+    internal static string JsonStringText(string text)
     {
         if(!text.Any(c=>c is '"' or '\\' or < ' ')) return text;
         var output=new StringBuilder(text.Length+8);

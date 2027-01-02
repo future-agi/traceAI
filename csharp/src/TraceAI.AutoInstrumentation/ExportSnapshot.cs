@@ -306,7 +306,7 @@ internal sealed class ExportSnapshot(Activity[] spans,Resource resource)
         return new(spans.ToArray(),EmitResource(cleanResource,secrets));
     }
     /// <summary>The final export form of a sanitized resource: each key and value emitted (escaped-spelling read against secrets,
-    /// the registry snapshot, then the escaped-separator sweep) with a budget of its own, sized as SanitizeResource's.</summary>
+    /// the registry snapshot) with a budget of its own, sized as SanitizeResource's.</summary>
     internal static Resource EmitResource(Resource cleanResource,string[]? secrets=null)
     {
         var resourceBudget=new Budget(characters:4*1024*1024);

@@ -17,40 +17,8 @@ internal static class PrivacyText
         or (>= '\u2000' and <= '\u200a') or '\u2028' or '\u2029' or '\u202f' or '\u205f' or '\u3000';
     /// <summary>The same set as a regular expression class body, for the patterns that read whitespace.</summary>
     internal const string SpaceClass="\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
-    /// <summary>Java's Character.isWhitespace: U+0009-U+000D, U+001C-U+001F and every space, line or paragraph separator except
-    /// the no-break spaces U+00A0, U+2007 and U+202F.</summary>
-    internal static bool JavaSpace(char c)
-    {
-        if(c is (>= '\t' and <= '\r') or (>= '\x1c' and <= '\x1f')) return true;
-        if(c is '\xa0' or '\u2007' or '\u202f') return false;
-        return CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.SpaceSeparator or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
-    }
     internal static bool Hex(char c)=>c is (>= '0' and <= '9') or (>= 'a' and <= 'f') or (>= 'A' and <= 'F');
-    internal static bool StartsAt(string text,int at,string value)=>at>=0&&at+value.Length<=text.Length&&string.CompareOrdinal(text,at,value,0,value.Length)==0;
-    /// <summary>The last index of value that lies wholly inside [start, end), or -1.</summary>
-    internal static int LastIndex(string text,string value,int start,int end)
-    {
-        for(int p=Math.Min(end,text.Length)-value.Length;p>=Math.Max(start,0);p--)
-            if(string.CompareOrdinal(text,p,value,0,value.Length)==0) return p;
-        return -1;
-    }
-    internal static int LastIndex(string text,char value,int start,int end)
-    {
-        for(int p=Math.Min(end,text.Length)-1;p>=Math.Max(start,0);p--) if(text[p]==value) return p;
-        return -1;
-    }
-    internal static int Index(string text,char value,int start,int end)
-    {
-        end=Math.Min(end,text.Length);
-        return start>=end?-1:text.IndexOf(value,start,end-start);
-    }
-    /// <summary>Whether text holds a percent escape (a '%' and two hex digits).</summary>
-    internal static bool HasEscape(string text)
-    {
-        for(int i=text.IndexOf('%');i>=0&&i+2<text.Length;i=text.IndexOf('%',i+1))
-            if(Hex(text[i+1])&&Hex(text[i+2])) return true;
-        return false;
-    }
+    internal static bool StartsAt(string text,int at,string value)=>at>=0&&at+value.Length<=text.Length&&text.AsSpan(at,value.Length).SequenceEqual(value);
     /// <summary>Percent-decodes once, as the reference's unquote: each run of ASCII text is decoded to bytes ('%' and two hex digits
     /// is one byte, any other '%' stays) and read as UTF-8 with U+FFFD for an invalid sequence; other characters are kept.</summary>
     internal static string Unquote(string text)
@@ -74,22 +42,40 @@ internal static class PrivacyText
         return result.ToString();
     }
     internal static string UnquotePlus(string text)=>Unquote(text.Replace('+',' '));
-    /// <summary>Whether a character of the decoded text is a letter, a number or '_' (str.isalnum or '_').</summary>
-    internal static bool AnyWordCharacter(string text)
+    /// <summary>UnquotePlus with the place of each decoded character in raw: where its spelling starts and where it ends.</summary>
+    internal static (string Decoded,int[] Starts,int[] Ends) UnquotePlusPositions(string raw)
     {
-        foreach(var rune in text.EnumerateRunes()) if(Rune.IsLetter(rune)||Rune.IsNumber(rune)||rune.Value=='_') return true;
-        return false;
+        var output=new StringBuilder(raw.Length); var starts=new List<int>(raw.Length); var ends=new List<int>(raw.Length);
+        var bytes=new List<byte>(); var from=new List<int>(); var to=new List<int>();
+        void Flush()
+        {
+            var array=bytes.ToArray();
+            for(int i=0;i<array.Length;)
+            {
+                System.Buffers.OperationStatus status=Rune.DecodeFromUtf8(array.AsSpan(i),out var rune,out int size);
+                if(status!=System.Buffers.OperationStatus.Done&&size==0) size=1;
+                string text=rune.ToString();
+                foreach(char c in text) { output.Append(c); starts.Add(from[i]); ends.Add(to[i+size-1]); }
+                i+=size;
+            }
+            bytes.Clear(); from.Clear(); to.Clear();
+        }
+        for(int i=0;i<raw.Length;)
+        {
+            char c=raw[i];
+            if(c>=128) { Flush(); output.Append(c); starts.Add(i); ends.Add(++i); continue; }
+            bool encoded=c=='%'&&i+2<raw.Length&&Hex(raw[i+1])&&Hex(raw[i+2]);
+            bytes.Add(encoded?Convert.ToByte(raw.Substring(i+1,2),16):(byte)(c=='+'?' ':c)); from.Add(i);
+            i+=encoded?3:1; to.Add(i);
+        }
+        Flush();
+        return (output.ToString(),starts.ToArray(),ends.ToArray());
     }
     internal static bool Decimal(string part)
     {
         if(part.Length==0) return false;
         foreach(char c in part) if(!char.IsDigit(c)) return false;
         return true;
-    }
-    internal static string TrimStart(string value)
-    {
-        int i=0; while(i<value.Length&&Space(value[i])) i++;
-        return value[i..];
     }
     /// <summary>JSON text as json.dumps(value, ensure_ascii=False, separators=(",", ":")) writes it: only '"', '\' and controls
     /// below U+0020 are escaped; integers keep their digits and other numbers are written as the shortest round trip.</summary>

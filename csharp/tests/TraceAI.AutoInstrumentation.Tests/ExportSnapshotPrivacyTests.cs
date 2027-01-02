@@ -19,7 +19,7 @@ public class ExportSnapshotPrivacyTests : InitIsolation
         ApiKey="explicit-api-key",SecretKey="explicit-secret-key",Exporter=exporter,TraceConfig=mask,
         ConfigFile=Path.Combine(WireFixtureTests.Repo,"csharp","absent.toml") };
     [Fact]
-    public void EscapedPairsAreSweptOnTheDetachedSnapshotOnly()
+    public void EscapedPairsAreHiddenOnTheDetachedSnapshotOnly()
     {
         string prefix="log password"+"\\"+"u003d",value=prefix+"TAILV";
         using var original=new Activity("example").Start();
@@ -32,7 +32,7 @@ public class ExportSnapshotPrivacyTests : InitIsolation
             samplingMetadata:(_,candidate)=> { beforeProjection=candidate.GetTagItem("note"); return false; });
         var copy=Assert.Single(snapshot.Spans);
         string clean=prefix+WirePrivacy.Redacted;
-        Assert.Equal(value,beforeProjection);
+        Assert.Equal(clean,beforeProjection);
         Assert.Equal(clean,copy.GetTagItem("note"));
         Assert.Equal(clean,copy.StatusDescription);
         var ev=Assert.Single(copy.Events);
@@ -44,7 +44,7 @@ public class ExportSnapshotPrivacyTests : InitIsolation
     [Fact]
     public void EmitUsesOnlyTheProjectedFallbackAndTheFinalResource()
     {
-        string prefix="cfg token"+"\\"+"u003d",raw=prefix+"TAILV",clean=prefix+WirePrivacy.Redacted;
+        string raw="cfg FABLE"+"\\"+"/123",clean="cfg "+WirePrivacy.Redacted;
         using var original=new Activity(raw).Start();
         original.SetTag("gen_ai.request.model",raw);
         original.SetTag("force.failure","unprotected");
@@ -52,7 +52,7 @@ public class ExportSnapshotPrivacyTests : InitIsolation
         var provider=ExportSnapshot.SanitizeResource(resource,(_,item)=>item,text=>text);
         Assert.Equal(raw,Assert.Single(provider.Attributes).Value);
         var result=ExportSnapshot.Create([original],provider,
-            (key,item,_)=>key=="force.failure"?throw new InvalidDataException():item,text=>text);
+            (key,item,_)=>key=="force.failure"?throw new InvalidDataException():item,text=>text,secrets:["FABLE/123"]);
         var copy=Assert.Single(result.Spans);
         Assert.Equal(clean,copy.DisplayName);
         Assert.Equal(clean,copy.OperationName);
@@ -62,17 +62,17 @@ public class ExportSnapshotPrivacyTests : InitIsolation
         Assert.Equal(raw,original.DisplayName);
     }
 
-    public static IEnumerable<object[]> StructuredRows()=>PairRuleSharedSpecTests.EscapedSepRows()
-        .Where(row=>(string)row[0] is "list-header" or "json-in-json");
-
     [Theory]
-    [MemberData(nameof(StructuredRows))]
-    public void PrepareExportSweepsNativeJsonLeavesAndKeys(string label,string input,string expected)
+    [InlineData("log cookie\\u003a sid=q7Xk2LmP9vRt4WzB; b=1\nthen more","log cookie\\u003a <redacted>\nthen more")]
+    [InlineData("{\"m\":\"cfg \\\\\\\"password\\\\\\\": \\\\\\\"hunter2\\\\\\\"\"}","{\"m\":\"cfg \\\\\\\"password\\\\\\\": \\\\\\\"<redacted>\\\\\\\"\"}")]
+    [InlineData("{\"pass\": true, \"score\": 0.9}","{\"pass\": true, \"score\": 0.9}")]
+    public void PrepareExportCleansNativeJsonLeavesAndKeys(string input,string expected)
     {
+        KnownSecrets.Register("FABLE/123");
         var privacy=new AutoProcessor(new AutoConfig(Options()));
-        using var original=new Activity(label).Start();
-        string key=new string('z',140)+"\\"+"u003d";
-        var body=new JsonObject { ["messages"]=new JsonArray(input),[key+"first"]=1,[key+"second"]=2 };
+        using var original=new Activity("native").Start();
+        const string key="note ";
+        var body=new JsonObject { ["messages"]=new JsonArray(input),[key+"FABLE\\/123"]=1,[key+"F\\u0041BLE\\/123"]=2 };
         using var doc=JsonDocument.Parse(WireCore.J(body));
         original.SetTag("body",body); original.SetTag("elements",new object[] {doc.RootElement});
         var batch=new Batch<Activity>([original],1);
@@ -357,8 +357,8 @@ public class ExportSnapshotPrivacyTests : InitIsolation
             new[] { "K7Q2X9WMapi_key", "Q7Q2X9WMtoken" },
             new KeyValuePair<string,object?>[]
             {
-                new("K7Q2X9WMapi_key=v", "first"),
-                new("Q7Q2X9WMtoken=v", "second"),
+                new("K7Q2X9WMapi_key=q7Xk2LmP9vRt4WzB", "first"),
+                new("Q7Q2X9WMtoken=q7Xk2LmP9vRt4WzB", "second"),
             },
             "<redacted>=<redacted>",
             WirePrivacy.Redacted,

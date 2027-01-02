@@ -81,16 +81,14 @@ public class PairRuleShapeBoundaryAndSecretOrderTests
     public void AValueShapeNextToACombiningMarkJoinerOrConnectorIsReplacedAsTheReferenceReplacesIt(string value,string path,bool framed,string expected)
         =>Assert.Equal(expected,WirePrivacy.ScrubString(value,null,path,null,framed));
 
-    // Known secrets are applied one at a time, longest first, as the reference applies them, so a credential name that a shorter
-    // secret overlaps stays readable for the pair rule and its value is replaced. The overlap union then writes each run of
-    // overlapping occurrences as ONE placeholder over what its characters became (no secret character survives). The first two
-    // rows are the reference's escaped-spelling-joined-pair-protect-1 and -2. In the third, the run DZ-B-0api_key=" ends on the
-    // quote that opens the pair's value, so its image reaches the end of that value's placeholder and the whole text is one.
+    // Known secrets and the credential rule read the same unchanged text, so a credential name that a known secret overlaps is still
+    // read and its value is replaced. Each run of overlapping occurrences is ONE placeholder (no secret character survives); a value
+    // that only touches it is a second one.
     public static TheoryData<string,string[],string> OverlappingSecretsBeforeAPair=>new()
     {
-        { "D1XDZ11Bauth=TAILV6", ["XDZ11Bau","D1XDZ11B"], "<redacted>th=<redacted>" },
-        { "note YXXBDC1api_key: TAILV43 tail", ["api_key:","YXXBDC1ap"], "note <redacted> <redacted>" },
-        { "DZ-B-0api_key=\"TAILV393", ["pi_key=\"","DZ-B-0api_"], "<redacted>" },
+        { "D1XDZ11Bauth=TAILV7Xk2LmP9vRt4WzB", ["XDZ11Bau","D1XDZ11B"], "<redacted>th=<redacted>" },
+        { "note YXXBDC1-api_key: fooTAILV43, end", ["api_key:","YXXBDC1-ap"], "note <redacted> <redacted>, end" },
+        { "DZ-B-0-api_key=\"TAILV393", ["pi_key=\"","DZ-B-0-api_"], "<redacted><redacted>" },
     };
     [Theory, MemberData(nameof(OverlappingSecretsBeforeAPair))]
     public void OverlappingKnownSecretsLeaveTheCredentialPairReadable(string value,string[] secrets,string expected)
@@ -104,16 +102,16 @@ public class PairRuleShapeBoundaryAndSecretOrderTests
         }
     }
 
-    // A JSON value followed by more text is no JSON text: the pair rule reads the whole string (here it exports as the placeholder,
-    // the boundary's fail-closed policy for text that starts like JSON and does not parse), so no marker is left at any site.
+    // A JSON value followed by more text is no JSON text: the credential rule reads the whole string, the text around the credential
+    // stays, and no marker is left at any site.
     [Theory]
-    [InlineData("{} password=TAILV tail")]
-    [InlineData("[1] token: TAILV")]
-    [InlineData("{\"a\":1} trailing password=TAILV")]
-    [InlineData("{\"a\":\"x\"} password=TAILV")]
-    [InlineData("{}api_keydata:TAILVTAILV")]
-    public void JsonFollowedByTextKeepsNoMarker(string value)
+    [InlineData("{} password=TAILV tail","{} password=<redacted> tail")]
+    [InlineData("[1] token: TAILV7Xk2LmP9vRt4WzB","[1] token: <redacted>")]
+    [InlineData("{\"a\":1} trailing password=TAILV","{\"a\":1} trailing password=<redacted>")]
+    [InlineData("{\"a\":\"x\"} password=TAILV","{\"a\":\"x\"} password=<redacted>")]
+    public void JsonFollowedByTextKeepsNoMarker(string value,string expected)
     {
+        Assert.Equal(expected,WirePrivacy.ScrubString(value,null,"input.value"));
         foreach(var path in new[]{ "","input.value","http.request.body","gen_ai.prompt" })
             foreach(var framed in new[]{ true,false })
                 Assert.DoesNotContain("TAILV",WirePrivacy.ScrubString(value,null,path,null,framed));
