@@ -99,6 +99,14 @@ const scm = {
   }};
   const longPrs = await (await Manifest.fromManifest(longHistory, 'main')).buildPullRequests();
   assert.equal(longPrs.length, 1, 'a change 5900 commits back still reaches the release PR');
+  // The search ends at the last release: what it released is not raised again, what came after it is.
+  const sinceRelease = {...scm, async *mergeCommitIterator() {
+    yield {sha: '1'.repeat(40), message: 'fix: new change', files: ['go/openai/example.go']};
+    yield {sha: config['last-release-sha'], message: 'chore: release main', files: ['python/pyproject.toml']};
+    yield {sha: '2'.repeat(40), message: 'fix: released change', files: ['go/anthropic/example.go']};
+  }};
+  const sincePrs = await (await Manifest.fromManifest(sinceRelease, 'main')).buildPullRequests();
+  assert.deepEqual(sincePrs.flatMap(p => p.body.releaseData.map(d => d.component)), ['go/openai'], 'only the change after the last release is raised');
   // A core dependency-only fix must release without touching any source file.
   // Conversely a sibling-only fix must never bump core or rewrite other SDKs.
   const scenarios = [];
