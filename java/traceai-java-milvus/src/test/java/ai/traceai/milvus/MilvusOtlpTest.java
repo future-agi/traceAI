@@ -18,7 +18,7 @@ import io.opentelemetry.exporter.otlp.http.trace.OtlpHttpSpanExporter;
 import io.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest;
 import io.opentelemetry.proto.trace.v1.Status;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -49,7 +49,8 @@ class MilvusOtlpTest {
         server.start();
         try (var exporter = OtlpHttpSpanExporter.builder()
                 .setEndpoint("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/traces").build();
-             var provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(exporter)).build()) {
+             // SimpleSpanProcessor.forceFlush() may never complete (opentelemetry-java#8995).
+             var provider = SdkTracerProvider.builder().addSpanProcessor(BatchSpanProcessor.builder(exporter).build()).build()) {
             var tracer = new FITracer(provider.get("milvus-wire"), TraceConfig.builder()
                     .hideInputs(true).hideOutputs(true).hideErrorDetails(true).build());
             var client = mock(MilvusClientV2.class);

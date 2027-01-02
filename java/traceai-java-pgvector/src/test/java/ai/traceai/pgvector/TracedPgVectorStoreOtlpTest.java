@@ -11,7 +11,7 @@ import io.opentelemetry.proto.common.v1.AnyValue;
 import io.opentelemetry.proto.common.v1.KeyValue;
 import io.opentelemetry.proto.trace.v1.Status;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
@@ -45,10 +45,11 @@ class TracedPgVectorStoreOtlpTest {
             exchange.close();
         });
         server.start();
-        try (SdkTracerProvider provider = SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(
+        // SimpleSpanProcessor.forceFlush() may never complete (opentelemetry-java#8995).
+        try (SdkTracerProvider provider = SdkTracerProvider.builder().addSpanProcessor(BatchSpanProcessor.builder(
                 OtlpHttpSpanExporter.builder()
                     .setEndpoint("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/traces")
-                    .setTimeout(Duration.ofSeconds(5)).build())).build()) {
+                    .setTimeout(Duration.ofSeconds(5)).build()).build()).build()) {
             FITracer tracer = new FITracer(provider.get("pgvector-wire-test"),
                 TraceConfig.builder().hideErrorDetails(true).build());
             Connection connection = mock(Connection.class);

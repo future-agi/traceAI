@@ -11,7 +11,7 @@ import io.opentelemetry.proto.collector.trace.v1.ExportTraceServiceRequest;
 import io.opentelemetry.proto.common.v1.AnyValue;
 import io.opentelemetry.proto.trace.v1.Status;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
-import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import io.opentelemetry.sdk.trace.export.BatchSpanProcessor;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import redis.clients.jedis.search.Query;
@@ -45,9 +45,10 @@ class RedisOtlpTest {
         server.start();
         try (var jedis = new TracedRedisVectorSearchTest.RecordingJedis();
              var provider = SdkTracerProvider.builder()
-                     .addSpanProcessor(SimpleSpanProcessor.create(OtlpHttpSpanExporter.builder()
+                     // SimpleSpanProcessor.forceFlush() may never complete (opentelemetry-java#8995).
+                     .addSpanProcessor(BatchSpanProcessor.builder(OtlpHttpSpanExporter.builder()
                              .setEndpoint("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/traces")
-                             .setTimeout(Duration.ofSeconds(5)).build())).build()) {
+                             .setTimeout(Duration.ofSeconds(5)).build()).build()).build()) {
             jedis.result = new SearchResult.SearchResultBuilder(true, false, true)
                     .build(List.of(50L, "doc:1".getBytes(StandardCharsets.UTF_8),
                             List.of("score".getBytes(StandardCharsets.UTF_8), "0.25".getBytes(StandardCharsets.UTF_8))));
